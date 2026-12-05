@@ -345,7 +345,7 @@ export default function App() {
         );
         const burnStep = powerUpsOn
           ? advanceBurningBlocksOnTurn(sanitizedRestore)
-          : { blocks: sanitizedRestore, spreadCount: 0, extinguishedCount: 0 };
+          : { blocks: sanitizedRestore, extinguishedCount: 0 };
         const restored = powerUpsOn
           ? maybeSpawnMysteryBlock(burnStep.blocks)
           : burnStep.blocks;
@@ -725,12 +725,23 @@ export default function App() {
         if (!targetBlock || targetBlock.isRemoved) return;
 
         const nextEffect: 'ICE' | 'BURN' = powerUp === 'ICE_BLOCK' ? 'ICE' : 'BURN';
+        const targetLayer = targetBlock.layer;
         setLocalRoomState((prev) => {
           if (!prev || prev.status !== 'PLAYING') return prev;
           const activeIdx = prev.currentTurnIndex;
           const curActive = prev.players[activeIdx];
           if (!curActive?.powerUp) return prev;
-          const startNow = nextEffect === 'BURN' && prev.activeBlockId === blockId;
+          const affectedIds = new Set<number>(
+            powerUp === 'BURNING_HAND'
+              ? prev.blocks
+                  .filter((b) => !b.isRemoved && b.layer === targetLayer)
+                  .map((b) => b.id)
+              : [blockId]
+          );
+          const startNow =
+            nextEffect === 'BURN' &&
+            prev.activeBlockId !== null &&
+            affectedIds.has(prev.activeBlockId);
           return {
             ...prev,
             lastEliminatedPlayerId: null,
@@ -739,7 +750,7 @@ export default function App() {
               idx === activeIdx ? { ...p, powerUp: null } : p
             ),
             blocks: prev.blocks.map((b) =>
-              b.id === blockId
+              affectedIds.has(b.id)
                 ? {
                     ...b,
                     effect: nextEffect,
@@ -749,7 +760,7 @@ export default function App() {
                 : b
             ),
             lastStableBlocks: prev.lastStableBlocks.map((b) =>
-              b.id === blockId
+              affectedIds.has(b.id)
                 ? {
                     ...b,
                     effect: nextEffect,
@@ -758,14 +769,15 @@ export default function App() {
                   }
                 : b
             ),
-            burningBlock: startNow
-              ? {
-                  blockId,
-                  playerId: curActive.id,
-                  startedAt: Date.now(),
-                  durationMs: BURN_DURATION_MS,
-                }
-              : prev.burningBlock ?? null,
+            burningBlock:
+              startNow && prev.activeBlockId !== null
+                ? {
+                    blockId: prev.activeBlockId,
+                    playerId: curActive.id,
+                    startedAt: Date.now(),
+                    durationMs: BURN_DURATION_MS,
+                  }
+                : prev.burningBlock ?? null,
           };
         });
 
@@ -773,7 +785,7 @@ export default function App() {
         const msg =
           powerUp === 'ICE_BLOCK'
             ? `🧊 ${activePlayer?.name ?? 'Player'} froze Block #${blockId + 1} with Ice Block!`
-            : `🔥 ${activePlayer?.name ?? 'Player'} cursed Block #${blockId + 1} with Burning Hand!`;
+            : `🔥 ${activePlayer?.name ?? 'Player'} set Row #${targetLayer + 1} ablaze with Burning Hand!`;
         setChatMessages((prev) => [
           ...prev.slice(-60),
           {
@@ -855,7 +867,7 @@ export default function App() {
             const powerUpsOn = prev.powerUpsEnabled !== false;
             const burnStep = powerUpsOn
               ? advanceBurningBlocksOnTurn(sanitized)
-              : { blocks: sanitized, spreadCount: 0, extinguishedCount: 0 };
+              : { blocks: sanitized, extinguishedCount: 0 };
             const settledBlocks = powerUpsOn
               ? maybeSpawnMysteryBlock(burnStep.blocks)
               : burnStep.blocks;

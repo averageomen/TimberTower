@@ -535,10 +535,12 @@ export function GameHUD({
                   </div>
                   <div className="text-[11px] text-stone-300">
                     {powerUpTargeting
-                      ? 'Click any block on tower'
+                      ? powerUpTargeting === 'BURNING_HAND'
+                        ? 'Click any row to ignite'
+                        : 'Click any block on tower'
                       : myPowerUp === 'ICE_BLOCK'
                         ? 'Make a block slippery'
-                        : 'Ignite a block (10s)'}
+                        : 'Ignite an entire row (10s)'}
                   </div>
                 </div>
                 {isMyTurn && roomState.status === 'PLAYING' ? (

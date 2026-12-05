@@ -173,48 +173,14 @@ export function maybeSpawnMysteryBlock(blocks: BlockState[]): BlockState[] {
   );
 }
 
-/** Spreads fire from each active burning block to 1 neighbor and extinguishes blocks after 3 turns. */
+/** Decrements turn timers on active burning blocks and extinguishes them after 3 turns. */
 export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   blocks: BlockState[];
-  spreadCount: number;
   extinguishedCount: number;
 } {
-  const activeBurning = blocks.filter((b) => !b.isRemoved && b.effect === 'BURN');
-  if (activeBurning.length === 0) {
-    return { blocks, spreadCount: 0, extinguishedCount: 0 };
-  }
-
-  const newlyIgnitedIds = new Set<number>();
-
-  for (const source of activeBurning) {
-    const isAvailable = (cand: BlockState) =>
-      !cand.isRemoved &&
-      cand.id !== source.id &&
-      cand.effect !== 'BURN' &&
-      !newlyIgnitedIds.has(cand.id);
-
-    let neighbors = blocks.filter((cand) => {
-      if (!isAvailable(cand)) return false;
-      const layerDiff = Math.abs(cand.layer - source.layer);
-      const dx = cand.position[0] - source.position[0];
-      const dy = cand.position[1] - source.position[1];
-      const dz = cand.position[2] - source.position[2];
-      const dist = Math.hypot(dx, dy, dz);
-      return layerDiff <= 1 || dist <= 3.8;
-    });
-
-    if (neighbors.length === 0) {
-      neighbors = blocks.filter(
-        (cand) => isAvailable(cand) && Math.abs(cand.layer - source.layer) <= 2
-      );
-    }
-
-    if (neighbors.length > 0) {
-      const picked = neighbors[Math.floor(Math.random() * neighbors.length)];
-      if (picked) {
-        newlyIgnitedIds.add(picked.id);
-      }
-    }
+  const hasActiveBurning = blocks.some((b) => !b.isRemoved && b.effect === 'BURN');
+  if (!hasActiveBurning) {
+    return { blocks, extinguishedCount: 0 };
   }
 
   let extinguishedCount = 0;
@@ -235,20 +201,11 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
       }
       return { ...b, effect: 'BURN' as const, burnTurnsRemaining: nextRemaining };
     }
-    if (newlyIgnitedIds.has(b.id)) {
-      return {
-        ...b,
-        effect: 'BURN' as const,
-        burnTurnsRemaining: BURN_MAX_TURNS,
-        hasMysteryPowerUp: false,
-      };
-    }
     return b;
   });
 
   return {
     blocks: nextBlocks,
-    spreadCount: newlyIgnitedIds.size,
     extinguishedCount,
   };
 }

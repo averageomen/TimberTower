@@ -1207,39 +1207,50 @@ function TowerPhysicsContent({
 
       <EnvironmentScene />
 
-      {blocks.map((block) => {
-        const isHovered = hoveredBlockId === block.id && isMyTurn && status === 'PLAYING';
+      {(() => {
         const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');
-        const isIllegalHover =
-          !isTargeting &&
-          isHovered &&
-          stashedBlockId !== block.id &&
-          !canInteractBlock(block.id);
-        const isLegalHover = isHovered && !isIllegalHover;
+        const hoveredRowLayer =
+          isTargeting && powerUpTargeting === 'BURNING_HAND' && hoveredBlockId !== null
+            ? (blocks.find((b) => b.id === hoveredBlockId)?.layer ?? null)
+            : null;
 
-        return (
-          <JengaBlock
-            key={`${matchResetVersion}-${block.id}`}
-            block={block}
-            isDynamic={isLocalSimulator}
-            isHovered={isLegalHover}
-            isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
-            isIllegalHover={isIllegalHover}
-            isActiveCommitted={
-              activeBlockId === block.id ||
-              (!isMyTurn && remoteGrabbedBlockId === block.id)
-            }
-            isBeingDragged={dragBlockId === block.id || stashedBlockId === block.id}
-            isBurningActive={burningBlockId === block.id}
-            isTargetingPowerUp={isTargeting}
-            registerBody={registerBody}
-            onPointerOverBlock={handlePointerOver}
-            onPointerOutBlock={handlePointerOut}
-            onPointerDownBlock={handlePointerDown}
-            onBlockCollision={handleBlockCollision}
-          />
-        );
-      })}
+        return blocks.map((block) => {
+          const isHovered =
+            isMyTurn &&
+            status === 'PLAYING' &&
+            (hoveredBlockId === block.id ||
+              (hoveredRowLayer !== null && !block.isRemoved && block.layer === hoveredRowLayer));
+          const isIllegalHover =
+            !isTargeting &&
+            isHovered &&
+            stashedBlockId !== block.id &&
+            !canInteractBlock(block.id);
+          const isLegalHover = isHovered && !isIllegalHover;
+
+          return (
+            <JengaBlock
+              key={`${matchResetVersion}-${block.id}`}
+              block={block}
+              isDynamic={isLocalSimulator}
+              isHovered={isLegalHover}
+              isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
+              isIllegalHover={isIllegalHover}
+              isActiveCommitted={
+                activeBlockId === block.id ||
+                (!isMyTurn && remoteGrabbedBlockId === block.id)
+              }
+              isBeingDragged={dragBlockId === block.id || stashedBlockId === block.id}
+              isBurningActive={burningBlockId === block.id}
+              isTargetingPowerUp={isTargeting}
+              registerBody={registerBody}
+              onPointerOverBlock={handlePointerOver}
+              onPointerOutBlock={handlePointerOut}
+              onPointerDownBlock={handlePointerDown}
+              onBlockCollision={handleBlockCollision}
+            />
+          );
+        });
+      })()}
     </>
   );
 }

@@ -448,7 +448,7 @@ class SupabaseRoomController {
     const powerUpsOn = this.roomState.powerUpsEnabled !== false;
     const burnStep = powerUpsOn
       ? advanceBurningBlocksOnTurn(sanitized)
-      : { blocks: sanitized, spreadCount: 0, extinguishedCount: 0 };
+      : { blocks: sanitized, extinguishedCount: 0 };
     const stableBlocks = powerUpsOn
       ? maybeSpawnMysteryBlock(burnStep.blocks)
       : burnStep.blocks;
@@ -465,12 +465,7 @@ class SupabaseRoomController {
       lastStableBlocks: cloneBlocks(stableBlocks),
     };
     await this.commitAndBroadcastState(nextState);
-    if (burnStep.spreadCount > 0) {
-      await this.broadcastSystemChat(
-        `🔥 Fire spread to ${burnStep.spreadCount} nearby block${burnStep.spreadCount > 1 ? 's' : ''}!`,
-        '🔥'
-      );
-    } else if (burnStep.extinguishedCount > 0) {
+    if (burnStep.extinguishedCount > 0) {
       await this.broadcastSystemChat(
         `💨 ${burnStep.extinguishedCount} burning block${burnStep.extinguishedCount > 1 ? 's' : ''} burned out!`,
         '💨'
@@ -543,7 +538,7 @@ class SupabaseRoomController {
     );
     const burnStep = powerUpsOn
       ? advanceBurningBlocksOnTurn(sanitizedRestore)
-      : { blocks: sanitizedRestore, spreadCount: 0, extinguishedCount: 0 };
+      : { blocks: sanitizedRestore, extinguishedCount: 0 };
     const restoredBlocks = powerUpsOn
       ? maybeSpawnMysteryBlock(burnStep.blocks)
       : burnStep.blocks;
@@ -1375,13 +1370,22 @@ class SupabaseRoomController {
 
     const powerUp = active.powerUp;
     const nextEffect = powerUp === 'ICE_BLOCK' ? 'ICE' : 'BURN';
+    const targetLayer = targetBlock.layer;
+
+    const affectedIds = new Set<number>(
+      powerUp === 'BURNING_HAND'
+        ? this.roomState.blocks
+            .filter((b) => !b.isRemoved && b.layer === targetLayer)
+            .map((b) => b.id)
+        : [blockId]
+    );
 
     const nextPlayers = this.roomState.players.map((p, idx) =>
       idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: null } : p
     );
     const nextBurnTurns = nextEffect === 'BURN' ? BURN_MAX_TURNS : null;
     const nextBlocks = this.roomState.blocks.map((b) =>
-      b.id === blockId
+      affectedIds.has(b.id)
         ? {
             ...b,
             effect: nextEffect as 'ICE' | 'BURN',
@@ -1391,7 +1395,7 @@ class SupabaseRoomController {
         : b
     );
     const nextStableBlocks = this.roomState.lastStableBlocks.map((b) =>
-      b.id === blockId
+      affectedIds.has(b.id)
         ? {
             ...b,
             effect: nextEffect as 'ICE' | 'BURN',
@@ -1401,11 +1405,14 @@ class SupabaseRoomController {
         : b
     );
 
+    const activeCommittedId = this.roomState.activeBlockId;
     const startBurnNow =
-      nextEffect === 'BURN' && this.roomState.activeBlockId === blockId;
+      nextEffect === 'BURN' &&
+      activeCommittedId !== null &&
+      affectedIds.has(activeCommittedId);
     const nextBurning = startBurnNow
       ? {
-          blockId,
+          blockId: activeCommittedId,
           playerId: active.id,
           startedAt: this.getServerNow(),
           durationMs: BURN_DURATION_MS,
@@ -1430,7 +1437,7 @@ class SupabaseRoomController {
       );
     } else {
       await this.broadcastSystemChat(
-        `🔥 ${active.name} cursed Block #${blockId + 1} with Burning Hand!`,
+        `🔥 ${active.name} set Row #${targetLayer + 1} ablaze with Burning Hand!`,
         '🔥'
       );
     }
