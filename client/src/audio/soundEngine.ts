@@ -18,7 +18,8 @@ export type GlobalSoundEvent =
   | { type: 'POWERUP_COLLECT' }
   | { type: 'LEAD_TRANSFORM' }
   | { type: 'SUPERGLUE_BOND' }
-  | { type: 'EASY_EXTRACT_UNLOCK' };
+  | { type: 'MIRAGE_TRAP' }
+  | { type: 'BLINK_TELEPORT' };
 
 type SoundKey =
   | 'wood_tap'
@@ -28,13 +29,26 @@ type SoundKey =
   | 'metal_place'
   | 'metal_impact'
   | 'powerup_spawn'
-  | 'anchor_lock'
   | 'lego_break'
   | 'crash'
   | 'explosion'
   | 'turn_chime'
   | 'tick'
   | 'mc_burn'
+  | 'meme_ice_block'
+  | 'meme_burning_hand'
+  | 'meme_return_receipt'
+  | 'meme_lead_block'
+  | 'meme_superglue'
+  | 'meme_superglue_bond'
+  | 'meme_double_pull'
+  | 'meme_easy_extract'
+  | 'meme_shot_clock'
+  | 'meme_mirage_spawn'
+  | 'meme_mirage_trap'
+  | 'meme_blink_place'
+  | 'meme_smoke_screen'
+  | 'meme_tremor_bluff'
   | 'emote_fire'
   | 'emote_clap'
   | 'emote_shock'
@@ -71,10 +85,6 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/powerup_spawn.ogg',
     remote: 'https://actions.google.com/sounds/v1/cartoon/magic_chime.ogg',
   },
-  anchor_lock: {
-    local: './sounds/anchor_lock.ogg',
-    remote: 'https://actions.google.com/sounds/v1/doors/deadbolt_lock.ogg',
-  },
   lego_break: {
     local: './sounds/lego_break.mp3',
     remote: 'https://www.myinstants.com/media/sounds/lego-breaking.mp3',
@@ -98,6 +108,62 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   mc_burn: {
     local: './sounds/mc_burn.mp3',
     remote: 'https://www.myinstants.com/media/sounds/minecraft-damage_OTtnom6.mp3',
+  },
+  meme_ice_block: {
+    local: './sounds/meme_ice_block.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/bing-chilling.mp3',
+  },
+  meme_burning_hand: {
+    local: './sounds/meme_burning_hand.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/hot-hot-hot.mp3',
+  },
+  meme_return_receipt: {
+    local: './sounds/meme_return_receipt.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/nope.mp3',
+  },
+  meme_lead_block: {
+    local: './sounds/meme_lead_block.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/jixaw-metal-pipe-falling-sound.mp3',
+  },
+  meme_superglue: {
+    local: './sounds/meme_superglue.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/thats-a-lotta-damage.mp3',
+  },
+  meme_superglue_bond: {
+    local: './sounds/meme_superglue_bond.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/slap-sound-effect-free.mp3',
+  },
+  meme_double_pull: {
+    local: './sounds/meme_double_pull.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/halo-double-kill.mp3',
+  },
+  meme_easy_extract: {
+    local: './sounds/meme_easy_extract.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/za-warudo-stop-time-sound.mp3',
+  },
+  meme_shot_clock: {
+    local: './sounds/meme_shot_clock.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/run-vine-sound-effect.mp3',
+  },
+  meme_mirage_spawn: {
+    local: './sounds/meme_mirage_spawn.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/among-us-role-reveal-sound.mp3',
+  },
+  meme_mirage_trap: {
+    local: './sounds/meme_mirage_trap.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/goofy-yell.mp3',
+  },
+  meme_blink_place: {
+    local: './sounds/meme_blink_place.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/dbz-teleport.mp3',
+  },
+  meme_smoke_screen: {
+    local: './sounds/meme_smoke_screen.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/snoop-dogg-smoke-weed-everyday.mp3',
+  },
+  meme_tremor_bluff: {
+    local: './sounds/meme_tremor_bluff.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/oh-no-our-table-its-broken.mp3',
   },
   emote_fire: {
     local: './sounds/emote_fire.mp3',
@@ -123,6 +189,21 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/emote_boom.mp3',
     remote: 'https://www.myinstants.com/media/sounds/vine-boom-sound-meme.mp3',
   },
+};
+
+const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; maxDur?: number }> = {
+  ICE_BLOCK: { key: 'meme_ice_block', volume: 0.62, maxDur: 2.2 },
+  BURNING_HAND: { key: 'meme_burning_hand', volume: 0.58, maxDur: 2.4 },
+  RETURN_RECEIPT: { key: 'meme_return_receipt', volume: 0.62, maxDur: 1.8 },
+  LEAD_BLOCK: { key: 'meme_lead_block', volume: 0.52, maxDur: 2.2 },
+  SUPERGLUE: { key: 'meme_superglue', volume: 0.62, maxDur: 2.2 },
+  DOUBLE_PULL: { key: 'meme_double_pull', volume: 0.62, maxDur: 2.2 },
+  EASY_EXTRACT: { key: 'meme_easy_extract', volume: 0.56, maxDur: 2.8 },
+  SHOT_CLOCK: { key: 'meme_shot_clock', volume: 0.56, maxDur: 2.8 },
+  MIRAGE_BLOCK: { key: 'meme_mirage_spawn', volume: 0.56, maxDur: 2.6 },
+  BLINK_PLACE: { key: 'meme_blink_place', volume: 0.64, maxDur: 1.5 },
+  SMOKE_SCREEN: { key: 'meme_smoke_screen', volume: 0.56, maxDur: 2.8 },
+  TREMOR_BLUFF: { key: 'meme_tremor_bluff', volume: 0.62, maxDur: 3.4 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -237,8 +318,11 @@ class SoundEngine {
       case 'SUPERGLUE_BOND':
         this.playSuperglueBond(false);
         break;
-      case 'EASY_EXTRACT_UNLOCK':
-        this.playEasyExtractUnlock(false);
+      case 'MIRAGE_TRAP':
+        this.playMirageTrap(false);
+        break;
+      case 'BLINK_TELEPORT':
+        this.playBlinkTeleport(false);
         break;
     }
   }
@@ -431,7 +515,7 @@ class SoundEngine {
     gain.gain.setValueAtTime(volume, startAt);
 
     if (maxDurationSec && maxDurationSec < buffer.duration) {
-      gain.gain.setValueAtTime(volume, startAt + Math.max(0.05, maxDurationSec - 0.08));
+      gain.gain.setValueAtTime(volume, startAt + Math.max(0.05, maxDurationSec - 0.1));
       gain.gain.exponentialRampToValueAtTime(0.001, startAt + maxDurationSec);
       source.connect(gain);
       gain.connect(ctx.destination);
@@ -470,43 +554,7 @@ class SoundEngine {
     osc.stop(startAt + durationSec + 0.02);
   }
 
-  private playFilteredNoise(
-    ctx: AudioContext,
-    durationSec: number,
-    volume: number,
-    filterType: BiquadFilterType,
-    freqStart: number,
-    freqEnd: number,
-    q = 1.5,
-    delaySec = 0
-  ): void {
-    const startAt = ctx.currentTime + delaySec;
-    const src = ctx.createBufferSource();
-    src.buffer = this.getNoiseBuffer(ctx);
-    src.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = filterType;
-    filter.Q.value = q;
-    filter.frequency.setValueAtTime(Math.max(40, freqStart), startAt);
-    if (freqEnd !== freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), startAt + durationSec);
-    }
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, startAt);
-    gain.gain.linearRampToValueAtTime(volume, startAt + Math.min(0.03, durationSec * 0.25));
-    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationSec);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    src.start(startAt);
-    src.stop(startAt + durationSec + 0.02);
-  }
-
   private playSynthMetalRing(ctx: AudioContext, intensity = 0.7, pitchScale = 1, delaySec = 0): void {
-    // Inharmonic steel/iron partials for unmistakable forged-lead weight
     const base = 390 * pitchScale;
     const partials: Array<[number, number, number]> = [
       [1.0, 0.22, 0.28],
@@ -541,7 +589,6 @@ class SoundEngine {
         delaySec + idx * 0.008
       );
     });
-    this.playFilteredNoise(ctx, 0.07, 0.14 * intensity, 'highpass', 4800, 3200, 1.2, delaySec);
   }
 
   private getOrCreateMusicElement(
@@ -803,12 +850,6 @@ class SoundEngine {
       return;
     }
 
-    if (material === 'GLUE') {
-      this.playBuffer('wood_place', 0.45, 0.88, 0, 0.35);
-      this.playSuperglueBond(false);
-      return;
-    }
-
     if (material === 'ICE') {
       this.playBuffer('wood_place', 0.32, 1.25, 0, 0.28);
       if (ctx) {
@@ -915,7 +956,6 @@ class SoundEngine {
     const ctx = this.ensureContext();
     this.playBuffer('powerup_spawn', 0.38, 1.08, 0, 1.35);
     if (ctx) {
-      // Sparkling ascending mystery chime arpeggio
       const notes = [1046.5, 1318.5, 1567.98, 2093.0];
       notes.forEach((freq, idx) => {
         this.playTone(ctx, freq, freq * 1.006, 0.28, 0.075, 'sine', idx * 0.065);
@@ -941,13 +981,8 @@ class SoundEngine {
       this.broadcaster({ type: 'LEAD_TRANSFORM' });
     }
     if (this.muted) return;
-    const ctx = this.ensureContext();
-    this.playBuffer('metal_place', 0.72, 0.78, 0, 0.55);
-    this.playBuffer('metal_impact', 0.42, 0.84, 0.03, 0.45);
-    if (ctx) {
-      this.playSynthMetalRing(ctx, 0.9, 0.76);
-      this.playTone(ctx, 140, 42, 0.28, 0.26, 'sawtooth');
-    }
+    // Iconic Metal Pipe Falling meme clang when opponent's block turns into a 3x Lead Block
+    this.playBuffer('meme_lead_block', 0.56, 1.0, 0, 2.2);
   }
 
   public playSuperglueBond(broadcast = true): void {
@@ -955,26 +990,26 @@ class SoundEngine {
       this.broadcaster({ type: 'SUPERGLUE_BOND' });
     }
     if (this.muted) return;
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    // Sticky wet adhesive squelch + solid locking seal
-    this.playFilteredNoise(ctx, 0.16, 0.26, 'bandpass', 520, 1450, 3.8, 0);
-    this.playFilteredNoise(ctx, 0.14, 0.2, 'bandpass', 1350, 420, 4.2, 0.09);
-    this.playTone(ctx, 290, 560, 0.11, 0.15, 'sine', 0.02);
-    this.playTone(ctx, 180, 95, 0.16, 0.18, 'triangle', 0.11);
+    // Flex Tape slap meme sound on permanent superglue bond
+    this.playBuffer('meme_superglue_bond', 0.62, 1.0, 0, 1.5);
   }
 
-  public playEasyExtractUnlock(broadcast = true): void {
+  public playMirageTrap(broadcast = true): void {
     if (broadcast && this.broadcaster) {
-      this.broadcaster({ type: 'EASY_EXTRACT_UNLOCK' });
+      this.broadcaster({ type: 'MIRAGE_TRAP' });
     }
     if (this.muted) return;
-    const ctx = this.ensureContext();
-    this.playBuffer('anchor_lock', 0.55, 1.32, 0, 0.3);
-    if (ctx) {
-      this.playTone(ctx, 420, 740, 0.18, 0.1, 'triangle', 0.03);
-      this.playTone(ctx, 640, 980, 0.22, 0.08, 'sine', 0.09);
+    // Goofy yell meme sound as the mirage trap yanks the tower skyward
+    this.playBuffer('meme_mirage_trap', 0.68, 1.0, 0, 2.4);
+  }
+
+  public playBlinkTeleport(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'BLINK_TELEPORT' });
     }
+    if (this.muted) return;
+    // DBZ Instant Transmission teleport sound
+    this.playBuffer('meme_blink_place', 0.66, 1.0, 0, 1.5);
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {
@@ -982,84 +1017,9 @@ class SoundEngine {
       this.broadcaster({ type: 'ABILITY', ability });
     }
     if (this.muted) return;
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-
-    switch (ability) {
-      case 'ICE_BLOCK': {
-        // Crystalline freeze burst + shimmering frost chimes
-        this.playFilteredNoise(ctx, 0.36, 0.24, 'bandpass', 5200, 1400, 2.2, 0);
-        const iceNotes = [1760, 2349.3, 2793.8, 3520, 4186];
-        iceNotes.forEach((f, idx) => {
-          this.playTone(ctx, f, f * 1.015, 0.32, 0.085, 'sine', idx * 0.04);
-        });
-        break;
-      }
-
-      case 'BURNING_HAND': {
-        // Warm flame ignition whoosh + crackling embers
-        this.playFilteredNoise(ctx, 0.45, 0.34, 'bandpass', 180, 1450, 1.4, 0);
-        this.playFilteredNoise(ctx, 0.32, 0.18, 'highpass', 2400, 900, 1.2, 0.08);
-        this.playTone(ctx, 130, 62, 0.28, 0.2, 'sawtooth', 0);
-        this.playFilteredNoise(ctx, 0.04, 0.24, 'bandpass', 3800, 2200, 5, 0.14);
-        this.playFilteredNoise(ctx, 0.035, 0.22, 'bandpass', 4400, 2600, 5, 0.23);
-        break;
-      }
-
-      case 'STEADY_HAND': {
-        // Calm zen focus resonance chord (pure harmonic shimmer)
-        this.playTone(ctx, 349.23, 349.23, 0.65, 0.13, 'sine', 0);
-        this.playTone(ctx, 523.25, 523.25, 0.62, 0.11, 'sine', 0.04);
-        this.playTone(ctx, 698.46, 698.46, 0.58, 0.09, 'triangle', 0.09);
-        this.playTone(ctx, 1046.5, 1046.5, 0.52, 0.06, 'sine', 0.14);
-        break;
-      }
-
-      case 'RETURN_RECEIPT': {
-        // Crisp rewind zip-back swoosh + paper/receipt latch snap
-        this.playTone(ctx, 880, 320, 0.14, 0.14, 'triangle', 0);
-        this.playTone(ctx, 340, 1080, 0.18, 0.15, 'triangle', 0.12);
-        this.playFilteredNoise(ctx, 0.12, 0.18, 'bandpass', 1200, 3600, 2.5, 0.08);
-        this.playBuffer('turn_chime', 0.35, 1.3, 0.24, 0.2);
-        break;
-      }
-
-      case 'LEAD_BLOCK': {
-        // Heavy iron curse clang + ominous sub drop
-        this.playBuffer('metal_place', 0.72, 0.76, 0, 0.55);
-        this.playBuffer('metal_impact', 0.38, 0.85, 0.04, 0.45);
-        this.playSynthMetalRing(ctx, 0.85, 0.74, 0.02);
-        this.playTone(ctx, 120, 38, 0.34, 0.25, 'sine', 0);
-        break;
-      }
-
-      case 'SUPERGLUE': {
-        // Bottle cap pop + sticky glue squeeze arming sound
-        this.playBuffer('turn_chime', 0.38, 1.38, 0, 0.16);
-        this.playFilteredNoise(ctx, 0.18, 0.22, 'bandpass', 650, 1750, 4.0, 0.06);
-        this.playTone(ctx, 260, 480, 0.14, 0.13, 'sine', 0.07);
-        break;
-      }
-
-      case 'DOUBLE_PULL': {
-        // Punchy two-beat double accent ("1-2!")
-        this.playTone(ctx, 440, 440, 0.14, 0.16, 'triangle', 0);
-        this.playTone(ctx, 659.25, 659.25, 0.14, 0.12, 'sine', 0);
-        this.playTone(ctx, 587.33, 587.33, 0.22, 0.18, 'triangle', 0.15);
-        this.playTone(ctx, 880, 880, 0.24, 0.14, 'sine', 0.15);
-        this.playBuffer('wood_tap', 0.38, 1.15, 0, 0.12);
-        this.playBuffer('wood_tap', 0.46, 1.38, 0.15, 0.14);
-        break;
-      }
-
-      case 'EASY_EXTRACT': {
-        // Heavy mechanical deadbolt anchor lock + resonant stone freeze thrum
-        this.playBuffer('anchor_lock', 0.78, 0.88, 0, 0.38);
-        this.playTone(ctx, 220, 110, 0.26, 0.18, 'triangle', 0.04);
-        this.playTone(ctx, 440, 330, 0.2, 0.1, 'sine', 0.08);
-        break;
-      }
-    }
+    const entry = ABILITY_MEME_MAP[ability];
+    if (!entry) return;
+    this.playBuffer(entry.key, entry.volume, 1.0, 0, entry.maxDur);
   }
 }
 

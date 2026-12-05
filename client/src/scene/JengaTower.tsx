@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { OrbitControls } from '@react-three/drei';
+import { OrbitControls, RoundedBox } from '@react-three/drei';
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import {
   CollisionEnterPayload,
@@ -18,13 +18,15 @@ import {
   CompactBlockTuple,
   getValidTopPlacements,
   isBlockSelectable,
+  MirageBlockState,
   PlacementSlot,
   PowerUpType,
   Quat,
   RoomStatus,
-  STEADY_HAND_DURATION_MS,
+  TREMOR_QUAKE_DURATION_MS,
   Vec3,
 } from '../types';
+import { getBlockWoodMaps } from '../utils/woodTexture';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 
@@ -35,9 +37,12 @@ interface JengaTowerProps {
   activeBlockId: number | null;
   powerUpTargeting: PowerUpType | null;
   burningBlockId: number | null;
-  steadyHandArmed: boolean;
-  steadyHandEndsAt: number | null;
   easyExtractActive: boolean;
+  blinkPlaceArmed: boolean;
+  smokeScreenActive: boolean;
+  bottomFiveOnly: boolean;
+  tremorQuakeNonce: number;
+  mirageBlock: MirageBlockState | null;
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
   remotePhysicsFrames: React.MutableRefObject<Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>>;
@@ -45,7 +50,7 @@ interface JengaTowerProps {
   cameraResetTrigger: number;
   onHoverBlock: (blockId: number | null) => void;
   onGrabBlock: (blockId: number, committed: boolean) => void;
-  onPullStarted: () => void;
+  onGrabMirageBlock: () => void;
   onBlockClearedTower: () => void;
   onApplyPowerUp: (blockId: number) => void;
   onPlaceBlock: (
@@ -273,6 +278,153 @@ function resolveNonOverlappingPlacement(
   };
 }
 
+function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
+  const groupRef = useRef<THREE.Group>(null);
+  const cloudHeight = Math.max(4.8, towerTopY * 0.54);
+
+  const puffs = useMemo(() => {
+    const items: Array<{
+      angle: number;
+      radius: number;
+      yNorm: number;
+      scale: number;
+      speed: number;
+      color: string;
+    }> = [];
+    const palette = ['#2d373d', '#3a464d', '#49565e', '#323f45', '#526068'];
+    for (let i = 0; i < 42; i++) {
+      const ring = i % 3;
+      const radius = ring === 0 ? 1.55 : ring === 1 ? 2.65 : 3.55;
+      items.push({
+        angle: (i * 2.39996) % (Math.PI * 2),
+        radius: radius + ((i * 17) % 10) * 0.06,
+        yNorm: (i + 0.5) / 42,
+        scale: ring === 0 ? 1.65 : ring === 1 ? 1.85 : 1.55,
+        speed: (i % 2 === 0 ? 1 : -1) * (0.22 + (i % 5) * 0.05),
+        color: palette[i % palette.length],
+      });
+    }
+    return items;
+  }, []);
+
+  useFrame(({ clock }) => {
+    if (!groupRef.current) return;
+    const t = clock.getElapsedTime();
+    groupRef.current.children.forEach((child, idx) => {
+      const p = puffs[idx];
+      if (!p) return;
+      const a = p.angle + t * p.speed;
+      child.position.set(
+        Math.cos(a) * p.radius,
+        0.55 + p.yNorm * cloudHeight + Math.sin(t * 1.1 + idx) * 0.22,
+        Math.sin(a) * p.radius
+      );
+      const breathe = p.scale * (0.94 + Math.sin(t * 1.3 + idx * 0.7) * 0.09);
+      child.scale.set(breathe * 1.15, breathe * 0.88, breathe * 1.15);
+    });
+  });
+
+  return (
+    <group ref={groupRef}>
+      {puffs.map((p, idx) => (
+        <mesh key={idx} raycast={() => null}>
+          <sphereGeometry args={[1, 14, 12]} />
+          <meshStandardMaterial
+            color={p.color}
+            roughness={1}
+            metalness={0}
+            transparent
+            opacity={0.93}
+            depthWrite={true}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+function MirageBlockMesh({
+  mirage,
+  yankStartedAt,
+  canGrab,
+  onGrab,
+}: {
+  mirage: MirageBlockState;
+  yankStartedAt: number | null;
+  canGrab: boolean;
+  onGrab: () => void;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const [hovered, setHovered] = useState(false);
+  const woodMaps = useMemo(() => getBlockWoodMaps(mirage.id), [mirage.id]);
+  const baseQuat = useMemo(
+    () =>
+      new THREE.Quaternion(
+        mirage.quaternion[0],
+        mirage.quaternion[1],
+        mirage.quaternion[2],
+        mirage.quaternion[3]
+      ),
+    [mirage.quaternion]
+  );
+
+  useFrame((_, delta) => {
+    if (!groupRef.current) return;
+    if (yankStartedAt !== null) {
+      groupRef.current.position.y += 28 * Math.min(delta, 0.05);
+      groupRef.current.rotation.x += 12 * Math.min(delta, 0.05);
+      groupRef.current.rotation.z += 9 * Math.min(delta, 0.05);
+    } else {
+      groupRef.current.position.set(
+        mirage.position[0],
+        mirage.position[1],
+        mirage.position[2]
+      );
+      groupRef.current.quaternion.copy(baseQuat);
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={mirage.position}>
+      <RoundedBox
+        args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
+        radius={0.04}
+        smoothness={2}
+        castShadow
+        receiveShadow
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          if (!canGrab) return;
+          setHovered(true);
+          document.body.style.cursor = 'grab';
+          soundEngine.playHover(true, 'WOOD');
+        }}
+        onPointerOut={(e) => {
+          e.stopPropagation();
+          setHovered(false);
+          document.body.style.cursor = 'auto';
+        }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (e.button !== 0 || !canGrab || yankStartedAt !== null) return;
+          onGrab();
+        }}
+      >
+        <meshStandardMaterial
+          map={woodMaps.map}
+          bumpMap={woodMaps.bumpMap}
+          bumpScale={0.018}
+          roughnessMap={woodMaps.roughnessMap}
+          roughness={0.58}
+          metalness={0.02}
+          emissive={hovered && canGrab ? '#f59e0b' : '#000000'}
+          emissiveIntensity={hovered && canGrab ? 0.25 : 0}
+        />
+      </RoundedBox>
+    </group>
+  );
+}
+
 function TowerPhysicsContent({
   blocks,
   status,
@@ -280,9 +432,12 @@ function TowerPhysicsContent({
   activeBlockId,
   powerUpTargeting,
   burningBlockId,
-  steadyHandArmed,
-  steadyHandEndsAt,
   easyExtractActive,
+  blinkPlaceArmed,
+  smokeScreenActive,
+  bottomFiveOnly,
+  tremorQuakeNonce,
+  mirageBlock,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
   remotePhysicsFrames,
@@ -290,7 +445,7 @@ function TowerPhysicsContent({
   cameraResetTrigger,
   onHoverBlock,
   onGrabBlock,
-  onPullStarted,
+  onGrabMirageBlock,
   onBlockClearedTower,
   onApplyPowerUp,
   onPlaceBlock,
@@ -304,9 +459,14 @@ function TowerPhysicsContent({
   const glueJointsRef = useRef<Map<string, ReturnType<typeof world.createImpulseJoint>>>(
     new Map()
   );
-  const steadyHandLocalUntilRef = useRef<number>(0);
   const prevEasyExtractRef = useRef<boolean>(false);
   const [easyExtractClearedLocally, setEasyExtractClearedLocally] = useState(false);
+  const [mirageYankStartedAt, setMirageYankStartedAt] = useState<number | null>(null);
+  const [blinkFlashPos, setBlinkFlashPos] = useState<Vec3 | null>(null);
+  const blinkFlashTimeoutRef = useRef<number | null>(null);
+  const mirageCollapseTimeoutRef = useRef<number | null>(null);
+  const quakeUntilRef = useRef<number>(0);
+  const prevTremorNonceRef = useRef<number>(tremorQuakeNonce);
 
   const [orbitEnabled, setOrbitEnabled] = useState(true);
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
@@ -378,7 +538,17 @@ function TowerPhysicsContent({
     setStashedBlockId(null);
     setOrbitEnabled(true);
     setEasyExtractClearedLocally(false);
-    steadyHandLocalUntilRef.current = 0;
+    setMirageYankStartedAt(null);
+    setBlinkFlashPos(null);
+    quakeUntilRef.current = 0;
+    if (blinkFlashTimeoutRef.current !== null) {
+      window.clearTimeout(blinkFlashTimeoutRef.current);
+      blinkFlashTimeoutRef.current = null;
+    }
+    if (mirageCollapseTimeoutRef.current !== null) {
+      window.clearTimeout(mirageCollapseTimeoutRef.current);
+      mirageCollapseTimeoutRef.current = null;
+    }
     soundEngine.stopSlide();
 
     for (const joint of glueJointsRef.current.values()) {
@@ -478,22 +648,30 @@ function TowerPhysicsContent({
     prevEasyExtractRef.current = isEasyExtractAnchoring;
   }, [isEasyExtractAnchoring, isLocalSimulator, blocks, dragBlockId, activeBlockId]);
 
-  // Sync Steady Hand local monotonic timer whenever a new Steady Hand activation begins
-  const prevSteadyHandEndsAtRef = useRef<number | null>(null);
+  // Trigger mild earthquake when Tremor Bluff is activated
   useEffect(() => {
-    if (
-      steadyHandEndsAt !== null &&
-      steadyHandEndsAt !== prevSteadyHandEndsAtRef.current
-    ) {
-      steadyHandLocalUntilRef.current = Math.max(
-        steadyHandLocalUntilRef.current,
-        performance.now() + STEADY_HAND_DURATION_MS
-      );
-    } else if (!steadyHandArmed && steadyHandEndsAt === null) {
-      steadyHandLocalUntilRef.current = 0;
+    if (tremorQuakeNonce > prevTremorNonceRef.current) {
+      quakeUntilRef.current = performance.now() + TREMOR_QUAKE_DURATION_MS;
     }
-    prevSteadyHandEndsAtRef.current = steadyHandEndsAt;
-  }, [steadyHandArmed, steadyHandEndsAt]);
+    prevTremorNonceRef.current = tremorQuakeNonce;
+  }, [tremorQuakeNonce]);
+
+  useEffect(() => {
+    if (!mirageBlock) {
+      setMirageYankStartedAt(null);
+    }
+  }, [mirageBlock]);
+
+  useEffect(() => {
+    return () => {
+      if (blinkFlashTimeoutRef.current !== null) {
+        window.clearTimeout(blinkFlashTimeoutRef.current);
+      }
+      if (mirageCollapseTimeoutRef.current !== null) {
+        window.clearTimeout(mirageCollapseTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Maintain Rapier fixed impulse joints for permanently Superglued blocks
   useEffect(() => {
@@ -586,9 +764,9 @@ function TowerPhysicsContent({
       if (!isMyTurn || status !== 'PLAYING') return false;
       if (pendingPlacementRef.current !== null) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
-      return isBlockSelectable(blocks, blockId);
+      return isBlockSelectable(blocks, blockId, bottomFiveOnly);
     },
-    [isMyTurn, status, activeBlockId, blocks]
+    [isMyTurn, status, activeBlockId, blocks, bottomFiveOnly]
   );
 
   const triggerCollapseOnce = useCallback(() => {
@@ -599,6 +777,122 @@ function TowerPhysicsContent({
     soundEngine.playCollapse();
     onCollapse();
   }, [status, onCollapse]);
+
+  const performBlinkPlace = useCallback(
+    (blockId: number) => {
+      const body = bodyRefs.current.get(blockId);
+      const slot = validTopSlots[0] ?? null;
+      if (!body || !slot) return;
+
+      const finalQuat = new THREE.Quaternion(
+        slot.quaternion[0],
+        slot.quaternion[1],
+        slot.quaternion[2],
+        slot.quaternion[3]
+      );
+      const dropPos: Vec3 = [slot.position[0], slot.position[1] + 0.04, slot.position[2]];
+
+      body.setTranslation({ x: dropPos[0], y: dropPos[1], z: dropPos[2] }, true);
+      body.setRotation(
+        { x: finalQuat.x, y: finalQuat.y, z: finalQuat.z, w: finalQuat.w },
+        true
+      );
+      body.setLinvel({ x: 0, y: -0.18, z: 0 }, true);
+      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      body.wakeUp();
+
+      dragSessionRef.current = null;
+      stashedOrientationRef.current = null;
+      setDragBlockId(null);
+      setStashedBlockId(null);
+      setOrbitEnabled(true);
+      soundEngine.stopSlide();
+      soundEngine.playBlinkTeleport(true);
+      gl.domElement.style.cursor = 'auto';
+
+      setBlinkFlashPos(dropPos);
+      if (blinkFlashTimeoutRef.current !== null) {
+        window.clearTimeout(blinkFlashTimeoutRef.current);
+      }
+      blinkFlashTimeoutRef.current = window.setTimeout(() => {
+        setBlinkFlashPos(null);
+        blinkFlashTimeoutRef.current = null;
+      }, 480);
+
+      pendingPlacementRef.current = {
+        blockId,
+        layer: slot.layer,
+        slot: slot.slot,
+        dropPos,
+        finalQuat,
+        releasedAt: performance.now(),
+        stillSince: null,
+      };
+    },
+    [validTopSlots, gl.domElement]
+  );
+
+  // If Blink Place is activated while an extracted block is already stashed or in PLACING phase, teleport immediately
+  useEffect(() => {
+    if (!blinkPlaceArmed || !isLocalSimulator || status !== 'PLAYING') return;
+    if (pendingPlacementRef.current !== null) return;
+    const session = dragSessionRef.current;
+    if (session && session.phase === 'PLACING') {
+      performBlinkPlace(session.blockId);
+      return;
+    }
+    if (stashedBlockId !== null) {
+      performBlinkPlace(stashedBlockId);
+    }
+  }, [blinkPlaceArmed, isLocalSimulator, status, stashedBlockId, performBlinkPlace]);
+
+  const handleMirageTrapGrab = useCallback(() => {
+    if (!isMyTurn || status !== 'PLAYING' || !mirageBlock) return;
+    soundEngine.unlock();
+    soundEngine.stopSlide();
+    soundEngine.playMirageTrap(true);
+    setMirageYankStartedAt(performance.now());
+    dragSessionRef.current = null;
+    setDragBlockId(null);
+    setStashedBlockId(null);
+    setOrbitEnabled(true);
+    gl.domElement.style.cursor = 'auto';
+
+    // Yank the entire tower violently upward so it explodes and collapses
+    for (const block of blocks) {
+      if (block.isRemoved) continue;
+      const body = bodyRefs.current.get(block.id);
+      if (!body) continue;
+      body.wakeUp();
+      const angle = Math.random() * Math.PI * 2;
+      const spread = 2.6 + Math.random() * 4.5;
+      body.setLinvel(
+        {
+          x: Math.cos(angle) * spread,
+          y: 9.5 + Math.random() * 6.5,
+          z: Math.sin(angle) * spread,
+        },
+        true
+      );
+      body.setAngvel(
+        {
+          x: (Math.random() - 0.5) * 14,
+          y: (Math.random() - 0.5) * 14,
+          z: (Math.random() - 0.5) * 14,
+        },
+        true
+      );
+    }
+
+    onGrabMirageBlock();
+    if (mirageCollapseTimeoutRef.current !== null) {
+      window.clearTimeout(mirageCollapseTimeoutRef.current);
+    }
+    mirageCollapseTimeoutRef.current = window.setTimeout(() => {
+      mirageCollapseTimeoutRef.current = null;
+      triggerCollapseOnce();
+    }, 680);
+  }, [isMyTurn, status, mirageBlock, blocks, gl.domElement, onGrabMirageBlock, triggerCollapseOnce]);
 
   const finishRelease = useCallback(() => {
     const session = dragSessionRef.current;
@@ -888,10 +1182,6 @@ function TowerPhysicsContent({
       };
 
       setDragBlockId(blockId);
-      if (steadyHandArmed) {
-        steadyHandLocalUntilRef.current = performance.now() + STEADY_HAND_DURATION_MS;
-        onPullStarted();
-      }
       onGrabBlock(blockId, activeBlockId === blockId || isResumingStashed);
     },
     [
@@ -904,8 +1194,6 @@ function TowerPhysicsContent({
       gl.domElement,
       validTopSlots,
       activeBlockId,
-      steadyHandArmed,
-      onPullStarted,
       onGrabBlock,
       onApplyPowerUp,
     ]
@@ -964,24 +1252,19 @@ function TowerPhysicsContent({
         raycasterRef.current.setFromCamera(pointer, camera);
 
         const elapsed = state.clock.elapsedTime;
-        const isSteadyHandActive =
-          steadyHandArmed || performance.now() < steadyHandLocalUntilRef.current;
 
-        // Organic human hand-tremor physics (multi-frequency physiological shake, eliminated by Steady Hand)
-        const tremorX = isSteadyHandActive
-          ? 0
-          : Math.sin(elapsed * 29.3 + 0.4) * 0.02 +
-            Math.sin(elapsed * 47.1 + 1.7) * 0.013 +
-            Math.sin(elapsed * 11.7) * 0.016;
-        const tremorY = isSteadyHandActive
-          ? 0
-          : Math.sin(elapsed * 34.7 + 2.1) * 0.014 +
-            Math.cos(elapsed * 53.3 + 0.8) * 0.009;
-        const tremorZ = isSteadyHandActive
-          ? 0
-          : Math.cos(elapsed * 31.1 + 1.3) * 0.02 +
-            Math.sin(elapsed * 43.9 + 2.9) * 0.013 +
-            Math.cos(elapsed * 13.1 + 0.5) * 0.016;
+        // Organic human hand-tremor physics (multi-frequency physiological shake)
+        const tremorX =
+          Math.sin(elapsed * 29.3 + 0.4) * 0.02 +
+          Math.sin(elapsed * 47.1 + 1.7) * 0.013 +
+          Math.sin(elapsed * 11.7) * 0.016;
+        const tremorY =
+          Math.sin(elapsed * 34.7 + 2.1) * 0.014 +
+          Math.cos(elapsed * 53.3 + 0.8) * 0.009;
+        const tremorZ =
+          Math.cos(elapsed * 31.1 + 1.3) * 0.02 +
+          Math.sin(elapsed * 43.9 + 2.9) * 0.013 +
+          Math.cos(elapsed * 13.1 + 0.5) * 0.016;
 
         if (session.phase === 'PULLING') {
           const hitPoint = tempVecA;
@@ -992,9 +1275,7 @@ function TowerPhysicsContent({
 
           if (intersected) {
             const deltaPointer = tempVecB.copy(hitPoint).sub(session.startHitPoint);
-            // Steady Hand dampens drag sensitivity (0.45x) for surgical pull precision
-            const pullSensitivity = isSteadyHandActive ? 0.45 : 1.0;
-            const axisOffset = deltaPointer.dot(session.pullAxis) * pullSensitivity;
+            const axisOffset = deltaPointer.dot(session.pullAxis);
             const targetPos = session.startBlockPos
               .clone()
               .addScaledVector(session.pullAxis, axisOffset);
@@ -1004,12 +1285,10 @@ function TowerPhysicsContent({
             const posErr = targetPos.sub(curVec);
 
             // Spring-damped velocity along the block's longitudinal axis so neighbors react with real friction
-            const maxPullSpeed = isSteadyHandActive ? 4.6 : 9.5;
-            const axisGain = isSteadyHandActive ? 9.5 : 14;
             const axisVel = THREE.MathUtils.clamp(
-              posErr.dot(session.pullAxis) * axisGain,
-              -maxPullSpeed,
-              maxPullSpeed
+              posErr.dot(session.pullAxis) * 14,
+              -9.5,
+              9.5
             );
             const lateralErr = posErr
               .clone()
@@ -1026,8 +1305,8 @@ function TowerPhysicsContent({
 
             body.setLinvel({ x: vx, y: vy, z: vz }, true);
             const ang = body.angvel();
-            const angTremorX = isSteadyHandActive ? 0 : Math.sin(elapsed * 27.1) * 0.12;
-            const angTremorZ = isSteadyHandActive ? 0 : Math.cos(elapsed * 23.7) * 0.12;
+            const angTremorX = Math.sin(elapsed * 27.1) * 0.12;
+            const angTremorZ = Math.cos(elapsed * 23.7) * 0.12;
             body.setAngvel(
               {
                 x: ang.x * 0.35 + angTremorX,
@@ -1051,39 +1330,43 @@ function TowerPhysicsContent({
               onGrabBlock(session.blockId, true);
             }
 
-            // Transition to PLACING only once the entire 4.5-unit brick is pulled completely clear of the tower
+            // Transition to PLACING (or instant Blink Place) once the 4.5-unit brick is pulled clear of the tower
             const axisDist = cur.x * session.pullAxis.x + cur.z * session.pullAxis.z;
             if (Math.abs(axisDist) > 5.35) {
-              const dirSign = axisDist >= 0 ? 1 : -1;
-              const lateralOffset = session.startBlockPos
-                .clone()
-                .addScaledVector(
-                  session.pullAxis,
-                  -session.startBlockPos.dot(session.pullAxis)
-                );
-              session.stagePoint = lateralOffset.addScaledVector(
-                session.pullAxis,
-                dirSign * 6.2
-              );
-              const targetSlot = validTopSlots[0] ?? null;
-              session.phase = 'PLACING';
-              session.committed = true;
-              session.targetPlacement = targetSlot;
-              session.yawSteps = targetSlot ? targetSlot.layer % 2 : 0;
-              session.isOnSide = false;
-              session.hasCustomRotation = false;
-              session.hasClearedTop = false;
-              session.smoothedTargetPos = null;
-              session.targetQuat.copy(
-                buildPlacementQuaternion(session.yawSteps, session.isOnSide)
-              );
               soundEngine.stopSlide();
               if (easyExtractActive) {
                 setEasyExtractClearedLocally(true);
-                soundEngine.playEasyExtractUnlock(true);
                 onBlockClearedTower();
               }
               onGrabBlock(session.blockId, true);
+
+              if (blinkPlaceArmed) {
+                performBlinkPlace(session.blockId);
+              } else {
+                const dirSign = axisDist >= 0 ? 1 : -1;
+                const lateralOffset = session.startBlockPos
+                  .clone()
+                  .addScaledVector(
+                    session.pullAxis,
+                    -session.startBlockPos.dot(session.pullAxis)
+                  );
+                session.stagePoint = lateralOffset.addScaledVector(
+                  session.pullAxis,
+                  dirSign * 6.2
+                );
+                const targetSlot = validTopSlots[0] ?? null;
+                session.phase = 'PLACING';
+                session.committed = true;
+                session.targetPlacement = targetSlot;
+                session.yawSteps = targetSlot ? targetSlot.layer % 2 : 0;
+                session.isOnSide = false;
+                session.hasCustomRotation = false;
+                session.hasClearedTop = false;
+                session.smoothedTargetPos = null;
+                session.targetQuat.copy(
+                  buildPlacementQuaternion(session.yawSteps, session.isOnSide)
+                );
+              }
             }
           }
         } else if (session.phase === 'PLACING') {
@@ -1191,26 +1474,23 @@ function TowerPhysicsContent({
             if (!session.smoothedTargetPos) {
               session.smoothedTargetPos = new THREE.Vector3(targetX, targetY, targetZ);
             } else {
-              const smoothRate = isSteadyHandActive ? 10 : 26;
-              const smoothAlpha = 1 - Math.exp(-smoothRate * Math.min(delta, 0.05));
+              const smoothAlpha = 1 - Math.exp(-26 * Math.min(delta, 0.05));
               session.smoothedTargetPos.lerp(
                 tempVecB.set(targetX, targetY, targetZ),
                 smoothAlpha
               );
             }
 
-            // Subtle realistic hand tremor while holding/hovering block in place (0 when Steady Hand active)
-            const placeQuat = isSteadyHandActive
-              ? session.targetQuat
-              : tempQuatA
-                  .setFromEuler(
-                    new THREE.Euler(
-                      Math.sin(elapsed * 21.3) * 0.018,
-                      Math.cos(elapsed * 17.9) * 0.012,
-                      Math.sin(elapsed * 25.1 + 1.1) * 0.018
-                    )
-                  )
-                  .premultiply(session.targetQuat);
+            // Subtle realistic hand tremor while holding/hovering block in place
+            const placeQuat = tempQuatA
+              .setFromEuler(
+                new THREE.Euler(
+                  Math.sin(elapsed * 21.3) * 0.018,
+                  Math.cos(elapsed * 17.9) * 0.012,
+                  Math.sin(elapsed * 25.1 + 1.1) * 0.018
+                )
+              )
+              .premultiply(session.targetQuat);
 
             driveBodyTowardPose(
               body,
@@ -1218,7 +1498,7 @@ function TowerPhysicsContent({
               session.smoothedTargetPos.y + tremorY * 1.05,
               session.smoothedTargetPos.z + tremorZ * 1.45,
               placeQuat,
-              isSteadyHandActive ? 7.5 : 14
+              14
             );
           }
         }
@@ -1299,6 +1579,48 @@ function TowerPhysicsContent({
         } else {
           pending.stillSince = null;
         }
+      }
+    }
+
+    // 1c. Tremor Bluff mild earthquake simulation + subtle camera shake
+    const nowPerf = performance.now();
+    if (nowPerf < quakeUntilRef.current && (status === 'PLAYING' || status === 'SETTLING')) {
+      const remaining = quakeUntilRef.current - nowPerf;
+      const progress = 1 - remaining / TREMOR_QUAKE_DURATION_MS;
+      const envelope = Math.sin(progress * Math.PI);
+      const qTime = state.clock.elapsedTime;
+
+      if (isLocalSimulator && !isEasyExtractAnchoring) {
+        const dtQuake = Math.min(delta, 0.05);
+        const qx = (Math.sin(qTime * 34) * 0.65 + Math.cos(qTime * 51) * 0.35) * envelope;
+        const qz = (Math.cos(qTime * 31) * 0.65 + Math.sin(qTime * 47) * 0.35) * envelope;
+        for (const block of blocks) {
+          if (
+            block.isRemoved ||
+            block.id === dragBlockId ||
+            block.id === stashedBlockId
+          ) {
+            continue;
+          }
+          const b = bodyRefs.current.get(block.id);
+          if (!b) continue;
+          b.wakeUp();
+          // Mild horizontal rattle (stronger slightly higher up to make the tower visibly sway & test stability)
+          const heightFactor = 0.55 + Math.min(1.1, block.layer / 18) * 0.65;
+          b.applyImpulse(
+            {
+              x: qx * 1.35 * heightFactor * dtQuake,
+              y: Math.sin(qTime * 43 + block.id) * 0.22 * envelope * dtQuake,
+              z: qz * 1.35 * heightFactor * dtQuake,
+            },
+            true
+          );
+        }
+      }
+
+      if (controlsRef.current) {
+        camera.position.x += Math.sin(qTime * 48) * 0.055 * envelope;
+        camera.position.y += Math.cos(qTime * 54) * 0.035 * envelope;
       }
     }
 
@@ -1531,19 +1853,41 @@ function TowerPhysicsContent({
 
       <EnvironmentScene towerTopY={towerTopY} />
 
+      {smokeScreenActive && (status === 'PLAYING' || status === 'SETTLING') && (
+        <SmokeScreenCloud towerTopY={towerTopY} />
+      )}
+
+      {mirageBlock && (status === 'PLAYING' || status === 'SETTLING') && (
+        <MirageBlockMesh
+          mirage={mirageBlock}
+          yankStartedAt={mirageYankStartedAt}
+          canGrab={isMyTurn && status === 'PLAYING' && !powerUpTargeting && activeBlockId === null}
+          onGrab={handleMirageTrapGrab}
+        />
+      )}
+
+      {blinkFlashPos && (
+        <group position={blinkFlashPos}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+            <ringGeometry args={[1.4, 2.75, 36]} />
+            <meshBasicMaterial
+              color="#38bdf8"
+              transparent
+              opacity={0.78}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <pointLight color="#67e8f9" intensity={18} distance={9} />
+        </group>
+      )}
+
       {(() => {
         const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');
-        const hoveredRowLayer =
-          isTargeting && powerUpTargeting === 'BURNING_HAND' && hoveredBlockId !== null
-            ? (blocks.find((b) => b.id === hoveredBlockId)?.layer ?? null)
-            : null;
 
         return blocks.map((block) => {
           const isHovered =
-            isMyTurn &&
-            status === 'PLAYING' &&
-            (hoveredBlockId === block.id ||
-              (hoveredRowLayer !== null && !block.isRemoved && block.layer === hoveredRowLayer));
+            isMyTurn && status === 'PLAYING' && hoveredBlockId === block.id;
           const isIllegalHover =
             !isTargeting &&
             isHovered &&

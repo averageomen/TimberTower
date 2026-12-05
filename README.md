@@ -30,11 +30,11 @@ Full-stack multiplayer 3D Jenga built with React 19, Three.js (`@react-three/fib
    ```
    Every commit pushed to `main` automatically runs **Build & Release Windows EXE + macOS App** on both `windows-latest` and `macos-latest`, uploads both platform artifacts, and publishes/updates the GitHub Release for `v<client/package.json version>` with both Windows and macOS installers.
    You can also trigger a specific tag manually:
-   - **In GitHub UI:** Open **Actions → Build & Release Windows EXE + macOS App → Run workflow** (set `release_tag` e.g. `v1.0.17`) and click **Run workflow**, **OR**
+   - **In GitHub UI:** Open **Actions → Build & Release Windows EXE + macOS App → Run workflow** (set `release_tag` e.g. `v1.0.18`) and click **Run workflow**, **OR**
    - **Via Git:**
      ```bash
-     git tag v1.0.17
-     git push origin v1.0.17
+     git tag v1.0.18
+     git push origin v1.0.18
      ```
 4. Share your GitHub **Releases** page with your friends!
    - **Windows:** Download **`TimberStack-Jenga-Portable.exe`** or **`TimberStack-Jenga-Setup-x.y.z.exe`**.

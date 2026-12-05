@@ -638,7 +638,7 @@ export function Lobby({
                       />
                       <div>
                         <div className="text-xs font-bold text-stone-100">
-                          Power-Ups (8 Special Abilities)
+                          Power-Ups (12 Special Abilities)
                         </div>
                         <div className="text-[11px] text-stone-400">
                           {onlinePowerUpsOn
@@ -900,7 +900,7 @@ export function Lobby({
                       />
                       <div>
                         <div className="text-xs font-bold text-stone-100">
-                          Power-Ups (8 Special Abilities)
+                          Power-Ups (12 Special Abilities)
                         </div>
                         <div className="text-[11px] text-stone-400">
                           {localPowerUpsEnabled

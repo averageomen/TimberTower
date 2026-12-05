@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.17',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.18',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.17')
+VALUES (1, '1.0.18')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -108,7 +108,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.17');
+  min_ver := COALESCE(min_ver, '1.0.18');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -217,7 +217,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.17');
+  min_ver := COALESCE(min_ver, '1.0.18');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -249,7 +249,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.17');
+  min_ver := COALESCE(min_ver, '1.0.18');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -281,9 +281,21 @@ BEGIN
   NEW.updated_at := clock_timestamp();
   NEW.status := new_status;
 
-  -- Always stamp the authoritative Postgres server time, canonical durations, and power-up toggle default
+  -- Always stamp the authoritative Postgres server time, canonical durations (Shot Clock halves turn timer to 22.5s), and power-up toggle default
   NEW.state := jsonb_set(NEW.state, '{serverTimestampMs}', to_jsonb(server_ms), true);
-  NEW.state := jsonb_set(NEW.state, '{turnDurationMs}', to_jsonb(45000), true);
+  NEW.state := jsonb_set(
+    NEW.state,
+    '{turnDurationMs}',
+    to_jsonb(
+      CASE
+        WHEN COALESCE((NEW.state->>'activeTurnShotClock')::boolean, false) = true
+             AND COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = true
+        THEN 22500
+        ELSE 45000
+      END
+    ),
+    true
+  );
   NEW.state := jsonb_set(NEW.state, '{settlingDurationMs}', to_jsonb(3000), true);
   IF (NEW.state->'powerUpsEnabled') IS NULL OR jsonb_typeof(NEW.state->'powerUpsEnabled') <> 'boolean' THEN
     NEW.state := jsonb_set(NEW.state, '{powerUpsEnabled}', 'true'::jsonb, true);
@@ -326,27 +338,15 @@ BEGIN
     NEW.state := jsonb_set(NEW.state, '{lastEliminatedAt}', to_jsonb(server_ms), true);
   END IF;
 
-  -- Authoritative 10s Burning Hand countdown timer start & 3s Steady Hand timer sync (disabled when powerUpsEnabled = false)
+  -- Authoritative 10s Burning Hand countdown timer start (disabled when powerUpsEnabled = false)
   IF COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = false THEN
     NEW.state := jsonb_set(NEW.state, '{burningBlock}', 'null'::jsonb, true);
-    NEW.state := jsonb_set(NEW.state, '{steadyHandArmed}', 'false'::jsonb, true);
-    NEW.state := jsonb_set(NEW.state, '{steadyHandEndsAt}', 'null'::jsonb, true);
-  ELSE
-    IF jsonb_typeof(NEW.state->'burningBlock') = 'object' THEN
-      IF TG_OP = 'INSERT'
-         OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'burningBlock') ELSE NULL END) IS DISTINCT FROM 'object'
-         OR (NEW.state->'burningBlock'->>'blockId') IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.state->'burningBlock'->>'blockId' ELSE NULL END)
-      THEN
-        NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', to_jsonb(server_ms), true);
-      END IF;
-    END IF;
-
-    IF jsonb_typeof(NEW.state->'steadyHandEndsAt') = 'number' THEN
-      IF TG_OP = 'INSERT'
-         OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'steadyHandEndsAt') ELSE NULL END) IS DISTINCT FROM 'number'
-      THEN
-        NEW.state := jsonb_set(NEW.state, '{steadyHandEndsAt}', to_jsonb(server_ms + 3000), true);
-      END IF;
+  ELSIF jsonb_typeof(NEW.state->'burningBlock') = 'object' THEN
+    IF TG_OP = 'INSERT'
+       OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'burningBlock') ELSE NULL END) IS DISTINCT FROM 'object'
+       OR (NEW.state->'burningBlock'->>'blockId') IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.state->'burningBlock'->>'blockId' ELSE NULL END)
+    THEN
+      NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', to_jsonb(server_ms), true);
     END IF;
   END IF;
 

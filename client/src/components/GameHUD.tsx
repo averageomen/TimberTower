@@ -19,6 +19,7 @@ import { supabaseMultiplayer } from '../network/supabaseClient';
 import { copyToClipboard } from './Lobby';
 import {
   ChatMessage,
+  findEmptyGapSlot,
   GameMode,
   getHighestOccupiedLayer,
   POWER_UP_META,
@@ -175,15 +176,6 @@ export function GameHUD({
       ? Math.min(burnBlock.durationMs, Math.max(0, burnBlock.durationMs - burnElapsedMs))
       : 0;
   const burnRemainingSec = burnRemainingMs > 0 ? Math.ceil(burnRemainingMs / 1000) : 0;
-
-  const steadyRemainingMs =
-    roomState.status === 'PLAYING' &&
-    typeof roomState.steadyHandEndsAt === 'number' &&
-    roomState.steadyHandEndsAt > nowMs
-      ? roomState.steadyHandEndsAt - nowMs
-      : 0;
-  const steadyRemainingSec =
-    steadyRemainingMs > 0 ? (steadyRemainingMs / 1000).toFixed(1) : null;
   const pullsRemaining = roomState.pullsRemainingThisTurn ?? 1;
 
   useEffect(() => {
@@ -370,38 +362,58 @@ export function GameHUD({
                 {roomState.activeBlockId !== null
                   ? `Block #${roomState.activeBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
                   : isMyTurn
-                    ? 'Pull any block below the top layer'
+                    ? roomState.activeTurnBottomFiveOnly
+                      ? '🌋 Tremor Bluff: Pull ONLY from the bottom 5 layers!'
+                      : 'Pull any block below the top layer'
                     : 'Watch your opponent move'}
               </div>
             )}
 
             {roomState.status === 'PLAYING' &&
               (pullsRemaining > 1 ||
-                steadyRemainingSec !== null ||
-                roomState.steadyHandArmed ||
+                roomState.activeTurnShotClock ||
                 roomState.activeTurnLeadBlock ||
+                roomState.activeTurnBurningHand ||
+                roomState.activeTurnSmokeScreen ||
+                roomState.activeTurnBottomFiveOnly ||
                 roomState.superglueArmed ||
                 roomState.easyExtractActive ||
+                roomState.blinkPlaceArmed ||
                 roomState.nextTurnLeadBlock ||
-                roomState.nextTurnDoublePull) && (
+                roomState.nextTurnBurningHand ||
+                roomState.nextTurnDoublePull ||
+                roomState.nextTurnShotClock ||
+                roomState.nextTurnSmokeScreen ||
+                roomState.nextTurnBottomFiveOnly) && (
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   {pullsRemaining > 1 && (
                     <span className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/75 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
                       ✌️ Double Pull ({pullsRemaining} blocks left)
                     </span>
                   )}
-                  {steadyRemainingSec !== null ? (
-                    <span className="rounded-lg border border-emerald-400/60 bg-emerald-950/80 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
-                      ✋ Steady Hand ({steadyRemainingSec}s)
+                  {roomState.activeTurnShotClock && (
+                    <span className="animate-pulse rounded-lg border border-red-400/70 bg-red-950/85 px-2 py-0.5 text-[10px] font-bold text-red-200">
+                      ⏱️ Shot Clock (Half Time!)
                     </span>
-                  ) : roomState.steadyHandArmed ? (
-                    <span className="rounded-lg border border-emerald-400/50 bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
-                      ✋ Steady Hand Ready
+                  )}
+                  {roomState.activeTurnBurningHand && (
+                    <span className="rounded-lg border border-orange-400/70 bg-orange-950/85 px-2 py-0.5 text-[10px] font-bold text-orange-200">
+                      🔥 Burning Hand (Next Pull Ignites)
                     </span>
-                  ) : null}
+                  )}
                   {roomState.activeTurnLeadBlock && (
                     <span className="rounded-lg border border-slate-400/60 bg-slate-900/90 px-2 py-0.5 text-[10px] font-bold text-slate-200">
                       ⚓ Lead Block (3× Mass)
+                    </span>
+                  )}
+                  {roomState.activeTurnSmokeScreen && (
+                    <span className="rounded-lg border border-teal-400/60 bg-teal-950/80 px-2 py-0.5 text-[10px] font-bold text-teal-200">
+                      🌫️ Smoke Screen
+                    </span>
+                  )}
+                  {roomState.activeTurnBottomFiveOnly && (
+                    <span className="rounded-lg border border-amber-400/70 bg-red-950/85 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                      🌋 Bottom 5 Layers Only!
                     </span>
                   )}
                   {roomState.superglueArmed && (
@@ -414,14 +426,39 @@ export function GameHUD({
                       🔒 Tower Anchored (Pull Free)
                     </span>
                   )}
+                  {roomState.blinkPlaceArmed && (
+                    <span className="rounded-lg border border-cyan-400/70 bg-cyan-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                      ⚡ Blink Place Ready
+                    </span>
+                  )}
                   {roomState.nextTurnLeadBlock && (
                     <span className="rounded-lg border border-slate-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                      Next: ⚓ Lead Block
+                      Next: ⚓ Lead
+                    </span>
+                  )}
+                  {roomState.nextTurnBurningHand && (
+                    <span className="rounded-lg border border-orange-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
+                      Next: 🔥 Burn
                     </span>
                   )}
                   {roomState.nextTurnDoublePull && (
                     <span className="rounded-lg border border-fuchsia-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-300">
                       Next: ✌️ Double Pull
+                    </span>
+                  )}
+                  {roomState.nextTurnShotClock && (
+                    <span className="rounded-lg border border-red-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                      Next: ⏱️ Half Time
+                    </span>
+                  )}
+                  {roomState.nextTurnSmokeScreen && (
+                    <span className="rounded-lg border border-teal-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-teal-300">
+                      Next: 🌫️ Smoke
+                    </span>
+                  )}
+                  {roomState.nextTurnBottomFiveOnly && (
+                    <span className="rounded-lg border border-amber-500/50 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                      Next: 🌋 Bottom 5 Only
                     </span>
                   )}
                 </div>
@@ -579,50 +616,81 @@ export function GameHUD({
               const meta = POWER_UP_META[myPowerUp];
               const needsLockedBlock =
                 myPowerUp === 'RETURN_RECEIPT' && roomState.activeBlockId === null;
+              const needsEmptyGap =
+                myPowerUp === 'MIRAGE_BLOCK' && findEmptyGapSlot(roomState.blocks) === null;
+              const isDisabled = needsLockedBlock || needsEmptyGap;
+              const isHighRisk = Boolean(meta.highRiskWarning);
               return (
-                <div
-                  className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                    powerUpTargeting
-                      ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
-                      : 'border-amber-500/40 bg-stone-900/90'
-                  }`}
-                >
-                  <img
-                    src={meta.iconPath}
-                    alt={meta.name}
-                    className="h-11 w-11 rounded-xl border border-stone-700/80 object-cover shadow"
-                  />
-                  <div className="min-w-[155px] max-w-[215px]">
-                    <div className="text-xs font-bold text-amber-100">
-                      {meta.name}
+                <div className="flex flex-col items-center gap-1.5">
+                  {isHighRisk && (
+                    <div className="max-w-sm rounded-xl border border-red-500/70 bg-red-950/90 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md">
+                      <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                        ⚠️ High-Risk Gambit
+                      </span>
+                      Shakes YOUR turn — survive to force the next player to pull only from the bottom 5 layers!
                     </div>
-                    <div className="text-[11px] text-stone-300">
-                      {powerUpTargeting
-                        ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
-                        : needsLockedBlock
-                          ? 'Grab & lock a block first'
-                          : meta.description}
-                    </div>
-                  </div>
-                  {isMyTurn && roomState.status === 'PLAYING' ? (
-                    <button
-                      type="button"
-                      disabled={needsLockedBlock}
-                      onClick={onTogglePowerUpTargeting}
-                      title={needsLockedBlock ? 'Lock a block in your hand first' : `Use ${meta.name}`}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                        powerUpTargeting
-                          ? 'bg-red-500/80 text-white hover:bg-red-500'
-                          : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
-                      }`}
-                    >
-                      {powerUpTargeting ? 'Cancel' : 'Use'}
-                    </button>
-                  ) : (
-                    <span className="rounded-xl bg-stone-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                      Your Turn Only
-                    </span>
                   )}
+                  <div
+                    className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
+                      powerUpTargeting
+                        ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
+                        : isHighRisk
+                          ? 'border-red-500/75 bg-stone-900/95 shadow-red-950/40'
+                          : 'border-amber-500/40 bg-stone-900/90'
+                    }`}
+                  >
+                    <img
+                      src={meta.iconPath}
+                      alt={meta.name}
+                      className="h-11 w-11 rounded-xl border border-stone-700/80 object-cover shadow"
+                    />
+                    <div className="min-w-[155px] max-w-[225px]">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-100">
+                        <span>{meta.name}</span>
+                        {isHighRisk && (
+                          <span className="rounded bg-red-600/85 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white">
+                            High Risk
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-stone-300">
+                        {powerUpTargeting
+                          ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
+                          : needsLockedBlock
+                            ? 'Grab & lock a block first'
+                            : needsEmptyGap
+                              ? 'Wait for an empty gap in the tower'
+                              : meta.description}
+                      </div>
+                    </div>
+                    {isMyTurn && roomState.status === 'PLAYING' ? (
+                      <button
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={onTogglePowerUpTargeting}
+                        title={
+                          needsLockedBlock
+                            ? 'Lock a block in your hand first'
+                            : needsEmptyGap
+                              ? 'Requires at least one empty gap in the tower'
+                              : meta.highRiskWarning || `Use ${meta.name}`
+                        }
+                        className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                          powerUpTargeting
+                            ? 'bg-red-500/80 text-white hover:bg-red-500'
+                            : isHighRisk
+                              ? 'bg-gradient-to-r from-red-500 to-amber-500 text-stone-950 hover:brightness-110'
+                              : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
+                        }`}
+                      >
+                        {powerUpTargeting ? 'Cancel' : isHighRisk ? 'Gamble' : 'Use'}
+                      </button>
+                    ) : (
+                      <span className="rounded-xl bg-stone-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                        Your Turn Only
+                      </span>
+                    )}
+                  </div>
                 </div>
               );
             })() : (

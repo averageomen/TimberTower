@@ -19,6 +19,7 @@ import {
   cloneBlocks,
   CompactBlockTuple,
   createInitialBlocks,
+  findEmptyGapSlot,
   GameMode,
   GameRulesMode,
   maybeSpawnMysteryBlock,
@@ -29,10 +30,30 @@ import {
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
-  STEADY_HAND_DURATION_MS,
+  SHOT_CLOCK_TURN_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
 } from './types';
+
+const CLEAR_LOCAL_ABILITIES = {
+  turnDurationMs: TURN_DURATION_MS,
+  pullsRemainingThisTurn: 1,
+  activeTurnLeadBlock: false,
+  activeTurnBurningHand: false,
+  activeTurnShotClock: false,
+  activeTurnSmokeScreen: false,
+  activeTurnBottomFiveOnly: false,
+  superglueArmed: false,
+  easyExtractActive: false,
+  blinkPlaceArmed: false,
+  mirageBlock: null,
+  nextTurnLeadBlock: false,
+  nextTurnBurningHand: false,
+  nextTurnDoublePull: false,
+  nextTurnShotClock: false,
+  nextTurnSmokeScreen: false,
+  nextTurnBottomFiveOnly: false,
+} as const;
 
 function createLocalRoomState(
   playerNames: string[],
@@ -56,7 +77,6 @@ function createLocalRoomState(
     currentTurnIndex: 0,
     startingPlayerIndex: 0,
     turnStartedAt: Date.now(),
-    turnDurationMs: TURN_DURATION_MS,
     settlingStartedAt: null,
     settlingDurationMs: SETTLING_DURATION_MS,
     activeBlockId: null,
@@ -67,14 +87,8 @@ function createLocalRoomState(
     lastEliminatedPlayerId: null,
     lastEliminatedAt: null,
     burningBlock: null,
-    pullsRemainingThisTurn: 1,
-    steadyHandArmed: false,
-    steadyHandEndsAt: null,
-    activeTurnLeadBlock: false,
-    superglueArmed: false,
-    easyExtractActive: false,
-    nextTurnLeadBlock: false,
-    nextTurnDoublePull: false,
+    tremorQuakeNonce: 0,
+    ...CLEAR_LOCAL_ABILITIES,
     winnerId: null,
     loserId: null,
     gameOverReason: null,
@@ -422,6 +436,7 @@ export default function App() {
         latestLocalSimTransformsRef.current.clear();
         return {
           ...prev,
+          ...CLEAR_LOCAL_ABILITIES,
           status: 'PLAYING',
           players: updatedPlayers,
           currentTurnIndex: nextTurn,
@@ -429,14 +444,6 @@ export default function App() {
           settlingStartedAt: null,
           activeBlockId: null,
           burningBlock: null,
-          pullsRemainingThisTurn: prev.nextTurnDoublePull ? 2 : 1,
-          steadyHandArmed: false,
-          steadyHandEndsAt: null,
-          activeTurnLeadBlock: Boolean(prev.nextTurnLeadBlock),
-          superglueArmed: false,
-          easyExtractActive: false,
-          nextTurnLeadBlock: false,
-          nextTurnDoublePull: false,
           blocks: restored,
           lastStableBlocks: cloneBlocks(restored),
           towerRestoreVersion: prev.towerRestoreVersion + 1,
@@ -456,6 +463,7 @@ export default function App() {
 
       return {
         ...prev,
+        ...CLEAR_LOCAL_ABILITIES,
         status: 'GAME_OVER',
         players: updatedPlayers.map((p) => ({ ...p, powerUp: null })),
         blocks: clearAllPowerUpsOnBlocks(prev.blocks),
@@ -463,14 +471,6 @@ export default function App() {
         settlingStartedAt: null,
         activeBlockId: null,
         burningBlock: null,
-        pullsRemainingThisTurn: 1,
-        steadyHandArmed: false,
-        steadyHandEndsAt: null,
-        activeTurnLeadBlock: false,
-        superglueArmed: false,
-        easyExtractActive: false,
-        nextTurnLeadBlock: false,
-        nextTurnDoublePull: false,
         lastEliminatedPlayerId: prev.rulesMode === 'ELIMINATION' ? loser?.id ?? null : null,
         lastEliminatedAt: prev.rulesMode === 'ELIMINATION' ? now : null,
         loserId: loser?.id ?? null,
@@ -525,6 +525,7 @@ export default function App() {
     localRoomState?.status,
     localRoomState?.currentTurnIndex,
     localRoomState?.turnStartedAt,
+    localRoomState?.turnDurationMs,
     clearLocalTimers,
     applyLocalElimination,
   ]);
@@ -692,9 +693,14 @@ export default function App() {
         const powerUpsOn = localRoomState.powerUpsEnabled !== false;
         const collected = powerUpsOn && Boolean(target?.hasMysteryPowerUp);
         const grantedPowerUp: PowerUpType | null = collected ? pickRandomPowerUp() : null;
+        const applyBurnCurseNow = Boolean(
+          powerUpsOn &&
+            localRoomState.activeTurnBurningHand &&
+            localRoomState.burningBlock?.blockId !== blockId
+        );
         const startedBurn = Boolean(
           powerUpsOn &&
-            target?.effect === 'BURN' &&
+            (target?.effect === 'BURN' || applyBurnCurseNow) &&
             localRoomState.burningBlock?.blockId !== blockId
         );
         const applyLeadNow = Boolean(
@@ -716,9 +722,13 @@ export default function App() {
           const prevPowerUpsOn = prev.powerUpsEnabled !== false;
           const canCollect =
             prevPowerUpsOn && Boolean(prevTarget?.hasMysteryPowerUp) && grantedPowerUp;
+          const canBurnCurse =
+            prevPowerUpsOn &&
+            Boolean(prev.activeTurnBurningHand) &&
+            prev.burningBlock?.blockId !== blockId;
           const canBurn =
             prevPowerUpsOn &&
-            prevTarget?.effect === 'BURN' &&
+            (prevTarget?.effect === 'BURN' || canBurnCurse) &&
             prev.burningBlock?.blockId !== blockId;
           const canLead =
             prevPowerUpsOn && Boolean(prev.activeTurnLeadBlock) && !prevTarget?.isHeavy;
@@ -729,13 +739,21 @@ export default function App() {
               ...b,
               ...(canCollect ? { hasMysteryPowerUp: false } : {}),
               ...(canLead ? { isHeavy: true } : {}),
+              ...(canBurnCurse
+                ? { effect: 'BURN' as const, burnTurnsRemaining: BURN_MAX_TURNS }
+                : {}),
             };
           };
+
+          const mutateBlocks = Boolean(canCollect || canLead || canBurnCurse);
 
           return {
             ...prev,
             activeBlockId: prev.activeBlockId ?? blockId,
             activeTurnLeadBlock: canLead ? false : Boolean(prev.activeTurnLeadBlock),
+            activeTurnBurningHand: canBurnCurse
+              ? false
+              : Boolean(prev.activeTurnBurningHand),
             lastEliminatedPlayerId: null,
             lastEliminatedAt: null,
             players: canCollect
@@ -743,11 +761,10 @@ export default function App() {
                   idx === prev.currentTurnIndex ? { ...p, powerUp: grantedPowerUp } : p
                 )
               : prev.players,
-            blocks: canCollect || canLead ? prev.blocks.map(updateBlock) : prev.blocks,
-            lastStableBlocks:
-              canCollect || canLead
-                ? prev.lastStableBlocks.map(updateBlock)
-                : prev.lastStableBlocks,
+            blocks: mutateBlocks ? prev.blocks.map(updateBlock) : prev.blocks,
+            lastStableBlocks: mutateBlocks
+              ? prev.lastStableBlocks.map(updateBlock)
+              : prev.lastStableBlocks,
             burningBlock: canBurn
               ? {
                   blockId,
@@ -797,7 +814,7 @@ export default function App() {
               id: `burn-start-${Date.now()}`,
               senderId: 'system',
               senderName: 'Jenga Referee',
-              message: `🔥 ${activePlayer?.name ?? 'Player'} picked up a BURNING block! Place it within 10s!`,
+              message: `🔥 ${activePlayer?.name ?? 'Player'}'s pulled block IGNITED! Place it within 10s!`,
               emoji: '🔥',
               system: true,
               timestamp: Date.now(),
@@ -813,21 +830,27 @@ export default function App() {
     [mode, localRoomState, onlineRoomState]
   );
 
-  const handlePullStarted = useCallback(() => {
+  const handleGrabMirageBlock = useCallback(() => {
     if (mode === 'LOCAL') {
-      setLocalRoomState((prev) => {
-        if (!prev || prev.status !== 'PLAYING' || !prev.steadyHandArmed) return prev;
-        return {
-          ...prev,
-          steadyHandArmed: false,
-          steadyHandEndsAt: Date.now() + STEADY_HAND_DURATION_MS,
-        };
-      });
+      const activeName =
+        localRoomState?.players[localRoomState.currentTurnIndex]?.name ?? 'Player';
+      setChatMessages((prev) => [
+        ...prev.slice(-60),
+        {
+          id: `mirage-trap-${Date.now()}`,
+          senderId: 'system',
+          senderName: 'Jenga Referee',
+          message: `👻 IT'S A TRAP! ${activeName} grabbed a Mirage Block and yanked the tower skyward!`,
+          emoji: '👻',
+          system: true,
+          timestamp: Date.now(),
+        },
+      ]);
       return;
     }
     if (!onlineRoomState) return;
-    void supabaseMultiplayer.startSteadyHandPullTimer();
-  }, [mode, onlineRoomState]);
+    void supabaseMultiplayer.reportMirageGrabbed();
+  }, [mode, localRoomState, onlineRoomState]);
 
   const handleBlockClearedTower = useCallback(() => {
     if (mode === 'LOCAL') {
@@ -874,8 +897,7 @@ export default function App() {
           ]);
         };
 
-        if (powerUp === 'STEADY_HAND') {
-          const alreadyPulling = localRoomState.activeBlockId !== null;
+        if (powerUp === 'BURNING_HAND') {
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING') return prev;
             return {
@@ -883,16 +905,130 @@ export default function App() {
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
-              steadyHandArmed: !alreadyPulling,
-              steadyHandEndsAt: alreadyPulling ? Date.now() + STEADY_HAND_DURATION_MS : null,
+              nextTurnBurningHand: true,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
           });
-          soundEngine.playAbility('STEADY_HAND', false);
+          soundEngine.playAbility('BURNING_HAND', false);
           pushSystemMsg(
-            `✋ ${activePlayer?.name ?? 'Player'} activated Steady Hand (3s zero-tremor precision pull)!`,
-            '✋'
+            `🔥 ${activePlayer?.name ?? 'Player'} armed Burning Hand — the next player's pulled block will ignite (10s to place)!`,
+            '🔥'
+          );
+          return;
+        }
+
+        if (powerUp === 'SHOT_CLOCK') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              nextTurnShotClock: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('SHOT_CLOCK', false);
+          pushSystemMsg(
+            `⏱️ ${activePlayer?.name ?? 'Player'} armed Shot Clock — the next player's turn timer is cut in half (22.5s)!`,
+            '⏱️'
+          );
+          return;
+        }
+
+        if (powerUp === 'MIRAGE_BLOCK') {
+          const gap = findEmptyGapSlot(localRoomState.blocks);
+          if (!gap) return;
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              mirageBlock: {
+                id: Math.floor(Math.random() * 54),
+                layer: gap.layer,
+                slot: gap.slot,
+                position: gap.position,
+                quaternion: gap.quaternion,
+                ownerId: activePlayer?.id ?? 'local',
+              },
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('MIRAGE_BLOCK', false);
+          pushSystemMsg(
+            `👻 ${activePlayer?.name ?? 'Player'} secretly spawned a Mirage Block somewhere in the tower...`,
+            '👻'
+          );
+          return;
+        }
+
+        if (powerUp === 'BLINK_PLACE') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              blinkPlaceArmed: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('BLINK_PLACE', false);
+          pushSystemMsg(
+            `⚡ ${activePlayer?.name ?? 'Player'} armed Blink Place — their extracted block will teleport straight onto the top!`,
+            '⚡'
+          );
+          return;
+        }
+
+        if (powerUp === 'SMOKE_SCREEN') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              nextTurnSmokeScreen: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('SMOKE_SCREEN', false);
+          pushSystemMsg(
+            `🌫️ ${activePlayer?.name ?? 'Player'} armed Smoke Screen — dense fog will hide the bottom half on the next turn!`,
+            '🌫️'
+          );
+          return;
+        }
+
+        if (powerUp === 'TREMOR_BLUFF') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              tremorQuakeNonce: (prev.tremorQuakeNonce ?? 0) + 1,
+              nextTurnBottomFiveOnly: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('TREMOR_BLUFF', false);
+          pushSystemMsg(
+            `🌋 HIGH-RISK GAMBIT! ${activePlayer?.name ?? 'Player'} triggered Tremor Bluff! Survive the quake to force the next player to the bottom 5 layers!`,
+            '🌋'
           );
           return;
         }
@@ -1017,28 +1153,16 @@ export default function App() {
           return;
         }
 
+        // Targeted ability: ICE_BLOCK
         if (typeof blockId !== 'number') return;
         const targetBlock = localRoomState.blocks.find((b) => b.id === blockId);
         if (!targetBlock || targetBlock.isRemoved) return;
 
-        const nextEffect: 'ICE' | 'BURN' = powerUp === 'ICE_BLOCK' ? 'ICE' : 'BURN';
-        const targetLayer = targetBlock.layer;
         setLocalRoomState((prev) => {
           if (!prev || prev.status !== 'PLAYING') return prev;
           const activeIdx = prev.currentTurnIndex;
           const curActive = prev.players[activeIdx];
           if (!curActive?.powerUp) return prev;
-          const affectedIds = new Set<number>(
-            powerUp === 'BURNING_HAND'
-              ? prev.blocks
-                  .filter((b) => !b.isRemoved && b.layer === targetLayer)
-                  .map((b) => b.id)
-              : [blockId]
-          );
-          const startNow =
-            nextEffect === 'BURN' &&
-            prev.activeBlockId !== null &&
-            affectedIds.has(prev.activeBlockId);
           return {
             ...prev,
             lastEliminatedPlayerId: null,
@@ -1047,44 +1171,33 @@ export default function App() {
               idx === activeIdx ? { ...p, powerUp: null } : p
             ),
             blocks: prev.blocks.map((b) =>
-              affectedIds.has(b.id)
+              b.id === blockId
                 ? {
                     ...b,
-                    effect: nextEffect,
-                    burnTurnsRemaining: nextEffect === 'BURN' ? BURN_MAX_TURNS : null,
+                    effect: 'ICE' as const,
+                    burnTurnsRemaining: null,
                     hasMysteryPowerUp: false,
                   }
                 : b
             ),
             lastStableBlocks: prev.lastStableBlocks.map((b) =>
-              affectedIds.has(b.id)
+              b.id === blockId
                 ? {
                     ...b,
-                    effect: nextEffect,
-                    burnTurnsRemaining: nextEffect === 'BURN' ? BURN_MAX_TURNS : null,
+                    effect: 'ICE' as const,
+                    burnTurnsRemaining: null,
                     hasMysteryPowerUp: false,
                   }
                 : b
             ),
-            burningBlock:
-              startNow && prev.activeBlockId !== null
-                ? {
-                    blockId: prev.activeBlockId,
-                    playerId: curActive.id,
-                    startedAt: Date.now(),
-                    durationMs: BURN_DURATION_MS,
-                  }
-                : prev.burningBlock ?? null,
           };
         });
 
-        soundEngine.playAbility(powerUp, false);
-        const icon = powerUp === 'ICE_BLOCK' ? '🧊' : '🔥';
-        const msg =
-          powerUp === 'ICE_BLOCK'
-            ? `🧊 ${activePlayer?.name ?? 'Player'} froze Block #${blockId + 1} with Ice Block!`
-            : `🔥 ${activePlayer?.name ?? 'Player'} set Row #${targetLayer + 1} ablaze with Burning Hand!`;
-        pushSystemMsg(msg, icon);
+        soundEngine.playAbility('ICE_BLOCK', false);
+        pushSystemMsg(
+          `🧊 ${activePlayer?.name ?? 'Player'} froze Block #${blockId + 1} with Ice Block!`,
+          '🧊'
+        );
         return;
       }
 
@@ -1138,10 +1251,9 @@ export default function App() {
             settlingStartedAt: Date.now(),
             activeBlockId: null,
             burningBlock: null,
-            steadyHandArmed: false,
-            steadyHandEndsAt: null,
             superglueArmed: false,
             easyExtractActive: false,
+            blinkPlaceArmed: false,
             lastEliminatedPlayerId: null,
             lastEliminatedAt: null,
             blocksMovedCount: prev.blocksMovedCount + 1,
@@ -1202,11 +1314,17 @@ export default function App() {
               doublePullRemainderMsg = `✌️ Double Pull! ${curName} must extract & stack ${remainingPulls - 1} more block!`;
             }
 
+            const applyShotClockNext = !continueSamePlayer && Boolean(prev.nextTurnShotClock);
             return {
               ...prev,
               status: 'PLAYING',
               settlingStartedAt: null,
               turnStartedAt: Date.now(),
+              turnDurationMs: continueSamePlayer
+                ? prev.turnDurationMs
+                : applyShotClockNext
+                  ? SHOT_CLOCK_TURN_DURATION_MS
+                  : TURN_DURATION_MS,
               currentTurnIndex: nextTurnIndex,
               pullsRemainingThisTurn: continueSamePlayer
                 ? remainingPulls - 1
@@ -1216,12 +1334,29 @@ export default function App() {
               activeTurnLeadBlock: continueSamePlayer
                 ? Boolean(prev.activeTurnLeadBlock)
                 : Boolean(prev.nextTurnLeadBlock),
+              activeTurnBurningHand: continueSamePlayer
+                ? Boolean(prev.activeTurnBurningHand)
+                : Boolean(prev.nextTurnBurningHand),
+              activeTurnShotClock: continueSamePlayer
+                ? Boolean(prev.activeTurnShotClock)
+                : applyShotClockNext,
+              activeTurnSmokeScreen: continueSamePlayer
+                ? Boolean(prev.activeTurnSmokeScreen)
+                : Boolean(prev.nextTurnSmokeScreen),
+              activeTurnBottomFiveOnly: continueSamePlayer
+                ? Boolean(prev.activeTurnBottomFiveOnly)
+                : Boolean(prev.nextTurnBottomFiveOnly),
               nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
               nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
-              steadyHandArmed: false,
-              steadyHandEndsAt: null,
+              nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
+              nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
+              nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
+              nextTurnBottomFiveOnly: continueSamePlayer
+                ? Boolean(prev.nextTurnBottomFiveOnly)
+                : false,
               superglueArmed: false,
               easyExtractActive: false,
+              blinkPlaceArmed: false,
               burningBlock: null,
               blocks: cloneBlocks(settledBlocks),
               lastStableBlocks: cloneBlocks(settledBlocks),
@@ -1335,14 +1470,8 @@ export default function App() {
           lastEliminatedPlayerId: null,
           lastEliminatedAt: null,
           burningBlock: null,
-          pullsRemainingThisTurn: 1,
-          steadyHandArmed: false,
-          steadyHandEndsAt: null,
-          activeTurnLeadBlock: false,
-          superglueArmed: false,
-          easyExtractActive: false,
-          nextTurnLeadBlock: false,
-          nextTurnDoublePull: false,
+          tremorQuakeNonce: 0,
+          ...CLEAR_LOCAL_ABILITIES,
           winnerId: null,
           loserId: null,
           gameOverReason: null,
@@ -1451,9 +1580,12 @@ export default function App() {
             activeBlockId={activeRoomState?.activeBlockId ?? null}
             powerUpTargeting={powerUpTargeting}
             burningBlockId={activeRoomState?.burningBlock?.blockId ?? null}
-            steadyHandArmed={Boolean(activeRoomState?.steadyHandArmed)}
-            steadyHandEndsAt={activeRoomState?.steadyHandEndsAt ?? null}
             easyExtractActive={Boolean(activeRoomState?.easyExtractActive)}
+            blinkPlaceArmed={Boolean(activeRoomState?.blinkPlaceArmed)}
+            smokeScreenActive={Boolean(activeRoomState?.activeTurnSmokeScreen)}
+            bottomFiveOnly={Boolean(activeRoomState?.activeTurnBottomFiveOnly)}
+            tremorQuakeNonce={activeRoomState?.tremorQuakeNonce ?? 0}
+            mirageBlock={activeRoomState?.mirageBlock ?? null}
             remoteHoveredBlockId={remoteHoveredBlockId}
             remoteGrabbedBlockId={remoteGrabbedBlockId}
             remotePhysicsFrames={remotePhysicsFrames}
@@ -1461,7 +1593,7 @@ export default function App() {
             cameraResetTrigger={cameraResetTrigger}
             onHoverBlock={handleHoverBlock}
             onGrabBlock={handleGrabBlock}
-            onPullStarted={handlePullStarted}
+            onGrabMirageBlock={handleGrabMirageBlock}
             onBlockClearedTower={handleBlockClearedTower}
             onApplyPowerUp={handleApplyPowerUp}
             onPlaceBlock={handlePlaceBlock}

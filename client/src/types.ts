@@ -13,23 +13,31 @@ export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 export type PowerUpType =
   | 'ICE_BLOCK'
   | 'BURNING_HAND'
-  | 'STEADY_HAND'
   | 'RETURN_RECEIPT'
   | 'LEAD_BLOCK'
   | 'SUPERGLUE'
   | 'DOUBLE_PULL'
-  | 'EASY_EXTRACT';
+  | 'EASY_EXTRACT'
+  | 'SHOT_CLOCK'
+  | 'MIRAGE_BLOCK'
+  | 'BLINK_PLACE'
+  | 'SMOKE_SCREEN'
+  | 'TREMOR_BLUFF';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'ICE_BLOCK',
   'BURNING_HAND',
-  'STEADY_HAND',
   'RETURN_RECEIPT',
   'LEAD_BLOCK',
   'SUPERGLUE',
   'DOUBLE_PULL',
   'EASY_EXTRACT',
+  'SHOT_CLOCK',
+  'MIRAGE_BLOCK',
+  'BLINK_PLACE',
+  'SMOKE_SCREEN',
+  'TREMOR_BLUFF',
 ];
 
 export function pickRandomPowerUp(): PowerUpType {
@@ -43,6 +51,7 @@ export interface PowerUpMeta {
   description: string;
   targetPrompt?: string;
   requiresTarget: boolean;
+  highRiskWarning?: string;
 }
 
 export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
@@ -58,15 +67,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Burning Hand',
     emoji: '🔥',
     iconPath: './icons/burning_hand.png',
-    description: 'Ignite an entire row (10s)',
-    targetPrompt: 'Click any row to ignite',
-    requiresTarget: true,
-  },
-  STEADY_HAND: {
-    name: 'Steady Hand',
-    emoji: '✋',
-    iconPath: './icons/steady_hand.png',
-    description: 'No tremor & precision pull (3s)',
+    description: "Ignite opponent's next pulled block (10s)",
     requiresTarget: false,
   },
   RETURN_RECEIPT: {
@@ -80,7 +81,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Lead Block',
     emoji: '⚓',
     iconPath: './icons/lead_block.png',
-    description: '3x mass on opponent’s next pull',
+    description: "3x mass on opponent's next pull",
     requiresTarget: false,
   },
   SUPERGLUE: {
@@ -104,7 +105,53 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     description: 'Anchor tower while pulling block out',
     requiresTarget: false,
   },
+  SHOT_CLOCK: {
+    name: 'Shot Clock',
+    emoji: '⏱️',
+    iconPath: './icons/shot_clock.png',
+    description: "Cut next player's turn timer in half",
+    requiresTarget: false,
+  },
+  MIRAGE_BLOCK: {
+    name: 'Mirage Block',
+    emoji: '👻',
+    iconPath: './icons/mirage_block.png',
+    description: 'Spawn a trap block in an empty gap',
+    requiresTarget: false,
+  },
+  BLINK_PLACE: {
+    name: 'Blink Place',
+    emoji: '⚡',
+    iconPath: './icons/blink_place.png',
+    description: 'Teleport extracted block straight to top',
+    requiresTarget: false,
+  },
+  SMOKE_SCREEN: {
+    name: 'Smoke Screen',
+    emoji: '🌫️',
+    iconPath: './icons/smoke_screen.png',
+    description: 'Fog bottom half on next player’s turn',
+    requiresTarget: false,
+  },
+  TREMOR_BLUFF: {
+    name: 'Tremor Bluff',
+    emoji: '🌋',
+    iconPath: './icons/tremor_bluff.png',
+    description: 'Quake YOUR turn; survive to force opponent to bottom 5 layers',
+    requiresTarget: false,
+    highRiskWarning:
+      'HIGH-RISK GAMBIT: Shakes the tower on YOUR turn! Survive to force the next player to pull only from the bottom 5 layers.',
+  },
 };
+
+export interface MirageBlockState {
+  id: number;
+  layer: number;
+  slot: number;
+  position: Vec3;
+  quaternion: Quat;
+  ownerId: string;
+}
 
 export interface BurningBlockState {
   blockId: number;
@@ -174,13 +221,22 @@ export interface RoomState {
   lastEliminatedAt: number | null;
   burningBlock?: BurningBlockState | null;
   pullsRemainingThisTurn?: number;
-  steadyHandArmed?: boolean;
-  steadyHandEndsAt?: number | null;
   activeTurnLeadBlock?: boolean;
+  activeTurnBurningHand?: boolean;
+  activeTurnShotClock?: boolean;
+  activeTurnSmokeScreen?: boolean;
+  activeTurnBottomFiveOnly?: boolean;
   superglueArmed?: boolean;
   easyExtractActive?: boolean;
+  blinkPlaceArmed?: boolean;
+  tremorQuakeNonce?: number;
+  mirageBlock?: MirageBlockState | null;
   nextTurnLeadBlock?: boolean;
+  nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
+  nextTurnShotClock?: boolean;
+  nextTurnSmokeScreen?: boolean;
+  nextTurnBottomFiveOnly?: boolean;
   winnerId: string | null;
   loserId: string | null;
   gameOverReason: GameOverReason;
@@ -213,10 +269,11 @@ export const BLOCKS_PER_LAYER = 3;
 export const TOTAL_BLOCKS = INITIAL_LAYERS * BLOCKS_PER_LAYER;
 
 export const TURN_DURATION_MS = 45_000;
+export const SHOT_CLOCK_TURN_DURATION_MS = 22_500;
 export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
-export const STEADY_HAND_DURATION_MS = 3_000;
+export const TREMOR_QUAKE_DURATION_MS = 2_400;
 
 const EVEN_QUAT: Quat = [0, 0, 0, 1];
 const ODD_QUAT: Quat = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
@@ -473,17 +530,71 @@ export function getHighestOccupiedLayer(
   return { highestLayer, countInHighest };
 }
 
-export function isBlockSelectable(blocks: BlockState[], blockId: number): boolean {
+export function isBlockSelectable(
+  blocks: BlockState[],
+  blockId: number,
+  bottomFiveOnly = false
+): boolean {
   const target = blocks.find((b) => b.id === blockId);
   if (!target || target.isRemoved || target.isGlued) {
     return false;
   }
 
   const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
-  if (countInHighest < BLOCKS_PER_LAYER) {
-    return target.layer < highestLayer - 1;
+  const maxLegalLayer =
+    countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
+  if (target.layer > maxLegalLayer) {
+    return false;
   }
-  return target.layer < highestLayer;
+
+  if (bottomFiveOnly) {
+    const hasSelectableBottomFive = blocks.some(
+      (b) => !b.isRemoved && !b.isGlued && b.layer <= 4 && b.layer <= maxLegalLayer
+    );
+    if (hasSelectableBottomFive) {
+      return target.layer <= 4;
+    }
+  }
+
+  return true;
+}
+
+export function findEmptyGapSlot(blocks: BlockState[]): PlacementSlot | null {
+  const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
+  const maxGapLayer =
+    countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
+  if (maxGapLayer < 0) return null;
+
+  const candidates: PlacementSlot[] = [];
+  for (let layer = 0; layer <= maxGapLayer; layer++) {
+    const layerBlocks = blocks.filter((b) => !b.isRemoved && b.layer === layer);
+    if (layerBlocks.length === 0 || layerBlocks.length >= BLOCKS_PER_LAYER) {
+      continue;
+    }
+    const occupiedSlots = new Set(layerBlocks.map((b) => b.slot));
+    const isOdd = layer % 2 === 1;
+    for (let slot = 0; slot < BLOCKS_PER_LAYER; slot++) {
+      if (occupiedSlots.has(slot)) continue;
+      const pos = getSlotPosition(layer, slot);
+      const overlaps = layerBlocks.some((b) => {
+        const lateralDist = isOdd
+          ? Math.abs(b.position[2] - pos[2])
+          : Math.abs(b.position[0] - pos[0]);
+        return lateralDist < BLOCK_WIDTH * 0.78;
+      });
+      if (!overlaps) {
+        candidates.push({
+          layer,
+          slot,
+          position: pos,
+          quaternion: getLayerQuaternion(layer),
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 export function getValidTopPlacements(
