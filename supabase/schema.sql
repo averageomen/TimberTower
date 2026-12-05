@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.16',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.15',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.16')
+VALUES (1, '1.0.15')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -98,7 +98,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.16');
+  min_ver := COALESCE(min_ver, '1.0.15');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -207,7 +207,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.16');
+  min_ver := COALESCE(min_ver, '1.0.15');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -239,7 +239,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.16');
+  min_ver := COALESCE(min_ver, '1.0.15');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -263,6 +263,13 @@ BEGIN
 
   -- Reset writer_client_version before persisting so older clients omitting this column on UPDATE cannot bypass the check
   NEW.writer_client_version := NULL;
+
+  -- Auto-prune abandoned rooms older than 2 hours whenever a new room is created
+  IF TG_OP = 'INSERT' THEN
+    DELETE FROM public.jenga_rooms
+    WHERE updated_at < clock_timestamp() - INTERVAL '2 hours'
+      AND room_id <> NEW.room_id;
+  END IF;
 
   NEW.updated_at := clock_timestamp();
   NEW.status := new_status;
@@ -333,3 +340,7 @@ CREATE TRIGGER trg_sync_jenga_room_timers
   BEFORE INSERT OR UPDATE ON public.jenga_rooms
   FOR EACH ROW
   EXECUTE FUNCTION public.sync_jenga_room_timers();
+
+-- Clean up any leftover abandoned rooms older than 1 hour immediately
+DELETE FROM public.jenga_rooms
+WHERE updated_at < now() - INTERVAL '1 hour';

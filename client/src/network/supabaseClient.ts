@@ -165,6 +165,32 @@ class SupabaseRoomController {
   private lastRestoreOrCollapseAt = 0;
   private serverTimeOffsetMs = 0;
   private hasSyncedServerClock = false;
+  private unloadListenerAttached = false;
+
+  private readonly handleWindowUnload = (): void => {
+    if (!this.roomState || !this.config.isConfigured) return;
+    const otherConnected = this.roomState.players.filter(
+      (p) => p.id !== this.clientId && p.connected
+    );
+    if (otherConnected.length > 0) return;
+
+    const url = `${this.config.url}/rest/v1/jenga_rooms?room_id=eq.${encodeURIComponent(
+      this.roomState.roomId
+    )}`;
+    try {
+      void fetch(url, {
+        method: 'DELETE',
+        keepalive: true,
+        headers: {
+          apikey: this.config.anonKey,
+          Authorization: `Bearer ${this.config.anonKey}`,
+          'X-Client-Info': `timberstack-jenga/${this.clientVersion}`,
+        },
+      });
+    } catch {
+      // Ignore unload network errors
+    }
+  };
 
   public getClientId(): string {
     return this.clientId;
@@ -286,6 +312,11 @@ class SupabaseRoomController {
   public initialize(callbacks: SupabaseRoomCallbacks): void {
     this.callbacks = callbacks;
     callbacks.onClientIdChange(this.clientId);
+    if (typeof window !== 'undefined' && !this.unloadListenerAttached) {
+      window.addEventListener('beforeunload', this.handleWindowUnload);
+      window.addEventListener('pagehide', this.handleWindowUnload);
+      this.unloadListenerAttached = true;
+    }
     this.rebuildClient();
     void this.resolveClientVersion().then((resolved) => {
       if (resolved !== APP_VERSION) {
@@ -1004,6 +1035,10 @@ class SupabaseRoomController {
 
     if (this.roomState.status === 'WAITING') {
       const remaining = this.roomState.players.filter((p) => p.id !== departedClientId);
+      if (remaining.length === 0 && this.client) {
+        void this.client.from('jenga_rooms').delete().eq('room_id', this.roomState.roomId);
+        return;
+      }
       if (remaining.length > 0 && !remaining.some((p) => p.isHost)) {
         remaining[0] = { ...remaining[0], isHost: true };
       }
@@ -1213,6 +1248,18 @@ class SupabaseRoomController {
       .maybeSingle();
 
     if (error) {
+      if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
+        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+        const minVersion = matched ? matched[1] : 'latest';
+        this.callbacks?.onUpdateRequired?.({
+          minVersion,
+          currentVersion: this.clientVersion,
+        });
+        this.callbacks?.onError(
+          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+        );
+        return;
+      }
       this.callbacks?.onError(`Could not look up room: ${error.message}`);
       return;
     }
@@ -1767,30 +1814,66 @@ class SupabaseRoomController {
   public async leaveRoom(): Promise<void> {
     this.clearTimers();
 
-    if (this.roomState && this.roomState.status === 'WAITING' && this.client) {
-      const remaining = this.roomState.players.filter((p) => p.id !== this.clientId);
-      if (remaining.length === 0) {
-        await this.client
-          .from('jenga_rooms')
-          .delete()
-          .eq('room_id', this.roomState.roomId);
-      } else {
-        if (!remaining.some((p) => p.isHost)) {
-          remaining[0] = { ...remaining[0], isHost: true };
+    if (this.roomState && this.client) {
+      const currentRoom = this.roomState;
+      const otherConnected = currentRoom.players.filter(
+        (p) => p.id !== this.clientId && p.connected
+      );
+
+      try {
+        if (otherConnected.length === 0) {
+          // Last connected player left (in WAITING, PLAYING, SETTLING, or GAME_OVER) -> delete room
+          await this.client
+            .from('jenga_rooms')
+            .delete()
+            .eq('room_id', currentRoom.roomId);
+        } else if (currentRoom.status === 'WAITING') {
+          const remaining = currentRoom.players.filter((p) => p.id !== this.clientId);
+          if (!remaining.some((p) => p.isHost)) {
+            remaining[0] = { ...remaining[0], isHost: true };
+          }
+          const updated: RoomState = {
+            ...currentRoom,
+            players: remaining,
+            currentTurnIndex: 0,
+          };
+          await this.persistState(updated);
+          if (this.channel) {
+            await this.channel.send({
+              type: 'broadcast',
+              event: 'room:state',
+              payload: updated,
+            });
+          }
+        } else {
+          // Mark self disconnected so the final remaining player knows when to delete the room
+          const updatedPlayers = currentRoom.players.map((p) =>
+            p.id === this.clientId ? { ...p, connected: false, isHost: false } : p
+          );
+          if (!updatedPlayers.some((p) => p.connected && p.isHost)) {
+            const firstConnectedIdx = updatedPlayers.findIndex((p) => p.connected);
+            if (firstConnectedIdx !== -1) {
+              updatedPlayers[firstConnectedIdx] = {
+                ...updatedPlayers[firstConnectedIdx],
+                isHost: true,
+              };
+            }
+          }
+          const updated: RoomState = {
+            ...currentRoom,
+            players: updatedPlayers,
+          };
+          await this.persistState(updated);
+          if (this.channel) {
+            await this.channel.send({
+              type: 'broadcast',
+              event: 'room:state',
+              payload: updated,
+            });
+          }
         }
-        const updated: RoomState = {
-          ...this.roomState,
-          players: remaining,
-          currentTurnIndex: 0,
-        };
-        await this.persistState(updated);
-        if (this.channel) {
-          await this.channel.send({
-            type: 'broadcast',
-            event: 'room:state',
-            payload: updated,
-          });
-        }
+      } catch {
+        // Ignore cleanup errors on exit
       }
     }
 

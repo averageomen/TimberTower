@@ -7,7 +7,7 @@ import { CompactBlockTuple, Quat, Vec3 } from './types.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? '*';
-const MIN_CLIENT_VERSION = process.env.MIN_CLIENT_VERSION ?? '1.0.16';
+const MIN_CLIENT_VERSION = process.env.MIN_CLIENT_VERSION ?? '1.0.15';
 
 function compareSemver(a: string, b: string): number {
   const cleanA = String(a || '')
