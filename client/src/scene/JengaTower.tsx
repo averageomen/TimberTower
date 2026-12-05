@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OrbitControls } from '@react-three/drei';
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
-import { CollisionEnterPayload, Physics, RapierRigidBody } from '@react-three/rapier';
+import {
+  CollisionEnterPayload,
+  Physics,
+  RapierRigidBody,
+  useRapier,
+} from '@react-three/rapier';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
@@ -17,6 +22,7 @@ import {
   PowerUpType,
   Quat,
   RoomStatus,
+  STEADY_HAND_DURATION_MS,
   Vec3,
 } from '../types';
 import { JengaBlock } from './JengaBlock';
@@ -29,6 +35,9 @@ interface JengaTowerProps {
   activeBlockId: number | null;
   powerUpTargeting: PowerUpType | null;
   burningBlockId: number | null;
+  steadyHandArmed: boolean;
+  steadyHandEndsAt: number | null;
+  easyExtractActive: boolean;
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
   remotePhysicsFrames: React.MutableRefObject<Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>>;
@@ -36,12 +45,15 @@ interface JengaTowerProps {
   cameraResetTrigger: number;
   onHoverBlock: (blockId: number | null) => void;
   onGrabBlock: (blockId: number, committed: boolean) => void;
+  onPullStarted: () => void;
+  onBlockClearedTower: () => void;
   onApplyPowerUp: (blockId: number) => void;
   onPlaceBlock: (
     blockId: number,
     finalTransform: { position: Vec3; quaternion: Quat },
     targetLayer: number,
-    targetSlot: number
+    targetSlot: number,
+    supportBlockIds: number[]
   ) => void;
   onPhysicsSync: (compactBlocks: CompactBlockTuple[]) => void;
   onCollapse: () => void;
@@ -260,6 +272,9 @@ function TowerPhysicsContent({
   activeBlockId,
   powerUpTargeting,
   burningBlockId,
+  steadyHandArmed,
+  steadyHandEndsAt,
+  easyExtractActive,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
   remotePhysicsFrames,
@@ -267,14 +282,23 @@ function TowerPhysicsContent({
   cameraResetTrigger,
   onHoverBlock,
   onGrabBlock,
+  onPullStarted,
+  onBlockClearedTower,
   onApplyPowerUp,
   onPlaceBlock,
   onPhysicsSync,
   onCollapse,
 }: JengaTowerProps) {
   const { camera, pointer, gl } = useThree();
+  const { world, rapier } = useRapier();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const bodyRefs = useRef<Map<number, RapierRigidBody>>(new Map());
+  const glueJointsRef = useRef<Map<string, ReturnType<typeof world.createImpulseJoint>>>(
+    new Map()
+  );
+  const steadyHandLocalUntilRef = useRef<number>(0);
+  const prevEasyExtractRef = useRef<boolean>(false);
+  const [easyExtractClearedLocally, setEasyExtractClearedLocally] = useState(false);
 
   const [orbitEnabled, setOrbitEnabled] = useState(true);
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
@@ -335,7 +359,18 @@ function TowerPhysicsContent({
     setDragBlockId(null);
     setStashedBlockId(null);
     setOrbitEnabled(true);
+    setEasyExtractClearedLocally(false);
+    steadyHandLocalUntilRef.current = 0;
     soundEngine.stopSlide();
+
+    for (const joint of glueJointsRef.current.values()) {
+      try {
+        world.removeImpulseJoint(joint, true);
+      } catch {
+        // Ignore disposed joints on physics remount
+      }
+    }
+    glueJointsRef.current.clear();
 
     for (const block of blocks) {
       const body = bodyRefs.current.get(block.id);
@@ -392,6 +427,131 @@ function TowerPhysicsContent({
     }
     prevDynamicRef.current = isLocalSimulator;
   }, [isLocalSimulator, blocks, remotePhysicsFrames]);
+
+  // Reset local Easy Extract latch whenever Easy Extract is re-armed
+  useEffect(() => {
+    if (easyExtractActive) {
+      setEasyExtractClearedLocally(false);
+    }
+  }, [easyExtractActive]);
+
+  const isEasyExtractAnchoring =
+    isLocalSimulator &&
+    status === 'PLAYING' &&
+    easyExtractActive &&
+    !easyExtractClearedLocally;
+
+  // When Easy Extract unanchors the tower (block cleared tower), zero out residual velocities cleanly
+  useEffect(() => {
+    if (prevEasyExtractRef.current && !isEasyExtractAnchoring && isLocalSimulator) {
+      for (const block of blocks) {
+        if (block.id === dragBlockId || block.id === activeBlockId || block.isRemoved) {
+          continue;
+        }
+        const body = bodyRefs.current.get(block.id);
+        if (!body) continue;
+        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        body.wakeUp();
+      }
+    }
+    prevEasyExtractRef.current = isEasyExtractAnchoring;
+  }, [isEasyExtractAnchoring, isLocalSimulator, blocks, dragBlockId, activeBlockId]);
+
+  // Sync Steady Hand local monotonic timer whenever a new Steady Hand activation begins
+  const prevSteadyHandEndsAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      steadyHandEndsAt !== null &&
+      steadyHandEndsAt !== prevSteadyHandEndsAtRef.current
+    ) {
+      steadyHandLocalUntilRef.current = Math.max(
+        steadyHandLocalUntilRef.current,
+        performance.now() + STEADY_HAND_DURATION_MS
+      );
+    } else if (!steadyHandArmed && steadyHandEndsAt === null) {
+      steadyHandLocalUntilRef.current = 0;
+    }
+    prevSteadyHandEndsAtRef.current = steadyHandEndsAt;
+  }, [steadyHandArmed, steadyHandEndsAt]);
+
+  // Maintain Rapier fixed impulse joints for permanently Superglued blocks
+  useEffect(() => {
+    if (!isLocalSimulator) {
+      for (const joint of glueJointsRef.current.values()) {
+        try {
+          world.removeImpulseJoint(joint, true);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      glueJointsRef.current.clear();
+      return;
+    }
+
+    const activeKeys = new Set<string>();
+    const p1 = new THREE.Vector3();
+    const p2 = new THREE.Vector3();
+    const q1 = new THREE.Quaternion();
+    const q2 = new THREE.Quaternion();
+    const invQ2 = new THREE.Quaternion();
+    const anchor2 = new THREE.Vector3();
+    const frame2 = new THREE.Quaternion();
+
+    for (const block of blocks) {
+      if (block.isRemoved || !block.isGlued || !block.gluedToBlockIds?.length) continue;
+      const bodyA = bodyRefs.current.get(block.id);
+      if (!bodyA) continue;
+
+      for (const supportId of block.gluedToBlockIds) {
+        if (supportId === block.id) continue;
+        const supportBlock = blocks.find((b) => b.id === supportId);
+        if (!supportBlock || supportBlock.isRemoved) continue;
+        const bodyB = bodyRefs.current.get(supportId);
+        if (!bodyB) continue;
+
+        const key = `${block.id}-${supportId}`;
+        activeKeys.add(key);
+        if (glueJointsRef.current.has(key)) continue;
+
+        const t1 = bodyA.translation();
+        const r1 = bodyA.rotation();
+        const t2 = bodyB.translation();
+        const r2 = bodyB.rotation();
+        p1.set(t1.x, t1.y, t1.z);
+        p2.set(t2.x, t2.y, t2.z);
+        q1.set(r1.x, r1.y, r1.z, r1.w);
+        q2.set(r2.x, r2.y, r2.z, r2.w);
+        invQ2.copy(q2).invert();
+        anchor2.copy(p1).sub(p2).applyQuaternion(invQ2);
+        frame2.copy(invQ2).multiply(q1);
+
+        try {
+          const jointData = rapier.JointData.fixed(
+            { x: 0, y: 0, z: 0 },
+            { x: 0, y: 0, z: 0, w: 1 },
+            { x: anchor2.x, y: anchor2.y, z: anchor2.z },
+            { x: frame2.x, y: frame2.y, z: frame2.z, w: frame2.w }
+          );
+          const joint = world.createImpulseJoint(jointData, bodyA, bodyB, true);
+          glueJointsRef.current.set(key, joint);
+        } catch {
+          // Ignore if bodies are mid-transition
+        }
+      }
+    }
+
+    for (const [key, joint] of glueJointsRef.current.entries()) {
+      if (!activeKeys.has(key)) {
+        try {
+          world.removeImpulseJoint(joint, true);
+        } catch {
+          // Ignore
+        }
+        glueJointsRef.current.delete(key);
+      }
+    }
+  }, [blocks, isLocalSimulator, matchResetVersion, world, rapier]);
 
   const registerBody = useCallback((blockId: number, body: RapierRigidBody | null) => {
     if (body) {
@@ -693,6 +853,10 @@ function TowerPhysicsContent({
       };
 
       setDragBlockId(blockId);
+      if (steadyHandArmed) {
+        steadyHandLocalUntilRef.current = performance.now() + STEADY_HAND_DURATION_MS;
+        onPullStarted();
+      }
       onGrabBlock(blockId, activeBlockId === blockId || isResumingStashed);
     },
     [
@@ -704,6 +868,8 @@ function TowerPhysicsContent({
       gl.domElement,
       validTopSlots,
       activeBlockId,
+      steadyHandArmed,
+      onPullStarted,
       onGrabBlock,
       onApplyPowerUp,
     ]
@@ -755,6 +921,26 @@ function TowerPhysicsContent({
         body.wakeUp();
         raycasterRef.current.setFromCamera(pointer, camera);
 
+        const elapsed = state.clock.elapsedTime;
+        const isSteadyHandActive =
+          steadyHandArmed || performance.now() < steadyHandLocalUntilRef.current;
+
+        // Organic human hand-tremor physics (multi-frequency physiological shake, eliminated by Steady Hand)
+        const tremorX = isSteadyHandActive
+          ? 0
+          : Math.sin(elapsed * 29.3 + 0.4) * 0.02 +
+            Math.sin(elapsed * 47.1 + 1.7) * 0.013 +
+            Math.sin(elapsed * 11.7) * 0.016;
+        const tremorY = isSteadyHandActive
+          ? 0
+          : Math.sin(elapsed * 34.7 + 2.1) * 0.014 +
+            Math.cos(elapsed * 53.3 + 0.8) * 0.009;
+        const tremorZ = isSteadyHandActive
+          ? 0
+          : Math.cos(elapsed * 31.1 + 1.3) * 0.02 +
+            Math.sin(elapsed * 43.9 + 2.9) * 0.013 +
+            Math.cos(elapsed * 13.1 + 0.5) * 0.016;
+
         if (session.phase === 'PULLING') {
           const hitPoint = tempVecA;
           const intersected = raycasterRef.current.ray.intersectPlane(
@@ -764,7 +950,9 @@ function TowerPhysicsContent({
 
           if (intersected) {
             const deltaPointer = tempVecB.copy(hitPoint).sub(session.startHitPoint);
-            const axisOffset = deltaPointer.dot(session.pullAxis);
+            // Steady Hand dampens drag sensitivity (0.45x) for surgical pull precision
+            const pullSensitivity = isSteadyHandActive ? 0.45 : 1.0;
+            const axisOffset = deltaPointer.dot(session.pullAxis) * pullSensitivity;
             const targetPos = session.startBlockPos
               .clone()
               .addScaledVector(session.pullAxis, axisOffset);
@@ -774,23 +962,38 @@ function TowerPhysicsContent({
             const posErr = targetPos.sub(curVec);
 
             // Spring-damped velocity along the block's longitudinal axis so neighbors react with real friction
-            const axisVel = THREE.MathUtils.clamp(posErr.dot(session.pullAxis) * 14, -9.5, 9.5);
+            const maxPullSpeed = isSteadyHandActive ? 4.6 : 9.5;
+            const axisGain = isSteadyHandActive ? 9.5 : 14;
+            const axisVel = THREE.MathUtils.clamp(
+              posErr.dot(session.pullAxis) * axisGain,
+              -maxPullSpeed,
+              maxPullSpeed
+            );
             const lateralErr = posErr
               .clone()
               .addScaledVector(session.pullAxis, -posErr.dot(session.pullAxis));
 
-            const vx = session.pullAxis.x * axisVel + lateralErr.x * 6.5;
-            const vz = session.pullAxis.z * axisVel + lateralErr.z * 6.5;
+            const vx = session.pullAxis.x * axisVel + lateralErr.x * 6.5 + tremorX * 7.5;
+            const vz = session.pullAxis.z * axisVel + lateralErr.z * 6.5 + tremorZ * 7.5;
             const curVel = body.linvel();
             const vy = THREE.MathUtils.clamp(
-              (session.startBlockPos.y - cur.y) * 9 + curVel.y * 0.25,
+              (session.startBlockPos.y - cur.y) * 9 + curVel.y * 0.25 + tremorY * 4.5,
               -3.5,
               3.5
             );
 
             body.setLinvel({ x: vx, y: vy, z: vz }, true);
             const ang = body.angvel();
-            body.setAngvel({ x: ang.x * 0.35, y: ang.y * 0.35, z: ang.z * 0.35 }, true);
+            const angTremorX = isSteadyHandActive ? 0 : Math.sin(elapsed * 27.1) * 0.12;
+            const angTremorZ = isSteadyHandActive ? 0 : Math.cos(elapsed * 23.7) * 0.12;
+            body.setAngvel(
+              {
+                x: ang.x * 0.35 + angTremorX,
+                y: ang.y * 0.35,
+                z: ang.z * 0.35 + angTremorZ,
+              },
+              true
+            );
 
             soundEngine.updateSlide(Math.abs(axisVel));
 
@@ -828,6 +1031,10 @@ function TowerPhysicsContent({
                 buildPlacementQuaternion(session.yawSteps, session.isOnSide)
               );
               soundEngine.stopSlide();
+              if (easyExtractActive) {
+                setEasyExtractClearedLocally(true);
+                onBlockClearedTower();
+              }
               onGrabBlock(session.blockId, true);
             }
           }
@@ -936,20 +1143,34 @@ function TowerPhysicsContent({
             if (!session.smoothedTargetPos) {
               session.smoothedTargetPos = new THREE.Vector3(targetX, targetY, targetZ);
             } else {
-              const smoothAlpha = 1 - Math.exp(-26 * Math.min(delta, 0.05));
+              const smoothRate = isSteadyHandActive ? 10 : 26;
+              const smoothAlpha = 1 - Math.exp(-smoothRate * Math.min(delta, 0.05));
               session.smoothedTargetPos.lerp(
                 tempVecB.set(targetX, targetY, targetZ),
                 smoothAlpha
               );
             }
 
+            // Subtle realistic hand tremor while holding/hovering block in place (0 when Steady Hand active)
+            const placeQuat = isSteadyHandActive
+              ? session.targetQuat
+              : tempQuatA
+                  .setFromEuler(
+                    new THREE.Euler(
+                      Math.sin(elapsed * 21.3) * 0.018,
+                      Math.cos(elapsed * 17.9) * 0.012,
+                      Math.sin(elapsed * 25.1 + 1.1) * 0.018
+                    )
+                  )
+                  .premultiply(session.targetQuat);
+
             driveBodyTowardPose(
               body,
-              session.smoothedTargetPos.x,
-              session.smoothedTargetPos.y,
-              session.smoothedTargetPos.z,
-              session.targetQuat,
-              14
+              session.smoothedTargetPos.x + tremorX * 1.45,
+              session.smoothedTargetPos.y + tremorY * 1.05,
+              session.smoothedTargetPos.z + tremorZ * 1.45,
+              placeQuat,
+              isSteadyHandActive ? 7.5 : 14
             );
           }
         }
@@ -992,6 +1213,29 @@ function TowerPhysicsContent({
           } else if (nowMs - pending.stillSince >= 160) {
             const t = placedBody.translation();
             const r = placedBody.rotation();
+            tempQuatA.set(r.x, r.y, r.z, r.w);
+            const placedExt = getWorldHalfExtents(tempQuatA);
+            const placedBottomY = t.y - placedExt.hy;
+
+            // Detect supporting blocks directly beneath the newly placed block (for Superglue bonding)
+            const supportBlockIds: number[] = [];
+            for (const other of blocks) {
+              if (other.id === pending.blockId || other.isRemoved) continue;
+              const otherBody = bodyRefs.current.get(other.id);
+              if (!otherBody) continue;
+              const ot = otherBody.translation();
+              const orot = otherBody.rotation();
+              tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
+              const otherExt = getWorldHalfExtents(tempQuatB);
+              const otherTopY = ot.y + otherExt.hy;
+              if (Math.abs(otherTopY - placedBottomY) > 0.35) continue;
+              const ox = placedExt.hx + otherExt.hx - Math.abs(t.x - ot.x);
+              const oz = placedExt.hz + otherExt.hz - Math.abs(t.z - ot.z);
+              if (ox > 0.02 && oz > 0.02) {
+                supportBlockIds.push(other.id);
+              }
+            }
+
             pendingPlacementRef.current = null;
             onPlaceBlock(
               pending.blockId,
@@ -1000,7 +1244,8 @@ function TowerPhysicsContent({
                 quaternion: [r.x, r.y, r.z, r.w],
               },
               pending.layer,
-              pending.slot
+              pending.slot,
+              supportBlockIds
             );
           }
         } else {
@@ -1227,11 +1472,17 @@ function TowerPhysicsContent({
             !canInteractBlock(block.id);
           const isLegalHover = isHovered && !isIllegalHover;
 
+          const isAnchoredHere =
+            isEasyExtractAnchoring &&
+            block.id !== dragBlockId &&
+            block.id !== activeBlockId;
+
           return (
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
               block={block}
-              isDynamic={isLocalSimulator}
+              isDynamic={isLocalSimulator && !isAnchoredHere}
+              isAnchoredByEasyExtract={isAnchoredHere}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}

@@ -10,8 +10,101 @@ export type GameMode = 'ONLINE' | 'LOCAL';
 
 export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 
-export type PowerUpType = 'ICE_BLOCK' | 'BURNING_HAND';
+export type PowerUpType =
+  | 'ICE_BLOCK'
+  | 'BURNING_HAND'
+  | 'STEADY_HAND'
+  | 'RETURN_RECEIPT'
+  | 'LEAD_BLOCK'
+  | 'SUPERGLUE'
+  | 'DOUBLE_PULL'
+  | 'EASY_EXTRACT';
 export type BlockEffectType = 'ICE' | 'BURN';
+
+export const ALL_POWER_UPS: readonly PowerUpType[] = [
+  'ICE_BLOCK',
+  'BURNING_HAND',
+  'STEADY_HAND',
+  'RETURN_RECEIPT',
+  'LEAD_BLOCK',
+  'SUPERGLUE',
+  'DOUBLE_PULL',
+  'EASY_EXTRACT',
+];
+
+export function pickRandomPowerUp(): PowerUpType {
+  return ALL_POWER_UPS[Math.floor(Math.random() * ALL_POWER_UPS.length)];
+}
+
+export interface PowerUpMeta {
+  name: string;
+  emoji: string;
+  iconPath: string;
+  description: string;
+  targetPrompt?: string;
+  requiresTarget: boolean;
+}
+
+export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
+  ICE_BLOCK: {
+    name: 'Ice Block',
+    emoji: '🧊',
+    iconPath: './icons/ice_block.png',
+    description: 'Make a block slippery',
+    targetPrompt: 'Click any block on tower',
+    requiresTarget: true,
+  },
+  BURNING_HAND: {
+    name: 'Burning Hand',
+    emoji: '🔥',
+    iconPath: './icons/burning_hand.png',
+    description: 'Ignite an entire row (10s)',
+    targetPrompt: 'Click any row to ignite',
+    requiresTarget: true,
+  },
+  STEADY_HAND: {
+    name: 'Steady Hand',
+    emoji: '✋',
+    iconPath: './icons/steady_hand.png',
+    description: 'No tremor & precision pull (3s)',
+    requiresTarget: false,
+  },
+  RETURN_RECEIPT: {
+    name: 'Return Receipt',
+    emoji: '↩️',
+    iconPath: './icons/return_receipt.png',
+    description: 'Return locked block & pick another',
+    requiresTarget: false,
+  },
+  LEAD_BLOCK: {
+    name: 'Lead Block',
+    emoji: '⚓',
+    iconPath: './icons/lead_block.png',
+    description: '3x mass on opponent’s next pull',
+    requiresTarget: false,
+  },
+  SUPERGLUE: {
+    name: 'Superglue',
+    emoji: '🧴',
+    iconPath: './icons/superglue.png',
+    description: 'Bond your placed block rigidly',
+    requiresTarget: false,
+  },
+  DOUBLE_PULL: {
+    name: 'Double Pull',
+    emoji: '✌️',
+    iconPath: './icons/double_pull.png',
+    description: 'Next player must stack 2 blocks',
+    requiresTarget: false,
+  },
+  EASY_EXTRACT: {
+    name: 'Easy Extract',
+    emoji: '🔒',
+    iconPath: './icons/easy_extract.png',
+    description: 'Anchor tower while pulling block out',
+    requiresTarget: false,
+  },
+};
 
 export interface BurningBlockState {
   blockId: number;
@@ -55,6 +148,9 @@ export interface BlockState {
   hasMysteryPowerUp?: boolean;
   effect?: BlockEffectType | null;
   burnTurnsRemaining?: number | null;
+  isHeavy?: boolean;
+  isGlued?: boolean;
+  gluedToBlockIds?: number[];
 }
 
 export interface RoomState {
@@ -77,6 +173,14 @@ export interface RoomState {
   lastEliminatedPlayerId: string | null;
   lastEliminatedAt: number | null;
   burningBlock?: BurningBlockState | null;
+  pullsRemainingThisTurn?: number;
+  steadyHandArmed?: boolean;
+  steadyHandEndsAt?: number | null;
+  activeTurnLeadBlock?: boolean;
+  superglueArmed?: boolean;
+  easyExtractActive?: boolean;
+  nextTurnLeadBlock?: boolean;
+  nextTurnDoublePull?: boolean;
   winnerId: string | null;
   loserId: string | null;
   gameOverReason: GameOverReason;
@@ -112,6 +216,7 @@ export const TURN_DURATION_MS = 45_000;
 export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
+export const STEADY_HAND_DURATION_MS = 3_000;
 
 const EVEN_QUAT: Quat = [0, 0, 0, 1];
 const ODD_QUAT: Quat = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
@@ -217,6 +322,9 @@ export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
     hasMysteryPowerUp: false,
     effect: null,
     burnTurnsRemaining: null,
+    isHeavy: false,
+    isGlued: false,
+    gluedToBlockIds: [],
   }));
 }
 
@@ -235,6 +343,9 @@ export function createInitialBlocks(_spawnPowerUps = true): BlockState[] {
         hasMysteryPowerUp: false,
         effect: null,
         burnTurnsRemaining: null,
+        isHeavy: false,
+        isGlued: false,
+        gluedToBlockIds: [],
       });
     }
   }
@@ -250,6 +361,9 @@ export function cloneBlocks(blocks: BlockState[]): BlockState[] {
     effect: b.effect ?? null,
     burnTurnsRemaining:
       typeof b.burnTurnsRemaining === 'number' ? b.burnTurnsRemaining : null,
+    isHeavy: Boolean(b.isHeavy),
+    isGlued: Boolean(b.isGlued),
+    gluedToBlockIds: Array.isArray(b.gluedToBlockIds) ? [...b.gluedToBlockIds] : [],
   }));
 }
 
@@ -361,7 +475,7 @@ export function getHighestOccupiedLayer(
 
 export function isBlockSelectable(blocks: BlockState[], blockId: number): boolean {
   const target = blocks.find((b) => b.id === blockId);
-  if (!target || target.isRemoved) {
+  if (!target || target.isRemoved || target.isGlued) {
     return false;
   }
 

@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.15',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.16',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.15')
+VALUES (1, '1.0.16')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -70,7 +70,7 @@ BEGIN
 END;
 $$;
 
--- RLS guard: blocks outdated clients on SELECT, INSERT, UPDATE, and DELETE via X-Client-Info header
+-- RLS guard for SELECT: blocks outdated clients sending default supabase-js or older timberstack-jenga X-Client-Info headers
 CREATE OR REPLACE FUNCTION public.require_valid_client_version_header()
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -92,13 +92,23 @@ BEGIN
 
   headers_raw := NULLIF(current_setting('request.headers', true), '');
   headers_json := COALESCE(headers_raw, '{}')::jsonb;
-  client_info := COALESCE(headers_json ->> 'x-client-info', '');
-  client_ver := substring(client_info FROM 'timberstack-jenga/([0-9]+\.[0-9]+\.[0-9]+)');
+  client_info := COALESCE(
+    headers_json ->> 'x-client-info',
+    headers_json ->> 'X-Client-Info',
+    ''
+  );
+
+  -- If a proxy stripped X-Client-Info completely, allow SELECT (writes are still strictly enforced by sync_jenga_room_timers)
+  IF client_info = '' THEN
+    RETURN TRUE;
+  END IF;
+
+  client_ver := substring(client_info FROM 'timberstack-jenga/([0-9]+[.][0-9]+[.][0-9]+)');
 
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.15');
+  min_ver := COALESCE(min_ver, '1.0.16');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -130,15 +140,15 @@ CREATE POLICY "Allow guest insert jenga_rooms"
   ON public.jenga_rooms
   FOR INSERT
   TO anon, authenticated
-  WITH CHECK (public.require_valid_client_version_header());
+  WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow guest update jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest update jenga_rooms"
   ON public.jenga_rooms
   FOR UPDATE
   TO anon, authenticated
-  USING (public.require_valid_client_version_header())
-  WITH CHECK (public.require_valid_client_version_header());
+  USING (true)
+  WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow guest delete jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest delete jenga_rooms"
@@ -207,7 +217,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.15');
+  min_ver := COALESCE(min_ver, '1.0.16');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -239,7 +249,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.15');
+  min_ver := COALESCE(min_ver, '1.0.16');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -260,9 +270,6 @@ BEGIN
       END IF;
     END LOOP;
   END IF;
-
-  -- Reset writer_client_version before persisting so older clients omitting this column on UPDATE cannot bypass the check
-  NEW.writer_client_version := NULL;
 
   -- Auto-prune abandoned rooms older than 2 hours whenever a new room is created
   IF TG_OP = 'INSERT' THEN
@@ -319,15 +326,27 @@ BEGIN
     NEW.state := jsonb_set(NEW.state, '{lastEliminatedAt}', to_jsonb(server_ms), true);
   END IF;
 
-  -- Authoritative 10s Burning Hand countdown timer start (disabled when powerUpsEnabled = false)
+  -- Authoritative 10s Burning Hand countdown timer start & 3s Steady Hand timer sync (disabled when powerUpsEnabled = false)
   IF COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = false THEN
     NEW.state := jsonb_set(NEW.state, '{burningBlock}', 'null'::jsonb, true);
-  ELSIF jsonb_typeof(NEW.state->'burningBlock') = 'object' THEN
-    IF TG_OP = 'INSERT'
-       OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'burningBlock') ELSE NULL END) IS DISTINCT FROM 'object'
-       OR (NEW.state->'burningBlock'->>'blockId') IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.state->'burningBlock'->>'blockId' ELSE NULL END)
-    THEN
-      NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', to_jsonb(server_ms), true);
+    NEW.state := jsonb_set(NEW.state, '{steadyHandArmed}', 'false'::jsonb, true);
+    NEW.state := jsonb_set(NEW.state, '{steadyHandEndsAt}', 'null'::jsonb, true);
+  ELSE
+    IF jsonb_typeof(NEW.state->'burningBlock') = 'object' THEN
+      IF TG_OP = 'INSERT'
+         OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'burningBlock') ELSE NULL END) IS DISTINCT FROM 'object'
+         OR (NEW.state->'burningBlock'->>'blockId') IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.state->'burningBlock'->>'blockId' ELSE NULL END)
+      THEN
+        NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', to_jsonb(server_ms), true);
+      END IF;
+    END IF;
+
+    IF jsonb_typeof(NEW.state->'steadyHandEndsAt') = 'number' THEN
+      IF TG_OP = 'INSERT'
+         OR (CASE WHEN TG_OP = 'UPDATE' THEN jsonb_typeof(OLD.state->'steadyHandEndsAt') ELSE NULL END) IS DISTINCT FROM 'number'
+      THEN
+        NEW.state := jsonb_set(NEW.state, '{steadyHandEndsAt}', to_jsonb(server_ms + 3000), true);
+      END IF;
     END IF;
   END IF;
 

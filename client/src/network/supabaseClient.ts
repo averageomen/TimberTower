@@ -19,12 +19,15 @@ import {
   getValidTopPlacements,
   isBlockSelectable,
   maybeSpawnMysteryBlock,
+  pickRandomPowerUp,
   Player,
+  POWER_UP_META,
   PowerUpType,
   Quat,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
+  STEADY_HAND_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
 } from '../types';
@@ -557,21 +560,54 @@ class SupabaseRoomController {
     ) {
       return;
     }
-    const nextTurnIndex = this.findNextConnectedPlayerIndex(
-      this.roomState,
-      this.roomState.currentTurnIndex
-    );
     const sanitized = sanitizeStableBlocks(
       this.roomState.blocks,
       this.roomState.lastStableBlocks
     );
     const powerUpsOn = this.roomState.powerUpsEnabled !== false;
+    const pullsRemaining = this.roomState.pullsRemainingThisTurn ?? 1;
+
+    // Double Pull: same player must extract & stack a 2nd block this turn
+    if (pullsRemaining > 1) {
+      const samePlayer = this.roomState.players[this.roomState.currentTurnIndex];
+      const nextState: RoomState = {
+        ...this.roomState,
+        status: 'PLAYING',
+        settlingStartedAt: null,
+        turnStartedAt: this.getServerNow(),
+        burningBlock: null,
+        pullsRemainingThisTurn: pullsRemaining - 1,
+        steadyHandArmed: false,
+        steadyHandEndsAt: null,
+        superglueArmed: false,
+        easyExtractActive: false,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+        blocks: cloneBlocks(sanitized),
+        lastStableBlocks: cloneBlocks(sanitized),
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `✌️ Double Pull! ${samePlayer?.name ?? 'Player'} must stack 1 more block!`,
+        '✌️'
+      );
+      return;
+    }
+
+    const nextTurnIndex = this.findNextConnectedPlayerIndex(
+      this.roomState,
+      this.roomState.currentTurnIndex
+    );
     const burnStep = powerUpsOn
       ? advanceBurningBlocksOnTurn(sanitized)
       : { blocks: sanitized, extinguishedCount: 0 };
     const stableBlocks = powerUpsOn
       ? maybeSpawnMysteryBlock(burnStep.blocks)
       : burnStep.blocks;
+
+    const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
+    const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
+
     const nextState: RoomState = {
       ...this.roomState,
       status: 'PLAYING',
@@ -579,6 +615,14 @@ class SupabaseRoomController {
       turnStartedAt: this.getServerNow(),
       currentTurnIndex: nextTurnIndex,
       burningBlock: null,
+      pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      activeTurnLeadBlock: applyLeadNext,
+      superglueArmed: false,
+      easyExtractActive: false,
+      nextTurnLeadBlock: false,
+      nextTurnDoublePull: false,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
       blocks: cloneBlocks(stableBlocks),
@@ -589,6 +633,19 @@ class SupabaseRoomController {
       await this.broadcastSystemChat(
         `💨 ${burnStep.extinguishedCount} burning block${burnStep.extinguishedCount > 1 ? 's' : ''} burned out!`,
         '💨'
+      );
+    }
+    const nextPlayer = nextState.players[nextTurnIndex];
+    if (applyDoublePullNext) {
+      await this.broadcastSystemChat(
+        `✌️ ${nextPlayer?.name ?? 'Next player'} is cursed with Double Pull — must stack 2 blocks!`,
+        '✌️'
+      );
+    }
+    if (applyLeadNext) {
+      await this.broadcastSystemChat(
+        `⚓ ${nextPlayer?.name ?? 'Next player'}'s next pulled block will be a 3× heavy Lead Block!`,
+        '⚓'
       );
     }
   }
@@ -633,6 +690,14 @@ class SupabaseRoomController {
         settlingStartedAt: null,
         activeBlockId: null,
         burningBlock: null,
+        pullsRemainingThisTurn: 1,
+        steadyHandArmed: false,
+        steadyHandEndsAt: null,
+        activeTurnLeadBlock: false,
+        superglueArmed: false,
+        easyExtractActive: false,
+        nextTurnLeadBlock: false,
+        nextTurnDoublePull: false,
         blocks: clearAllPowerUpsOnBlocks(this.roomState.blocks),
         lastStableBlocks: clearAllPowerUpsOnBlocks(this.roomState.lastStableBlocks),
         lastEliminatedPlayerId: loserId,
@@ -677,6 +742,14 @@ class SupabaseRoomController {
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
+      pullsRemainingThisTurn: 1,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      activeTurnLeadBlock: false,
+      superglueArmed: false,
+      easyExtractActive: false,
+      nextTurnLeadBlock: false,
+      nextTurnDoublePull: false,
       blocks: restoredBlocks,
       lastStableBlocks: cloneBlocks(restoredBlocks),
       towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
@@ -711,6 +784,14 @@ class SupabaseRoomController {
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
+      pullsRemainingThisTurn: 1,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      activeTurnLeadBlock: false,
+      superglueArmed: false,
+      easyExtractActive: false,
+      nextTurnLeadBlock: false,
+      nextTurnDoublePull: false,
       loserId,
       winnerId: winner?.id ?? null,
       gameOverReason: reason,
@@ -763,6 +844,18 @@ class SupabaseRoomController {
           ...normalized.burningBlock,
           startedAt: serverNow,
         };
+      }
+    }
+
+    if (typeof normalized.steadyHandEndsAt === 'number') {
+      const isFreshSteady =
+        typeof prev?.steadyHandEndsAt !== 'number' ||
+        prev.steadyHandEndsAt !== normalized.steadyHandEndsAt;
+      if (
+        isFreshSteady &&
+        Math.abs(normalized.steadyHandEndsAt - (serverNow + STEADY_HAND_DURATION_MS)) > 600
+      ) {
+        normalized.steadyHandEndsAt = serverNow + STEADY_HAND_DURATION_MS;
       }
     }
 
@@ -1012,13 +1105,23 @@ class SupabaseRoomController {
     if (incoming.players.length !== local.players.length) return true;
     if (incoming.players.some((p, i) => p.powerUp !== local.players[i]?.powerUp)) return true;
     if (incoming.activeBlockId !== local.activeBlockId) return true;
+    if ((incoming.pullsRemainingThisTurn ?? 1) !== (local.pullsRemainingThisTurn ?? 1)) return true;
+    if (Boolean(incoming.steadyHandArmed) !== Boolean(local.steadyHandArmed)) return true;
+    if ((incoming.steadyHandEndsAt ?? null) !== (local.steadyHandEndsAt ?? null)) return true;
+    if (Boolean(incoming.activeTurnLeadBlock) !== Boolean(local.activeTurnLeadBlock)) return true;
+    if (Boolean(incoming.superglueArmed) !== Boolean(local.superglueArmed)) return true;
+    if (Boolean(incoming.easyExtractActive) !== Boolean(local.easyExtractActive)) return true;
+    if (Boolean(incoming.nextTurnLeadBlock) !== Boolean(local.nextTurnLeadBlock)) return true;
+    if (Boolean(incoming.nextTurnDoublePull) !== Boolean(local.nextTurnDoublePull)) return true;
     if (
       incoming.blocks.some(
         (b, i) =>
           b.effect !== local.blocks[i]?.effect ||
           b.burnTurnsRemaining !== local.blocks[i]?.burnTurnsRemaining ||
           b.hasMysteryPowerUp !== local.blocks[i]?.hasMysteryPowerUp ||
-          b.isRemoved !== local.blocks[i]?.isRemoved
+          b.isRemoved !== local.blocks[i]?.isRemoved ||
+          Boolean(b.isHeavy) !== Boolean(local.blocks[i]?.isHeavy) ||
+          Boolean(b.isGlued) !== Boolean(local.blocks[i]?.isGlued)
       )
     ) {
       return true;
@@ -1417,6 +1520,14 @@ class SupabaseRoomController {
       loserId: null,
       gameOverReason: null,
       burningBlock: null,
+      pullsRemainingThisTurn: 1,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      activeTurnLeadBlock: false,
+      superglueArmed: false,
+      easyExtractActive: false,
+      nextTurnLeadBlock: false,
+      nextTurnDoublePull: false,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
       towerRestoreVersion: 1,
@@ -1487,8 +1598,15 @@ class SupabaseRoomController {
       powerUpsOn &&
       targetBlock?.effect === 'BURN' &&
       this.roomState.burningBlock?.blockId !== blockId;
+    const applyLeadNow =
+      powerUpsOn &&
+      Boolean(this.roomState.activeTurnLeadBlock) &&
+      !targetBlock?.isHeavy;
     const needsCommit =
-      this.roomState.activeBlockId !== blockId || collectedPowerUp || startedBurn;
+      this.roomState.activeBlockId !== blockId ||
+      collectedPowerUp ||
+      startedBurn ||
+      applyLeadNow;
 
     if (!needsCommit) return;
 
@@ -1496,9 +1614,10 @@ class SupabaseRoomController {
     let nextBlocks = this.roomState.blocks;
     let nextStableBlocks = this.roomState.lastStableBlocks;
     let nextBurning = this.roomState.burningBlock ?? null;
+    let nextActiveTurnLead = Boolean(this.roomState.activeTurnLeadBlock);
 
     if (collectedPowerUp) {
-      grantedPowerUp = Math.random() < 0.5 ? 'ICE_BLOCK' : 'BURNING_HAND';
+      grantedPowerUp = pickRandomPowerUp();
       nextPlayers = nextPlayers.map((p, idx) =>
         idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: grantedPowerUp } : p
       );
@@ -1507,6 +1626,16 @@ class SupabaseRoomController {
       );
       nextStableBlocks = nextStableBlocks.map((b) =>
         b.id === blockId ? { ...b, hasMysteryPowerUp: false } : b
+      );
+    }
+
+    if (applyLeadNow) {
+      nextActiveTurnLead = false;
+      nextBlocks = nextBlocks.map((b) =>
+        b.id === blockId ? { ...b, isHeavy: true } : b
+      );
+      nextStableBlocks = nextStableBlocks.map((b) =>
+        b.id === blockId ? { ...b, isHeavy: true } : b
       );
     }
 
@@ -1522,6 +1651,7 @@ class SupabaseRoomController {
     const nextState: RoomState = {
       ...this.roomState,
       activeBlockId: blockId,
+      activeTurnLeadBlock: nextActiveTurnLead,
       players: nextPlayers,
       blocks: nextBlocks,
       lastStableBlocks: nextStableBlocks,
@@ -1533,11 +1663,16 @@ class SupabaseRoomController {
     void this.commitAndBroadcastState(nextState);
 
     if (grantedPowerUp) {
-      const label = grantedPowerUp === 'ICE_BLOCK' ? 'Ice Block' : 'Burning Hand';
-      const icon = grantedPowerUp === 'ICE_BLOCK' ? '🧊' : '🔥';
+      const meta = POWER_UP_META[grantedPowerUp];
       void this.broadcastSystemChat(
-        `${active.name} unlocked ${icon} ${label} from a Mystery Block!`,
-        icon
+        `${active.name} unlocked ${meta.emoji} ${meta.name} from a Mystery Block!`,
+        meta.emoji
+      );
+    }
+    if (applyLeadNow) {
+      void this.broadcastSystemChat(
+        `⚓ ${active.name}'s pulled block turned into a 3× heavy Lead Block!`,
+        '⚓'
       );
     }
     if (startedBurn) {
@@ -1548,7 +1683,34 @@ class SupabaseRoomController {
     }
   }
 
-  public async usePowerUp(blockId: number): Promise<void> {
+  public async startSteadyHandPullTimer(): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    if (!active || active.id !== this.clientId) return;
+    if (!this.roomState.steadyHandArmed) return;
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      steadyHandArmed: false,
+      steadyHandEndsAt: this.getServerNow() + STEADY_HAND_DURATION_MS,
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
+  public async clearEasyExtract(): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    if (!active || active.id !== this.clientId) return;
+    if (!this.roomState.easyExtractActive) return;
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      easyExtractActive: false,
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
+  public async usePowerUp(blockId?: number): Promise<void> {
     if (
       !this.roomState ||
       this.roomState.status !== 'PLAYING' ||
@@ -1559,10 +1721,136 @@ class SupabaseRoomController {
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (!active || active.id !== this.clientId || !active.powerUp) return;
 
+    const powerUp = active.powerUp;
+    const nextPlayers = this.roomState.players.map((p, idx) =>
+      idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: null } : p
+    );
+
+    // Non-targeted instant / self-buff / next-turn curse abilities
+    if (powerUp === 'STEADY_HAND') {
+      const alreadyPulling = this.roomState.activeBlockId !== null;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        steadyHandArmed: !alreadyPulling,
+        steadyHandEndsAt: alreadyPulling
+          ? this.getServerNow() + STEADY_HAND_DURATION_MS
+          : null,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `✋ ${active.name} activated Steady Hand (3s zero-tremor precision pull)!`,
+        '✋'
+      );
+      return;
+    }
+
+    if (powerUp === 'RETURN_RECEIPT') {
+      if (this.roomState.activeBlockId === null) {
+        this.callbacks?.onError('Return Receipt requires a locked block in your hand first.');
+        return;
+      }
+      const returnedBlockId = this.roomState.activeBlockId;
+      const restored = sanitizeStableBlocks(
+        this.roomState.lastStableBlocks.length > 0
+          ? this.roomState.lastStableBlocks
+          : this.roomState.blocks,
+        this.roomState.lastStableBlocks
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        activeBlockId: null,
+        burningBlock:
+          this.roomState.burningBlock?.blockId === returnedBlockId
+            ? null
+            : this.roomState.burningBlock ?? null,
+        easyExtractActive: false,
+        blocks: cloneBlocks(restored),
+        lastStableBlocks: cloneBlocks(restored),
+        towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `↩️ ${active.name} used Return Receipt to return their locked block and choose a new one!`,
+        '↩️'
+      );
+      return;
+    }
+
+    if (powerUp === 'LEAD_BLOCK') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        nextTurnLeadBlock: true,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `⚓ ${active.name} armed Lead Block — the next player's pulled block will have 3× mass!`,
+        '⚓'
+      );
+      return;
+    }
+
+    if (powerUp === 'SUPERGLUE') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        superglueArmed: true,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `🧴 ${active.name} armed Superglue — their next placed block will permanently bond to the layer below!`,
+        '🧴'
+      );
+      return;
+    }
+
+    if (powerUp === 'DOUBLE_PULL') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        nextTurnDoublePull: true,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `✌️ ${active.name} cast Double Pull — the next player must extract & stack 2 blocks!`,
+        '✌️'
+      );
+      return;
+    }
+
+    if (powerUp === 'EASY_EXTRACT') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        easyExtractActive: true,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `🔒 ${active.name} activated Easy Extract — the tower is anchored until the block is pulled out!`,
+        '🔒'
+      );
+      return;
+    }
+
+    // Targeted abilities: ICE_BLOCK & BURNING_HAND
+    if (typeof blockId !== 'number') return;
     const targetBlock = this.roomState.blocks.find((b) => b.id === blockId);
     if (!targetBlock || targetBlock.isRemoved) return;
 
-    const powerUp = active.powerUp;
     const nextEffect = powerUp === 'ICE_BLOCK' ? 'ICE' : 'BURN';
     const targetLayer = targetBlock.layer;
 
@@ -1574,9 +1862,6 @@ class SupabaseRoomController {
         : [blockId]
     );
 
-    const nextPlayers = this.roomState.players.map((p, idx) =>
-      idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: null } : p
-    );
     const nextBurnTurns = nextEffect === 'BURN' ? BURN_MAX_TURNS : null;
     const nextBlocks = this.roomState.blocks.map((b) =>
       affectedIds.has(b.id)
@@ -1665,7 +1950,8 @@ class SupabaseRoomController {
     blockId: number,
     finalTransform: { position: Vec3; quaternion: Quat },
     targetLayer?: number,
-    targetSlot?: number
+    targetSlot?: number,
+    supportBlockIds: number[] = []
   ): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
@@ -1676,6 +1962,21 @@ class SupabaseRoomController {
       typeof targetLayer === 'number' ? targetLayer : fallbackSlot.layer;
     const resolvedSlot =
       typeof targetSlot === 'number' ? targetSlot : fallbackSlot.slot;
+    const applyGlue =
+      this.roomState.powerUpsEnabled !== false && Boolean(this.roomState.superglueArmed);
+
+    const resolvedSupportIds = applyGlue
+      ? supportBlockIds.length > 0
+        ? supportBlockIds
+        : this.roomState.blocks
+            .filter(
+              (b) =>
+                !b.isRemoved &&
+                b.id !== blockId &&
+                b.layer === Math.max(0, resolvedLayer - 1)
+            )
+            .map((b) => b.id)
+      : [];
 
     const nextPlayers = this.roomState.players.map((p, idx) =>
       idx === this.roomState!.currentTurnIndex ? { ...p, score: p.score + 1 } : p
@@ -1692,6 +1993,8 @@ class SupabaseRoomController {
             isRemoved: false,
             effect: null,
             burnTurnsRemaining: null,
+            isGlued: applyGlue ? true : Boolean(b.isGlued),
+            gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
           }
         : b
     );
@@ -1702,6 +2005,10 @@ class SupabaseRoomController {
       settlingStartedAt: this.getServerNow(),
       activeBlockId: null,
       burningBlock: null,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      superglueArmed: false,
+      easyExtractActive: false,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
       blocksMovedCount: this.roomState.blocksMovedCount + 1,
@@ -1710,6 +2017,12 @@ class SupabaseRoomController {
     };
 
     await this.commitAndBroadcastState(nextState);
+    if (applyGlue) {
+      await this.broadcastSystemChat(
+        `🧴 ${active.name} Superglued Block #${blockId + 1} rigidly onto Row #${Math.max(1, resolvedLayer)}!`,
+        '🧴'
+      );
+    }
   }
 
   public async reportCollapse(): Promise<void> {
@@ -1764,6 +2077,14 @@ class SupabaseRoomController {
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
+      pullsRemainingThisTurn: 1,
+      steadyHandArmed: false,
+      steadyHandEndsAt: null,
+      activeTurnLeadBlock: false,
+      superglueArmed: false,
+      easyExtractActive: false,
+      nextTurnLeadBlock: false,
+      nextTurnDoublePull: false,
       blocksMovedCount: 0,
       players: resetPlayers,
       blocks: freshBlocks,

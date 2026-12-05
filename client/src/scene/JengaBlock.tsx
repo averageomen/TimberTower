@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Html, RoundedBox, Sparkles } from '@react-three/drei';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
 import {
@@ -14,6 +14,7 @@ import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 interface JengaBlockProps {
   block: BlockState;
   isDynamic: boolean;
+  isAnchoredByEasyExtract?: boolean;
   isHovered: boolean;
   isRemoteHovered: boolean;
   isIllegalHover: boolean;
@@ -31,6 +32,7 @@ interface JengaBlockProps {
 export function JengaBlock({
   block,
   isDynamic,
+  isAnchoredByEasyExtract = false,
   isHovered,
   isRemoteHovered,
   isIllegalHover,
@@ -47,10 +49,24 @@ export function JengaBlock({
   const maps = useMemo(() => getBlockWoodMaps(block.id % 6), [block.id]);
   const baseTint = useMemo(() => getBlockTintColor(block.id), [block.id]);
   const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const localBodyRef = useRef<RapierRigidBody | null>(null);
 
   const isIceBlock = block.effect === 'ICE';
   const isBurnBlock = block.effect === 'BURN' || isBurningActive;
   const isMystery = Boolean(block.hasMysteryPowerUp);
+  const isHeavy = Boolean(block.isHeavy);
+  const isGlued = Boolean(block.isGlued);
+
+  // Dynamically update Rapier mass when a block turns into a 3x-mass Lead Block mid-turn
+  useEffect(() => {
+    const body = localBodyRef.current;
+    if (!body) return;
+    try {
+      body.setAdditionalMass(isHeavy ? 2 : 0, true);
+    } catch {
+      // Ignore if body is being disposed
+    }
+  }, [isHeavy]);
 
   let tintColor = baseTint;
   let emissive = '#000000';
@@ -72,6 +88,18 @@ export function JengaBlock({
     tintColor = '#fb923c';
     emissive = '#ea580c';
     emissiveIntensity = 0.55;
+  } else if (isHeavy) {
+    tintColor = '#64748b';
+    emissive = '#4338ca';
+    emissiveIntensity = isHovered || isBeingDragged ? 0.45 : 0.25;
+  } else if (isGlued) {
+    tintColor = '#d9f99d';
+    emissive = '#65a30d';
+    emissiveIntensity = 0.28;
+  } else if (isAnchoredByEasyExtract) {
+    tintColor = '#bfdbfe';
+    emissive = '#2563eb';
+    emissiveIntensity = 0.2;
   } else if (isMystery) {
     tintColor = '#fde047';
     emissive = '#f59e0b';
@@ -115,14 +143,17 @@ export function JengaBlock({
 
   return (
     <RigidBody
-      ref={(body) => registerBody(block.id, body)}
+      ref={(body) => {
+        localBodyRef.current = body;
+        registerBody(block.id, body);
+      }}
       name={`jenga-block-${block.id}`}
       type={isDynamic ? 'dynamic' : 'kinematicPosition'}
       position={block.position}
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isIceBlock ? 0.012 : 0.65}
+      friction={isIceBlock ? 0.012 : isGlued ? 1.4 : 0.65}
       restitution={0.05}
       linearDamping={isIceBlock ? 0.03 : 0.45}
       angularDamping={isIceBlock ? 0.06 : 0.65}
@@ -132,7 +163,7 @@ export function JengaBlock({
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
-        friction={isIceBlock ? 0.012 : 0.65}
+        friction={isIceBlock ? 0.012 : isGlued ? 1.4 : 0.65}
         restitution={0.05}
       />
 
@@ -161,8 +192,8 @@ export function JengaBlock({
           bumpMap={maps.bumpMap}
           bumpScale={0.012}
           roughnessMap={maps.roughnessMap}
-          roughness={isIceBlock ? 0.08 : 0.62}
-          metalness={isIceBlock ? 0.35 : 0.03}
+          roughness={isIceBlock ? 0.08 : isHeavy ? 0.28 : isGlued ? 0.22 : 0.62}
+          metalness={isIceBlock ? 0.35 : isHeavy ? 0.78 : 0.03}
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -206,10 +237,39 @@ export function JengaBlock({
         />
       )}
 
+      {isHeavy && (
+        <>
+          <Sparkles
+            count={10}
+            scale={[1.8, 0.8, 4.8]}
+            size={2.1}
+            speed={0.25}
+            color="#a5b4fc"
+          />
+          {!isBeingDragged && (
+            <Html position={[0, 0.36, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+              <div className="pointer-events-none rounded-full border border-indigo-300/80 bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-black text-indigo-200 shadow-md">
+                3×
+              </div>
+            </Html>
+          )}
+        </>
+      )}
+
+      {isGlued && (
+        <Sparkles
+          count={10}
+          scale={[1.7, 0.5, 4.6]}
+          size={2.0}
+          speed={0.2}
+          color="#bef264"
+        />
+      )}
+
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
-            Cannot pull from top layer
+            {isGlued ? 'Superglued in place' : 'Cannot pull from top layer'}
           </div>
         </Html>
       )}

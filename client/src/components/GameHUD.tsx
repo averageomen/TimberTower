@@ -21,6 +21,7 @@ import {
   ChatMessage,
   GameMode,
   getHighestOccupiedLayer,
+  POWER_UP_META,
   PowerUpType,
   RoomState,
 } from '../types';
@@ -174,6 +175,16 @@ export function GameHUD({
       ? Math.min(burnBlock.durationMs, Math.max(0, burnBlock.durationMs - burnElapsedMs))
       : 0;
   const burnRemainingSec = burnRemainingMs > 0 ? Math.ceil(burnRemainingMs / 1000) : 0;
+
+  const steadyRemainingMs =
+    roomState.status === 'PLAYING' &&
+    typeof roomState.steadyHandEndsAt === 'number' &&
+    roomState.steadyHandEndsAt > nowMs
+      ? roomState.steadyHandEndsAt - nowMs
+      : 0;
+  const steadyRemainingSec =
+    steadyRemainingMs > 0 ? (steadyRemainingMs / 1000).toFixed(1) : null;
+  const pullsRemaining = roomState.pullsRemainingThisTurn ?? 1;
 
   useEffect(() => {
     if (roomState.status !== 'PLAYING' || !roomState.burningBlock || burnRemainingSec <= 0) {
@@ -363,6 +374,58 @@ export function GameHUD({
                     : 'Watch your opponent move'}
               </div>
             )}
+
+            {roomState.status === 'PLAYING' &&
+              (pullsRemaining > 1 ||
+                steadyRemainingSec !== null ||
+                roomState.steadyHandArmed ||
+                roomState.activeTurnLeadBlock ||
+                roomState.superglueArmed ||
+                roomState.easyExtractActive ||
+                roomState.nextTurnLeadBlock ||
+                roomState.nextTurnDoublePull) && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                  {pullsRemaining > 1 && (
+                    <span className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/75 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                      ✌️ Double Pull ({pullsRemaining} blocks left)
+                    </span>
+                  )}
+                  {steadyRemainingSec !== null ? (
+                    <span className="rounded-lg border border-emerald-400/60 bg-emerald-950/80 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                      ✋ Steady Hand ({steadyRemainingSec}s)
+                    </span>
+                  ) : roomState.steadyHandArmed ? (
+                    <span className="rounded-lg border border-emerald-400/50 bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                      ✋ Steady Hand Ready
+                    </span>
+                  ) : null}
+                  {roomState.activeTurnLeadBlock && (
+                    <span className="rounded-lg border border-slate-400/60 bg-slate-900/90 px-2 py-0.5 text-[10px] font-bold text-slate-200">
+                      ⚓ Lead Block (3× Mass)
+                    </span>
+                  )}
+                  {roomState.superglueArmed && (
+                    <span className="rounded-lg border border-lime-400/60 bg-lime-950/80 px-2 py-0.5 text-[10px] font-bold text-lime-200">
+                      🧴 Superglue Armed
+                    </span>
+                  )}
+                  {roomState.easyExtractActive && (
+                    <span className="rounded-lg border border-sky-400/60 bg-sky-950/80 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                      🔒 Tower Anchored (Pull Free)
+                    </span>
+                  )}
+                  {roomState.nextTurnLeadBlock && (
+                    <span className="rounded-lg border border-slate-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                      Next: ⚓ Lead Block
+                    </span>
+                  )}
+                  {roomState.nextTurnDoublePull && (
+                    <span className="rounded-lg border border-fuchsia-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-300">
+                      Next: ✌️ Double Pull
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
         )}
 
@@ -512,56 +575,57 @@ export function GameHUD({
         {/* Bottom Center: Power-Up Inventory Slot */}
         {roomState.powerUpsEnabled !== false && (
           <div className="pointer-events-auto flex items-center">
-            {myPowerUp ? (
-              <div
-                className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                  powerUpTargeting
-                    ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
-                    : 'border-amber-500/40 bg-stone-900/90'
-                }`}
-              >
-                <img
-                  src={
-                    myPowerUp === 'ICE_BLOCK'
-                      ? './icons/ice_block.png'
-                      : './icons/burning_hand.png'
-                  }
-                  alt={myPowerUp === 'ICE_BLOCK' ? 'Ice Block' : 'Burning Hand'}
-                  className="h-11 w-11 rounded-xl border border-stone-700/80 object-cover shadow"
-                />
-                <div className="min-w-[140px]">
-                  <div className="text-xs font-bold text-amber-100">
-                    {myPowerUp === 'ICE_BLOCK' ? 'Ice Block' : 'Burning Hand'}
+            {myPowerUp ? (() => {
+              const meta = POWER_UP_META[myPowerUp];
+              const needsLockedBlock =
+                myPowerUp === 'RETURN_RECEIPT' && roomState.activeBlockId === null;
+              return (
+                <div
+                  className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
+                    powerUpTargeting
+                      ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
+                      : 'border-amber-500/40 bg-stone-900/90'
+                  }`}
+                >
+                  <img
+                    src={meta.iconPath}
+                    alt={meta.name}
+                    className="h-11 w-11 rounded-xl border border-stone-700/80 object-cover shadow"
+                  />
+                  <div className="min-w-[155px] max-w-[215px]">
+                    <div className="text-xs font-bold text-amber-100">
+                      {meta.name}
+                    </div>
+                    <div className="text-[11px] text-stone-300">
+                      {powerUpTargeting
+                        ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
+                        : needsLockedBlock
+                          ? 'Grab & lock a block first'
+                          : meta.description}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-stone-300">
-                    {powerUpTargeting
-                      ? powerUpTargeting === 'BURNING_HAND'
-                        ? 'Click any row to ignite'
-                        : 'Click any block on tower'
-                      : myPowerUp === 'ICE_BLOCK'
-                        ? 'Make a block slippery'
-                        : 'Ignite an entire row (10s)'}
-                  </div>
+                  {isMyTurn && roomState.status === 'PLAYING' ? (
+                    <button
+                      type="button"
+                      disabled={needsLockedBlock}
+                      onClick={onTogglePowerUpTargeting}
+                      title={needsLockedBlock ? 'Lock a block in your hand first' : `Use ${meta.name}`}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        powerUpTargeting
+                          ? 'bg-red-500/80 text-white hover:bg-red-500'
+                          : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
+                      }`}
+                    >
+                      {powerUpTargeting ? 'Cancel' : 'Use'}
+                    </button>
+                  ) : (
+                    <span className="rounded-xl bg-stone-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                      Your Turn Only
+                    </span>
+                  )}
                 </div>
-                {isMyTurn && roomState.status === 'PLAYING' ? (
-                  <button
-                    type="button"
-                    onClick={onTogglePowerUpTargeting}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                      powerUpTargeting
-                        ? 'bg-red-500/80 text-white hover:bg-red-500'
-                        : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
-                    }`}
-                  >
-                    {powerUpTargeting ? 'Cancel' : 'Use'}
-                  </button>
-                ) : (
-                  <span className="rounded-xl bg-stone-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                    Your Turn Only
-                  </span>
-                )}
-              </div>
-            ) : (
+              );
+            })() : (
               <div className="hidden items-center gap-2 rounded-2xl border border-dashed border-stone-700/80 bg-stone-900/65 px-3.5 py-2 text-xs text-stone-400 backdrop-blur-md md:flex">
                 <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-400/40 bg-amber-950/60 font-bold text-amber-300">
                   ?
