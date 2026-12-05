@@ -10,13 +10,13 @@ export interface AppUpdateInfo {
 
 const GITHUB_LATEST_API =
   'https://api.github.com/repos/averageomen/TimberTower/releases/latest';
-const GITHUB_RELEASES_PAGE =
+export const GITHUB_RELEASES_PAGE =
   'https://github.com/averageomen/TimberTower/releases';
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.14';
+  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.15';
 
-function compareSemver(a: string, b: string): number {
+export function compareSemver(a: string, b: string): number {
   const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const cleanB = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const len = Math.max(cleanA.length, cleanB.length, 3);
@@ -112,12 +112,19 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   }
 }
 
-export async function startAppSelfUpdate(downloadUrl: string): Promise<void> {
-  if (typeof window !== 'undefined' && window.jengaUpdater) {
-    await window.jengaUpdater.startUpdate(downloadUrl);
+export async function startAppSelfUpdate(
+  downloadUrl?: string | null,
+  fallbackReleaseUrl?: string
+): Promise<void> {
+  if (downloadUrl) {
+    if (typeof window !== 'undefined' && window.jengaUpdater) {
+      await window.jengaUpdater.startUpdate(downloadUrl);
+      return;
+    }
+    window.open(downloadUrl, '_blank', 'noopener,noreferrer');
     return;
   }
-  window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+  window.open(fallbackReleaseUrl || GITHUB_RELEASES_PAGE, '_blank', 'noopener,noreferrer');
 }
 
 export function subscribeUpdateEvents(

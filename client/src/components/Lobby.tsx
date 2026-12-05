@@ -19,13 +19,14 @@ import {
   VolumeX,
   Wifi,
 } from 'lucide-react';
-import { SupabaseConfig } from '../network/supabaseClient';
+import { SupabaseConfig, supabaseMultiplayer } from '../network/supabaseClient';
 import { GameRulesMode, RoomState } from '../types';
 import {
   APP_VERSION,
   AppUpdateInfo,
   checkForAppUpdate,
   getCurrentAppVersion,
+  GITHUB_RELEASES_PAGE,
   startAppSelfUpdate,
   subscribeUpdateEvents,
 } from '../utils/updater';
@@ -74,6 +75,7 @@ interface LobbyProps {
   supabaseConfig: SupabaseConfig;
   initialRoomCode: string;
   errorMessage: string | null;
+  serverRequiredUpdate: { minVersion: string; currentVersion: string } | null;
   muted: boolean;
   onToggleMute: () => void;
   onSaveSupabaseConfig: (url: string, anonKey: string) => void;
@@ -98,6 +100,7 @@ export function Lobby({
   supabaseConfig,
   initialRoomCode,
   errorMessage,
+  serverRequiredUpdate,
   muted,
   onToggleMute,
   onSaveSupabaseConfig,
@@ -123,7 +126,9 @@ export function Lobby({
   const [copyFallbackHint, setCopyFallbackHint] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_VERSION);
   const [checkingUpdate, setCheckingUpdate] = useState(true);
+  const [checkingOnlineUpdate, setCheckingOnlineUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [offlineDismissedUpdate, setOfflineDismissedUpdate] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -139,9 +144,22 @@ export function Lobby({
     void getCurrentAppVersion().then((v) => {
       if (active) setAppVersion(v);
     });
-    void checkForAppUpdate().then((info) => {
+    void Promise.all([
+      checkForAppUpdate(),
+      supabaseMultiplayer.checkServerVersion(),
+    ]).then(([info, serverCheck]) => {
       if (!active) return;
-      setUpdateInfo(info);
+      if (!serverCheck.allowed && !info.updateAvailable) {
+        setUpdateInfo({
+          ...info,
+          updateAvailable: true,
+          currentVersion: serverCheck.currentVersion,
+          latestVersion: serverCheck.minVersion,
+          releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
+        });
+      } else {
+        setUpdateInfo(info);
+      }
       setCheckingUpdate(false);
     });
 
@@ -163,17 +181,115 @@ export function Lobby({
     };
   }, []);
 
+  useEffect(() => {
+    if (!serverRequiredUpdate) return;
+    let active = true;
+    setOfflineDismissedUpdate(false);
+    setTab('LOCAL');
+    void checkForAppUpdate().then((info) => {
+      if (!active) return;
+      setUpdateInfo({
+        ...info,
+        updateAvailable: true,
+        currentVersion: serverRequiredUpdate.currentVersion || info.currentVersion,
+        latestVersion:
+          info.updateAvailable && info.latestVersion
+            ? info.latestVersion
+            : serverRequiredUpdate.minVersion,
+        releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [serverRequiredUpdate]);
+
+  const effectiveUpdateInfo: AppUpdateInfo | null = updateInfo?.updateAvailable
+    ? updateInfo
+    : serverRequiredUpdate
+      ? {
+          updateAvailable: true,
+          currentVersion: serverRequiredUpdate.currentVersion,
+          latestVersion: serverRequiredUpdate.minVersion,
+          downloadUrl: updateInfo?.downloadUrl ?? null,
+          releaseNotes: updateInfo?.releaseNotes ?? '',
+          releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
+          canSelfUpdate: updateInfo?.canSelfUpdate ?? false,
+        }
+      : updateInfo;
+
+  const hasUpdateAvailable = Boolean(effectiveUpdateInfo?.updateAvailable);
+
   const handleStartUpdate = async () => {
-    if (!updateInfo?.downloadUrl) return;
+    if (!effectiveUpdateInfo) return;
+    setOfflineDismissedUpdate(false);
     setUpdateError(null);
+    if (!effectiveUpdateInfo.downloadUrl) {
+      await startAppSelfUpdate(null, effectiveUpdateInfo.releasePageUrl);
+      return;
+    }
     setUpdatingNow(true);
     setUpdateProgress(0);
     try {
-      await startAppSelfUpdate(updateInfo.downloadUrl);
+      await startAppSelfUpdate(
+        effectiveUpdateInfo.downloadUrl,
+        effectiveUpdateInfo.releasePageUrl
+      );
     } catch (err) {
       setUpdatingNow(false);
       setUpdateError(err instanceof Error ? err.message : 'Update failed.');
     }
+  };
+
+  const handlePlayOffline = () => {
+    setOfflineDismissedUpdate(true);
+    setTab('LOCAL');
+  };
+
+  const verifyUpToDateForOnline = async (): Promise<boolean> => {
+    if (hasUpdateAvailable) {
+      setOfflineDismissedUpdate(false);
+      setTab('LOCAL');
+      return false;
+    }
+    setCheckingOnlineUpdate(true);
+    try {
+      const [info, serverCheck] = await Promise.all([
+        checkForAppUpdate(),
+        supabaseMultiplayer.checkServerVersion(),
+      ]);
+      if (info.updateAvailable || !serverCheck.allowed) {
+        setUpdateInfo({
+          ...info,
+          updateAvailable: true,
+          currentVersion: serverCheck.currentVersion || info.currentVersion,
+          latestVersion: info.updateAvailable
+            ? info.latestVersion
+            : serverCheck.minVersion,
+          releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
+        });
+        setOfflineDismissedUpdate(false);
+        setTab('LOCAL');
+        return false;
+      }
+      return true;
+    } finally {
+      setCheckingOnlineUpdate(false);
+    }
+  };
+
+  const handleCreateOnlineWithCheck = async () => {
+    if (checkingOnlineUpdate) return;
+    const ok = await verifyUpToDateForOnline();
+    if (!ok) return;
+    onCreateOnlineRoom(playerName);
+  };
+
+  const handleJoinOnlineWithCheck = async () => {
+    if (checkingOnlineUpdate || joinCode.trim().length < 4) return;
+    const ok = await verifyUpToDateForOnline();
+    if (!ok) return;
+    onJoinOnlineRoom(joinCode, playerName);
   };
 
   const isHost = Boolean(
@@ -285,22 +401,22 @@ export function Lobby({
         </div>
 
         <div className="p-6">
-          {updateInfo?.updateAvailable ? (
+          {hasUpdateAvailable && effectiveUpdateInfo && !offlineDismissedUpdate ? (
             <div className="space-y-4">
               <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-950/60 to-stone-950/90 p-5 text-center">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40">
                   <ArrowUpCircle className="h-6 w-6" />
                 </div>
                 <h2 className="text-lg font-bold text-amber-50">
-                  New Update Available (v{updateInfo.latestVersion})
+                  New Update Available (v{effectiveUpdateInfo.latestVersion})
                 </h2>
                 <p className="mt-1 text-xs text-stone-300">
-                  Installed: <span className="font-mono text-stone-400">v{updateInfo.currentVersion}</span>
+                  Installed: <span className="font-mono text-stone-400">v{effectiveUpdateInfo.currentVersion}</span>
                   {' → '}
-                  Latest: <span className="font-mono font-semibold text-emerald-300">v{updateInfo.latestVersion}</span>
+                  Latest: <span className="font-mono font-semibold text-emerald-300">v{effectiveUpdateInfo.latestVersion}</span>
                 </p>
                 <p className="mt-2 text-xs text-amber-200/80">
-                  Update to play with the newest features and stay compatible with your friends.
+                  Update to play online with the newest features, or play offline in Local Mode.
                 </p>
 
                 {updateError && (
@@ -328,14 +444,24 @@ export function Lobby({
                     </div>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleStartUpdate}
-                    className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110"
-                  >
-                    <Download className="h-4 w-4" />
-                    Update to v{updateInfo.latestVersion}
-                  </button>
+                  <div className="mt-5 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleStartUpdate()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110"
+                    >
+                      <Download className="h-4 w-4" />
+                      Download Update (v{effectiveUpdateInfo.latestVersion})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePlayOffline}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                    >
+                      <Gamepad2 className="h-4 w-4 text-amber-400" />
+                      Play Offline
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -608,21 +734,32 @@ export function Lobby({
             /* Mode Tabs */
             <div className="space-y-5">
               <div className="grid grid-cols-2 gap-2 rounded-xl bg-stone-950/80 p-1 ring-1 ring-stone-800">
-                <button
-                  onClick={() => setTab('ONLINE')}
-                  className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
-                    tab === 'ONLINE'
-                      ? 'bg-amber-500 text-stone-950 shadow'
-                      : 'text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  <Users className="h-4 w-4" />
-                  Online Multiplayer
-                </button>
+                {hasUpdateAvailable && effectiveUpdateInfo ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartUpdate()}
+                    className="flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-400 to-amber-400 py-2 text-xs font-bold text-stone-950 shadow transition hover:brightness-110"
+                  >
+                    <Download className="h-4 w-4" />
+                    Update to v{effectiveUpdateInfo.latestVersion}
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setTab('ONLINE')}
+                    className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
+                      tab === 'ONLINE'
+                        ? 'bg-amber-500 text-stone-950 shadow'
+                        : 'text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    <Users className="h-4 w-4" />
+                    Online Multiplayer
+                  </button>
+                )}
                 <button
                   onClick={() => setTab('LOCAL')}
                   className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
-                    tab === 'LOCAL'
+                    tab === 'LOCAL' || hasUpdateAvailable
                       ? 'bg-amber-500 text-stone-950 shadow'
                       : 'text-stone-400 hover:text-stone-200'
                   }`}
@@ -632,7 +769,7 @@ export function Lobby({
                 </button>
               </div>
 
-              {tab === 'ONLINE' ? (
+              {tab === 'ONLINE' && !hasUpdateAvailable ? (
                 <div className="space-y-4">
                   {initialRoomCode && (
                     <div className="flex items-center justify-between rounded-xl border border-amber-500/35 bg-amber-950/40 px-3.5 py-2 text-xs text-amber-200">
@@ -659,7 +796,7 @@ export function Lobby({
                       onChange={(e) => setPlayerName(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && joinCode.trim().length >= 4) {
-                          onJoinOnlineRoom(joinCode, playerName);
+                          void handleJoinOnlineWithCheck();
                         }
                       }}
                       placeholder="Enter your name"
@@ -669,11 +806,21 @@ export function Lobby({
 
                   <button
                     type="button"
-                    onClick={() => onCreateOnlineRoom(playerName)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"
+                    disabled={checkingOnlineUpdate}
+                    onClick={() => void handleCreateOnlineWithCheck()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:cursor-wait disabled:opacity-70"
                   >
-                    <Copy className="h-4 w-4" />
-                    Create New Room
+                    {checkingOnlineUpdate ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                        Checking for updates...
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4" />
+                        Create New Room
+                      </>
+                    )}
                   </button>
 
                   <div className="relative flex items-center py-1">
@@ -696,7 +843,7 @@ export function Lobby({
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && joinCode.trim().length >= 4) {
-                          onJoinOnlineRoom(joinCode, playerName);
+                          void handleJoinOnlineWithCheck();
                         }
                       }}
                       placeholder="JNG42X"
@@ -704,11 +851,11 @@ export function Lobby({
                     />
                     <button
                       type="button"
-                      onClick={() => onJoinOnlineRoom(joinCode, playerName)}
-                      disabled={joinCode.trim().length < 4}
+                      onClick={() => void handleJoinOnlineWithCheck()}
+                      disabled={checkingOnlineUpdate || joinCode.trim().length < 4}
                       className="flex-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      Join Room
+                      {checkingOnlineUpdate ? 'Checking...' : 'Join Room'}
                     </button>
                   </div>
                 </div>

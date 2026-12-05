@@ -7,6 +7,33 @@ import { CompactBlockTuple, Quat, Vec3 } from './types.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? '*';
+const MIN_CLIENT_VERSION = process.env.MIN_CLIENT_VERSION ?? '1.0.15';
+
+function compareSemver(a: string, b: string): number {
+  const cleanA = String(a || '')
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const cleanB = String(b || '')
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < len; i++) {
+    const partA = cleanA[i] ?? 0;
+    const partB = cleanB[i] ?? 0;
+    if (partA > partB) return 1;
+    if (partA < partB) return -1;
+  }
+  return 0;
+}
+
+function isClientVersionAllowed(clientVersion?: string): boolean {
+  if (!clientVersion || typeof clientVersion !== 'string') return false;
+  return compareSemver(clientVersion, MIN_CLIENT_VERSION) >= 0;
+}
 
 const app = express();
 app.use(cors({ origin: CLIENT_ORIGIN }));
@@ -37,9 +64,15 @@ io.on('connection', (socket) => {
   socket.on(
     'room:create',
     (
-      payload: { playerName: string },
+      payload: { playerName: string; clientVersion?: string },
       ack?: (response: { ok: boolean; roomId?: string; error?: string }) => void
     ) => {
+      if (!isClientVersionAllowed(payload?.clientVersion)) {
+        const message = `CLIENT_UPDATE_REQUIRED: Your client is outdated. Please update to v${MIN_CLIENT_VERSION} or newer to play online.`;
+        socket.emit('room:error', { message });
+        ack?.({ ok: false, error: message });
+        return;
+      }
       try {
         const room = roomManager.createRoom(socket.id, payload?.playerName ?? 'Host');
         socket.join(room.roomId);
@@ -56,9 +89,15 @@ io.on('connection', (socket) => {
   socket.on(
     'room:join',
     (
-      payload: { roomId: string; playerName: string },
+      payload: { roomId: string; playerName: string; clientVersion?: string },
       ack?: (response: { ok: boolean; roomId?: string; error?: string }) => void
     ) => {
+      if (!isClientVersionAllowed(payload?.clientVersion)) {
+        const message = `CLIENT_UPDATE_REQUIRED: Your client is outdated. Please update to v${MIN_CLIENT_VERSION} or newer to play online.`;
+        socket.emit('room:error', { message });
+        ack?.({ ok: false, error: message });
+        return;
+      }
       const result = roomManager.joinRoom(
         socket.id,
         payload?.roomId ?? '',

@@ -98,6 +98,10 @@ export default function App() {
   const [onlineRoomState, setOnlineRoomState] = useState<RoomState | null>(null);
   const [localRoomState, setLocalRoomState] = useState<RoomState | null>(null);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [serverRequiredUpdate, setServerRequiredUpdate] = useState<{
+    minVersion: string;
+    currentVersion: string;
+  } | null>(null);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [floatingReactions, setFloatingReactions] = useState<
@@ -228,6 +232,9 @@ export default function App() {
       },
       onError: (message) => {
         setLobbyError(message);
+      },
+      onUpdateRequired: (info) => {
+        setServerRequiredUpdate(info);
       },
     });
 
@@ -1105,6 +1112,7 @@ export default function App() {
           supabaseConfig={supabaseConfig}
           initialRoomCode={initialRoomCode}
           errorMessage={lobbyError}
+          serverRequiredUpdate={serverRequiredUpdate}
           muted={muted}
           onToggleMute={handleToggleMute}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}

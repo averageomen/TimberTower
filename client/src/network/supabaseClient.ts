@@ -2,6 +2,11 @@ import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabas
 import { customAlphabet, nanoid } from 'nanoid';
 import { GlobalSoundEvent } from '../audio/soundEngine';
 import {
+  APP_VERSION,
+  compareSemver,
+  getCurrentAppVersion,
+} from '../utils/updater';
+import {
   advanceBurningBlocksOnTurn,
   BURN_DURATION_MS,
   BURN_MAX_TURNS,
@@ -48,6 +53,7 @@ export interface SupabaseRoomCallbacks {
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onError: (message: string) => void;
+  onUpdateRequired?: (info: { minVersion: string; currentVersion: string }) => void;
 }
 
 function getOrCreateClientId(): string {
@@ -147,6 +153,7 @@ class SupabaseRoomController {
   private client: SupabaseClient | null = null;
   private config: SupabaseConfig = loadSupabaseConfig();
   private clientId: string = getOrCreateClientId();
+  private clientVersion: string = APP_VERSION;
   private channel: RealtimeChannel | null = null;
   private roomState: RoomState | null = null;
   private callbacks: SupabaseRoomCallbacks | null = null;
@@ -216,9 +223,70 @@ class SupabaseRoomController {
     }
   }
 
+  private async resolveClientVersion(): Promise<string> {
+    try {
+      const resolved = await getCurrentAppVersion();
+      if (resolved && resolved.trim().length > 0) {
+        this.clientVersion = resolved.trim();
+      }
+    } catch {
+      // Fall back to embedded APP_VERSION
+    }
+    return this.clientVersion;
+  }
+
+  public async checkServerVersion(): Promise<{
+    allowed: boolean;
+    minVersion: string;
+    currentVersion: string;
+  }> {
+    const currentVersion = await this.resolveClientVersion();
+    if (!this.client || !this.config.isConfigured) {
+      return { allowed: true, minVersion: currentVersion, currentVersion };
+    }
+
+    try {
+      const { data, error } = await this.client.rpc('check_client_version', {
+        client_ver: currentVersion,
+      });
+      if (!error && data && typeof data === 'object') {
+        const res = data as {
+          allowed?: boolean;
+          minClientVersion?: string;
+        };
+        const minVersion = String(res.minClientVersion || currentVersion);
+        const allowed = Boolean(res.allowed);
+        if (!allowed) {
+          this.callbacks?.onUpdateRequired?.({ minVersion, currentVersion });
+        }
+        return { allowed, minVersion, currentVersion };
+      }
+
+      // Fallback if RPC isn't installed yet: check jenga_app_config table directly
+      const { data: cfg } = await this.client
+        .from('jenga_app_config')
+        .select('min_client_version')
+        .eq('id', 1)
+        .maybeSingle();
+      const minVer = (cfg as { min_client_version?: string } | null)?.min_client_version;
+      if (minVer) {
+        const allowed = compareSemver(currentVersion, minVer) >= 0;
+        if (!allowed) {
+          this.callbacks?.onUpdateRequired?.({ minVersion: minVer, currentVersion });
+        }
+        return { allowed, minVersion: minVer, currentVersion };
+      }
+    } catch {
+      // Server write trigger will still enforce version check authoritatively
+    }
+
+    return { allowed: true, minVersion: currentVersion, currentVersion };
+  }
+
   public initialize(callbacks: SupabaseRoomCallbacks): void {
     this.callbacks = callbacks;
     callbacks.onClientIdChange(this.clientId);
+    void this.resolveClientVersion();
     this.rebuildClient();
   }
 
@@ -660,7 +728,7 @@ class SupabaseRoomController {
     this.syncCoordinatorTimers(normalized);
   }
 
-  private async persistState(state: RoomState): Promise<RoomState> {
+  private async persistState(state: RoomState, throwOnError = false): Promise<RoomState> {
     if (!this.client) return state;
     const t0 = Date.now();
     const { data, error } = await this.client
@@ -670,6 +738,7 @@ class SupabaseRoomController {
           room_id: state.roomId,
           status: state.status,
           state,
+          writer_client_version: this.clientVersion,
           updated_at: new Date(this.getServerNow()).toISOString(),
         },
         { onConflict: 'room_id' }
@@ -679,7 +748,22 @@ class SupabaseRoomController {
     const t1 = Date.now();
 
     if (error) {
+      if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
+        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+        const minVersion = matched ? matched[1] : 'latest';
+        this.callbacks?.onUpdateRequired?.({
+          minVersion,
+          currentVersion: this.clientVersion,
+        });
+        this.callbacks?.onError(
+          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+        );
+        throw new Error(error.message);
+      }
       this.callbacks?.onError(`Failed to sync room state: ${error.message}`);
+      if (throwOnError) {
+        throw new Error(error.message);
+      }
       return state;
     }
 
@@ -697,9 +781,12 @@ class SupabaseRoomController {
     return state;
   }
 
-  private async commitAndBroadcastState(state: RoomState): Promise<void> {
-    // Persist to Supabase Postgres first so the DB trigger stamps authoritative server timestamps
-    const authoritativeState = await this.persistState(state);
+  private async commitAndBroadcastState(
+    state: RoomState,
+    throwOnError = false
+  ): Promise<void> {
+    // Persist to Supabase Postgres first so the DB trigger enforces client version & stamps authoritative server timestamps
+    const authoritativeState = await this.persistState(state, throwOnError);
     this.applyLocalRoomState(authoritativeState);
     if (this.channel) {
       await this.channel.send({
@@ -1000,6 +1087,14 @@ class SupabaseRoomController {
       return;
     }
 
+    const versionCheck = await this.checkServerVersion();
+    if (!versionCheck.allowed) {
+      this.callbacks?.onError(
+        `Update required: your client (v${versionCheck.currentVersion}) is older than the minimum online version (v${versionCheck.minVersion}).`
+      );
+      return;
+    }
+
     await this.leaveRoom();
     await this.syncServerClock();
 
@@ -1022,6 +1117,7 @@ class SupabaseRoomController {
       isHost: true,
       connected: true,
       eliminated: false,
+      clientVersion: this.clientVersion,
     };
 
     const initialState: RoomState = {
@@ -1049,12 +1145,14 @@ class SupabaseRoomController {
     };
 
     try {
-      const authoritativeState = await this.persistState(initialState);
+      const authoritativeState = await this.persistState(initialState, true);
       await this.subscribeToRoomChannel(roomId);
       this.applyLocalRoomState(authoritativeState);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Failed to create Supabase room.';
-      this.callbacks?.onError(msg);
+      if (!(error instanceof Error && /CLIENT_UPDATE_REQUIRED/i.test(error.message))) {
+        const msg = error instanceof Error ? error.message : 'Failed to create Supabase room.';
+        this.callbacks?.onError(msg);
+      }
     }
   }
 
@@ -1067,6 +1165,14 @@ class SupabaseRoomController {
     const roomId = rawRoomId.trim().toUpperCase();
     if (roomId.length < 4) {
       this.callbacks?.onError('Please enter a valid 6-character room code.');
+      return;
+    }
+
+    const versionCheck = await this.checkServerVersion();
+    if (!versionCheck.allowed) {
+      this.callbacks?.onError(
+        `Update required: your client (v${versionCheck.currentVersion}) is older than the minimum online version (v${versionCheck.minVersion}).`
+      );
       return;
     }
 
@@ -1104,6 +1210,7 @@ class SupabaseRoomController {
         ...updatedPlayers[existingById],
         name: playerName,
         connected: true,
+        clientVersion: this.clientVersion,
       };
       reconnected = true;
     } else if (disconnectedByName !== -1) {
@@ -1112,6 +1219,7 @@ class SupabaseRoomController {
         ...updatedPlayers[disconnectedByName],
         id: this.clientId,
         connected: true,
+        clientVersion: this.clientVersion,
       };
       if (room.winnerId === oldId) room.winnerId = this.clientId;
       if (room.loserId === oldId) room.loserId = this.clientId;
@@ -1141,6 +1249,7 @@ class SupabaseRoomController {
         score: 0,
         isHost: updatedPlayers.length === 0,
         connected: true,
+        clientVersion: this.clientVersion,
       });
     }
 
@@ -1151,8 +1260,16 @@ class SupabaseRoomController {
 
     try {
       await this.leaveRoom();
+      const authoritativeState = await this.persistState(nextState, true);
       await this.subscribeToRoomChannel(roomId);
-      await this.commitAndBroadcastState(nextState);
+      this.applyLocalRoomState(authoritativeState);
+      if (this.channel) {
+        await this.channel.send({
+          type: 'broadcast',
+          event: 'room:state',
+          payload: authoritativeState,
+        });
+      }
 
       const joinedPlayer = updatedPlayers.find((p) => p.id === this.clientId);
       await this.broadcastSystemChat(
@@ -1162,8 +1279,10 @@ class SupabaseRoomController {
         reconnected ? '🔌' : '🪵'
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to join room.';
-      this.callbacks?.onError(msg);
+      if (!(err instanceof Error && /CLIENT_UPDATE_REQUIRED/i.test(err.message))) {
+        const msg = err instanceof Error ? err.message : 'Failed to join room.';
+        this.callbacks?.onError(msg);
+      }
     }
   }
 

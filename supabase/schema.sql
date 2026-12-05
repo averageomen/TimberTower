@@ -5,9 +5,35 @@ CREATE TABLE IF NOT EXISTS public.jenga_rooms (
   room_id TEXT PRIMARY KEY,
   status TEXT NOT NULL DEFAULT 'WAITING',
   state JSONB NOT NULL,
+  writer_client_version TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.jenga_rooms
+  ADD COLUMN IF NOT EXISTS writer_client_version TEXT;
+
+-- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
+CREATE TABLE IF NOT EXISTS public.jenga_app_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  min_client_version TEXT NOT NULL DEFAULT '1.0.15',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.jenga_app_config (id, min_client_version)
+VALUES (1, '1.0.15')
+ON CONFLICT (id) DO UPDATE
+  SET min_client_version = EXCLUDED.min_client_version,
+      updated_at = now();
+
+ALTER TABLE public.jenga_app_config ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow guest read jenga_app_config" ON public.jenga_app_config;
+CREATE POLICY "Allow guest read jenga_app_config"
+  ON public.jenga_app_config
+  FOR SELECT
+  TO anon, authenticated
+  USING (true);
 
 CREATE INDEX IF NOT EXISTS idx_jenga_rooms_updated_at
   ON public.jenga_rooms (updated_at DESC);
@@ -90,7 +116,69 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.get_server_time_ms() TO anon, authenticated;
 
--- 2. Trigger function that stamps authoritative server timestamps for all room timers
+-- 1b. Semver comparison helper & client version check RPC
+CREATE OR REPLACE FUNCTION public.compare_semver(ver_a TEXT, ver_b TEXT)
+RETURNS INTEGER
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+  clean_a TEXT := regexp_replace(COALESCE(ver_a, ''), '^[vV]', '');
+  clean_b TEXT := regexp_replace(COALESCE(ver_b, ''), '^[vV]', '');
+  parts_a TEXT[];
+  parts_b TEXT[];
+  max_len INTEGER;
+  i INTEGER;
+  num_a INTEGER;
+  num_b INTEGER;
+BEGIN
+  IF clean_a = '' AND clean_b = '' THEN RETURN 0; END IF;
+  IF clean_a = '' THEN RETURN -1; END IF;
+  IF clean_b = '' THEN RETURN 1; END IF;
+
+  parts_a := string_to_array(split_part(clean_a, '-', 1), '.');
+  parts_b := string_to_array(split_part(clean_b, '-', 1), '.');
+  max_len := GREATEST(COALESCE(array_length(parts_a, 1), 0), COALESCE(array_length(parts_b, 1), 0), 3);
+
+  FOR i IN 1..max_len LOOP
+    num_a := COALESCE(NULLIF(regexp_replace(COALESCE(parts_a[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
+    num_b := COALESCE(NULLIF(regexp_replace(COALESCE(parts_b[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
+    IF num_a > num_b THEN RETURN 1; END IF;
+    IF num_a < num_b THEN RETURN -1; END IF;
+  END LOOP;
+
+  RETURN 0;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.check_client_version(client_ver TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+AS $$
+DECLARE
+  min_ver TEXT;
+  is_allowed BOOLEAN;
+BEGIN
+  SELECT min_client_version INTO min_ver
+  FROM public.jenga_app_config
+  WHERE id = 1;
+  min_ver := COALESCE(min_ver, '1.0.15');
+
+  is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
+
+  RETURN jsonb_build_object(
+    'allowed', is_allowed,
+    'minClientVersion', min_ver,
+    'clientVersion', COALESCE(client_ver, '')
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.check_client_version(TEXT) TO anon, authenticated;
+
+-- 2. Trigger function that enforces minimum client version & stamps authoritative server timestamps
 CREATE OR REPLACE FUNCTION public.sync_jenga_room_timers()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -100,7 +188,39 @@ DECLARE
   server_ms BIGINT := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT;
   new_status TEXT := COALESCE(NEW.state->>'status', NEW.status, 'WAITING');
   old_status TEXT := CASE WHEN TG_OP = 'UPDATE' THEN COALESCE(OLD.state->>'status', OLD.status, '') ELSE '' END;
+  min_ver TEXT;
+  player_elem JSONB;
+  player_ver TEXT;
 BEGIN
+  -- Server-side client version enforcement (blocks outdated clients from creating/joining/updating rooms)
+  SELECT min_client_version INTO min_ver
+  FROM public.jenga_app_config
+  WHERE id = 1;
+  min_ver := COALESCE(min_ver, '1.0.15');
+
+  IF NEW.writer_client_version IS NULL
+     OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
+  THEN
+    RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
+      COALESCE(NEW.writer_client_version, 'outdated'), min_ver
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  IF jsonb_typeof(NEW.state->'players') = 'array' THEN
+    FOR player_elem IN SELECT value FROM jsonb_array_elements(NEW.state->'players')
+    LOOP
+      player_ver := player_elem->>'clientVersion';
+      IF player_ver IS NULL OR public.compare_semver(player_ver, min_ver) < 0 THEN
+        RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Outdated client detected (%). Minimum required version is v%.',
+          COALESCE(player_ver, 'outdated'), min_ver
+          USING ERRCODE = 'P0001';
+      END IF;
+    END LOOP;
+  END IF;
+
+  -- Reset writer_client_version before persisting so older clients omitting this column on UPDATE cannot bypass the check
+  NEW.writer_client_version := NULL;
+
   NEW.updated_at := clock_timestamp();
   NEW.status := new_status;
 

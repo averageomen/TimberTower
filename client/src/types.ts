@@ -42,6 +42,7 @@ export interface Player {
   connected: boolean;
   eliminated?: boolean;
   powerUp?: PowerUpType | null;
+  clientVersion?: string;
 }
 
 export interface BlockState {
