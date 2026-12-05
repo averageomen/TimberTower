@@ -365,73 +365,84 @@ function BrassCoasterSet({ position }: { position: [number, number, number] }) {
   );
 }
 
-export function EnvironmentScene() {
+export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
   const tableMaps = useMemo(() => getTableWoodMaps(), []);
+  const keyLightY = Math.max(24, towerTopY + 18);
+  const shadowExtent = Math.max(20, towerTopY + 10);
+  const shadowFar = Math.max(72, towerTopY + 60);
+  const overheadLightY = Math.max(18, towerTopY + 10);
+  const overheadDistance = Math.max(52, towerTopY + 40);
+  const fogNear = Math.max(68, towerTopY * 1.8 + 48);
+  const fogFar = Math.max(175, towerTopY * 3.2 + 125);
 
   return (
     <>
       <color attach="background" args={['#1d1510']} />
-      <fog attach="fog" args={['#1d1510', 36, 78]} />
+      <fog attach="fog" args={['#1d1510', fogNear, fogFar]} />
 
-      {/* Studio & Warm Room Reflections without external HDRI fetches */}
+      {/* Studio & Warm Room Reflections without external HDRI fetches (open ceiling for tall towers) */}
       <Environment resolution={256} frames={1}>
         <Lightformer
           form="circle"
           intensity={3.2}
           color="#ffe3b8"
-          scale={12}
-          position={[0, 16, 0]}
+          scale={18}
+          position={[0, 28, 0]}
           rotation={[Math.PI / 2, 0, 0]}
         />
         <Lightformer
           form="rect"
           intensity={1.5}
           color="#fff1dc"
-          scale={[18, 10, 1]}
-          position={[-18, 8, 12]}
-          target={[0, 4, 0]}
+          scale={[22, 18, 1]}
+          position={[-22, 14, 14]}
+          target={[0, 6, 0]}
         />
         <Lightformer
           form="rect"
           intensity={0.95}
           color="#b8cff2"
-          scale={[16, 10, 1]}
-          position={[18, 9, -12]}
-          target={[0, 4, 0]}
+          scale={[20, 18, 1]}
+          position={[22, 14, -14]}
+          target={[0, 6, 0]}
         />
       </Environment>
 
       {/* Cozy Room Lighting */}
-      <ambientLight intensity={0.38} color="#ffebd4" />
-      <hemisphereLight args={['#ffe8c8', '#332217', 0.45]} />
+      <ambientLight intensity={0.44} color="#ffebd4" />
+      <hemisphereLight args={['#ffecd2', '#332217', 0.52]} />
 
-      {/* Overhead Pendant Directional Key Light */}
+      {/* Overhead Directional Key Light (tracks tall towers smoothly) */}
       <directionalLight
-        position={[8, 21, 9]}
+        position={[10, keyLightY, 11]}
         intensity={1.85}
         color="#fff0d8"
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={2}
-        shadow-camera-far={48}
-        shadow-camera-left={-18}
-        shadow-camera-right={18}
-        shadow-camera-top={18}
-        shadow-camera-bottom={-18}
+        shadow-camera-far={shadowFar}
+        shadow-camera-left={-shadowExtent}
+        shadow-camera-right={shadowExtent}
+        shadow-camera-top={shadowExtent}
+        shadow-camera-bottom={-shadowExtent}
         shadow-bias={-0.0004}
       />
 
-      {/* Warm Pendant Pool SpotLight directly overhead */}
+      {/* Warm Overhead Pool Light floating safely above the current tower top */}
       <pointLight
-        position={[0, 16.5, 0]}
-        intensity={68}
-        distance={36}
-        decay={1.65}
+        position={[0, overheadLightY, 0]}
+        intensity={78}
+        distance={overheadDistance}
+        decay={1.5}
         color="#ffd79d"
       />
 
       {/* Soft Cool Rim Light for Depth */}
-      <directionalLight position={[-14, 10, -14]} intensity={0.48} color="#a9c5eb" />
+      <directionalLight
+        position={[-16, Math.max(14, towerTopY + 6), -16]}
+        intensity={0.55}
+        color="#a9c5eb"
+      />
 
       {/* Authoritative Physics Table Collider */}
       <RigidBody type="fixed" name="table-surface" friction={0.8} restitution={0.05}>
@@ -494,88 +505,92 @@ export function EnvironmentScene() {
         <meshStandardMaterial color="#b38a52" roughness={0.6} metalness={0.25} />
       </mesh>
 
-      {/* Cozy Room Floor, Rug & Walls */}
+      {/* Cozy Open-Top Loft Floor, Rug & Tall Walls (no ceiling so camera can zoom high above tall towers) */}
       <group>
         {/* Warm Hardwood Floor */}
         <mesh position={[0, -10.05, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-          <planeGeometry args={[90, 90]} />
+          <planeGeometry args={[120, 120]} />
           <meshStandardMaterial color="#342115" roughness={0.78} />
         </mesh>
         {/* Woven Area Rug */}
         <mesh position={[0, -9.98, 0]} receiveShadow>
-          <cylinderGeometry args={[19, 19, 0.08, 64]} />
+          <cylinderGeometry args={[20, 20, 0.08, 64]} />
           <meshStandardMaterial color="#4c382c" roughness={0.96} />
         </mesh>
 
-        {/* Back Wall */}
-        <mesh position={[0, 9, -34]} receiveShadow>
-          <planeGeometry args={[90, 40]} />
+        {/* Back Wall (tall, open top) */}
+        <mesh position={[0, 50, -48]} receiveShadow>
+          <planeGeometry args={[120, 120]} />
           <meshStandardMaterial color="#3a2c24" roughness={0.92} />
         </mesh>
         {/* Left Wall */}
-        <mesh position={[-34, 9, 0]} rotation={[0, Math.PI / 2, 0]} receiveShadow>
-          <planeGeometry args={[90, 40]} />
+        <mesh position={[-48, 50, 0]} rotation={[0, Math.PI / 2, 0]} receiveShadow>
+          <planeGeometry args={[120, 120]} />
           <meshStandardMaterial color="#322620" roughness={0.92} />
         </mesh>
         {/* Right Wall */}
-        <mesh position={[34, 9, 0]} rotation={[0, -Math.PI / 2, 0]} receiveShadow>
-          <planeGeometry args={[90, 40]} />
+        <mesh position={[48, 50, 0]} rotation={[0, -Math.PI / 2, 0]} receiveShadow>
+          <planeGeometry args={[120, 120]} />
           <meshStandardMaterial color="#322620" roughness={0.92} />
         </mesh>
         {/* Front Wall */}
-        <mesh position={[0, 9, 34]} rotation={[0, Math.PI, 0]} receiveShadow>
-          <planeGeometry args={[90, 40]} />
+        <mesh position={[0, 50, 48]} rotation={[0, Math.PI, 0]} receiveShadow>
+          <planeGeometry args={[120, 120]} />
           <meshStandardMaterial color="#362821" roughness={0.92} />
         </mesh>
 
         {/* Baseboards */}
-        <mesh position={[0, -9.2, -33.7]}>
-          <boxGeometry args={[70, 1.6, 0.4]} />
+        <mesh position={[0, -9.2, -47.7]}>
+          <boxGeometry args={[98, 1.6, 0.4]} />
           <meshStandardMaterial color="#23160f" roughness={0.65} />
         </mesh>
-        <mesh position={[-33.7, -9.2, 0]}>
-          <boxGeometry args={[0.4, 1.6, 70]} />
+        <mesh position={[-47.7, -9.2, 0]}>
+          <boxGeometry args={[0.4, 1.6, 98]} />
           <meshStandardMaterial color="#23160f" roughness={0.65} />
         </mesh>
-        <mesh position={[33.7, -9.2, 0]}>
-          <boxGeometry args={[0.4, 1.6, 70]} />
+        <mesh position={[47.7, -9.2, 0]}>
+          <boxGeometry args={[0.4, 1.6, 98]} />
+          <meshStandardMaterial color="#23160f" roughness={0.65} />
+        </mesh>
+        <mesh position={[0, -9.2, 47.7]}>
+          <boxGeometry args={[98, 1.6, 0.4]} />
           <meshStandardMaterial color="#23160f" roughness={0.65} />
         </mesh>
 
         {/* Framed Geometric Posters */}
         <FramedPoster
-          position={[-10.5, 9.5, -33.6]}
+          position={[-12, 9.5, -47.6]}
           rotation={[0, 0, 0]}
           palette={['#e8dcc8', '#c85b3b', '#3f6251', '#d8a24a']}
           variant={0}
         />
         <FramedPoster
-          position={[0, 9.5, -33.6]}
+          position={[0, 9.5, -47.6]}
           rotation={[0, 0, 0]}
           palette={['#23303b', '#d9994a', '#e8d7be', '#b8533b']}
           variant={1}
         />
         <FramedPoster
-          position={[10.5, 9.5, -33.6]}
+          position={[12, 9.5, -47.6]}
           rotation={[0, 0, 0]}
           palette={['#dcd2c0', '#2b473e', '#d68345', '#8e3b2e']}
           variant={2}
         />
         <FramedPoster
-          position={[-33.6, 9.5, -6]}
+          position={[-47.6, 9.5, -6]}
           rotation={[0, Math.PI / 2, 0]}
           palette={['#e5d8c2', '#445c4b', '#d4823e', '#26313a']}
           variant={0}
         />
         <FramedPoster
-          position={[33.6, 9.5, 6]}
+          position={[47.6, 9.5, 6]}
           rotation={[0, -Math.PI / 2, 0]}
           palette={['#2a2e35', '#e0a24b', '#87a08a', '#f0e5d1']}
           variant={2}
         />
 
         {/* Subtle Wooden Side Shelf on Left Wall */}
-        <group position={[-32.4, 2.2, 8]}>
+        <group position={[-46.4, 2.2, 8]}>
           <RoundedBox args={[2.2, 0.35, 11]} radius={0.06} smoothness={2} castShadow receiveShadow>
             <meshStandardMaterial color="#4e301c" roughness={0.6} />
           </RoundedBox>

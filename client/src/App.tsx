@@ -136,7 +136,12 @@ export default function App() {
   const reactionTimeoutsRef = useRef<number[]>([]);
   const prevTurnMarkerRef = useRef<string | null>(null);
   const lastExplosionAtRef = useRef<string | null>(null);
-  const prevMovesStateRef = useRef<{ roomId: string; moves: number } | null>(null);
+  const prevMovesStateRef = useRef<{
+    roomId: string;
+    moves: number;
+    layersById: Map<number, number>;
+  } | null>(null);
+  const prevMysteryIdsRef = useRef<{ roomId: string; ids: Set<number> } | null>(null);
   const prevCollapseGameOverRef = useRef<string | null>(null);
   const latestLocalSimTransformsRef = useRef<Map<number, { position: Vec3; quaternion: Quat }>>(
     new Map()
@@ -294,26 +299,72 @@ export default function App() {
     }
   }, [elimAudioKey]);
 
-  // State-sync fallback for global tower collapse and block placement audio across all clients
+  // State-sync fallback for global tower collapse, block placement & mystery power-up spawn audio
   useEffect(() => {
     if (!activeRoomState) {
       prevMovesStateRef.current = null;
+      prevMysteryIdsRef.current = null;
       prevCollapseGameOverRef.current = null;
       return;
     }
 
-    const prevMoves = prevMovesStateRef.current;
+    const currentMysteryIds = new Set<number>(
+      activeRoomState.blocks
+        .filter((b) => !b.isRemoved && b.hasMysteryPowerUp)
+        .map((b) => b.id)
+    );
+    const prevMystery = prevMysteryIdsRef.current;
     if (
+      prevMystery &&
+      prevMystery.roomId === activeRoomState.roomId &&
+      activeRoomState.powerUpsEnabled !== false &&
+      (activeRoomState.status === 'PLAYING' || activeRoomState.status === 'SETTLING')
+    ) {
+      let spawnedNew = false;
+      for (const id of currentMysteryIds) {
+        if (!prevMystery.ids.has(id)) {
+          spawnedNew = true;
+          break;
+        }
+      }
+      if (spawnedNew) {
+        soundEngine.playPowerUpSpawn(false);
+      }
+    }
+    prevMysteryIdsRef.current = {
+      roomId: activeRoomState.roomId,
+      ids: currentMysteryIds,
+    };
+
+    const prevMoves = prevMovesStateRef.current;
+    const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
+    const isRemoteViewer =
+      mode === 'ONLINE' && Boolean(mySocketId) && activePlayer?.id !== mySocketId;
+    if (
+      isRemoteViewer &&
       prevMoves &&
       prevMoves.roomId === activeRoomState.roomId &&
       activeRoomState.blocksMovedCount > prevMoves.moves &&
       activeRoomState.blocksMovedCount > 0
     ) {
-      soundEngine.playPlace(false);
+      const movedBlock = activeRoomState.blocks.find(
+        (b) => prevMoves.layersById.get(b.id) !== b.layer
+      );
+      const mat = movedBlock?.isHeavy
+        ? 'METAL'
+        : movedBlock?.effect === 'ICE'
+          ? 'ICE'
+          : 'WOOD';
+      soundEngine.playPlace(false, mat);
+    }
+    const nextLayersById = new Map<number, number>();
+    for (const b of activeRoomState.blocks) {
+      nextLayersById.set(b.id, b.layer);
     }
     prevMovesStateRef.current = {
       roomId: activeRoomState.roomId,
       moves: activeRoomState.blocksMovedCount,
+      layersById: nextLayersById,
     };
 
     if (
@@ -328,7 +379,7 @@ export default function App() {
     } else {
       prevCollapseGameOverRef.current = null;
     }
-  }, [activeRoomState]);
+  }, [activeRoomState, mode, mySocketId]);
 
   // Turn audio chime when turn shifts to user
   useEffect(() => {
@@ -709,6 +760,7 @@ export default function App() {
         });
 
         if (grantedPowerUp) {
+          soundEngine.playPowerUpCollect(false);
           const meta = POWER_UP_META[grantedPowerUp];
           setChatMessages((prev) => [
             ...prev.slice(-60),
@@ -724,6 +776,7 @@ export default function App() {
           ]);
         }
         if (applyLeadNow) {
+          soundEngine.playLeadTransform(false);
           setChatMessages((prev) => [
             ...prev.slice(-60),
             {
@@ -836,6 +889,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('STEADY_HAND', false);
           pushSystemMsg(
             `✋ ${activePlayer?.name ?? 'Player'} activated Steady Hand (3s zero-tremor precision pull)!`,
             '✋'
@@ -871,6 +925,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('RETURN_RECEIPT', false);
           pushSystemMsg(
             `↩️ ${activePlayer?.name ?? 'Player'} used Return Receipt to return their locked block and choose a new one!`,
             '↩️'
@@ -891,6 +946,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('LEAD_BLOCK', false);
           pushSystemMsg(
             `⚓ ${activePlayer?.name ?? 'Player'} armed Lead Block — the next player's pulled block will have 3× mass!`,
             '⚓'
@@ -911,6 +967,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('SUPERGLUE', false);
           pushSystemMsg(
             `🧴 ${activePlayer?.name ?? 'Player'} armed Superglue — their next placed block will permanently bond to the layer below!`,
             '🧴'
@@ -931,6 +988,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('DOUBLE_PULL', false);
           pushSystemMsg(
             `✌️ ${activePlayer?.name ?? 'Player'} cast Double Pull — the next player must extract & stack 2 blocks!`,
             '✌️'
@@ -951,6 +1009,7 @@ export default function App() {
               lastEliminatedAt: null,
             };
           });
+          soundEngine.playAbility('EASY_EXTRACT', false);
           pushSystemMsg(
             `🔒 ${activePlayer?.name ?? 'Player'} activated Easy Extract — the tower is anchored until their block is pulled free!`,
             '🔒'
@@ -1019,6 +1078,7 @@ export default function App() {
           };
         });
 
+        soundEngine.playAbility(powerUp, false);
         const icon = powerUp === 'ICE_BLOCK' ? '🧊' : '🔥';
         const msg =
           powerUp === 'ICE_BLOCK'
@@ -1091,6 +1151,7 @@ export default function App() {
         });
 
         if (gluedThisPlacement) {
+          soundEngine.playSuperglueBond(false);
           setChatMessages((prev) => [
             ...prev.slice(-60),
             {
@@ -1379,7 +1440,7 @@ export default function App() {
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 160 }}
+        camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 320 }}
         onPointerDown={() => soundEngine.unlock()}
       >
         <Suspense fallback={null}>

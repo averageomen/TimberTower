@@ -9,7 +9,7 @@ import {
 } from '@react-three/rapier';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
-import { soundEngine } from '../audio/soundEngine';
+import { BlockSoundMaterial, soundEngine } from '../audio/soundEngine';
 import {
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
@@ -82,6 +82,14 @@ interface DragSession {
 }
 
 const _rotMatrix = new THREE.Matrix4();
+
+function getBlockSoundMaterial(block?: BlockState): BlockSoundMaterial {
+  if (!block) return 'WOOD';
+  if (block.isHeavy) return 'METAL';
+  if (block.isGlued) return 'GLUE';
+  if (block.effect === 'ICE') return 'ICE';
+  return 'WOOD';
+}
 
 function getWorldHalfExtents(quat: THREE.Quaternion): {
   hx: number;
@@ -349,6 +357,16 @@ function TowerPhysicsContent({
     [blocks, dragBlockId, stashedBlockId, activeBlockId]
   );
 
+  const towerTopY = useMemo(() => {
+    let maxLayer = 17;
+    for (const b of blocks) {
+      if (!b.isRemoved && b.layer > maxLayer) {
+        maxLayer = b.layer;
+      }
+    }
+    return (maxLayer + 1) * BLOCK_HEIGHT;
+  }, [blocks]);
+
   useEffect(() => {
     collapseReportedRef.current = false;
     spawnProtectionUntilRef.current = performance.now() + 1100;
@@ -395,10 +413,12 @@ function TowerPhysicsContent({
 
   useEffect(() => {
     if (cameraResetTrigger === 0 || !controlsRef.current) return;
-    camera.position.set(11.5, 10.5, 11.5);
-    controlsRef.current.target.set(0, 4.5, 0);
+    const midY = Math.max(4.5, towerTopY * 0.55);
+    const radial = Math.max(11.5, towerTopY * 0.85 + 3.8);
+    camera.position.set(radial, midY + radial * 0.52, radial);
+    controlsRef.current.target.set(0, midY, 0);
     controlsRef.current.update();
-  }, [camera, cameraResetTrigger]);
+  }, [camera, cameraResetTrigger, towerTopY]);
 
   // Sync rigid bodies when switching turn ownership into local dynamic simulation
   useEffect(() => {
@@ -622,7 +642,8 @@ function TowerPhysicsContent({
         body.setAngvel({ x: 0, y: 0, z: 0 }, true);
         body.wakeUp();
 
-        soundEngine.playPlace();
+        const placedBlock = blocks.find((b) => b.id === session.blockId);
+        soundEngine.playPlace(true, getBlockSoundMaterial(placedBlock));
         stashedOrientationRef.current = null;
         setDragBlockId(null);
         setStashedBlockId(null);
@@ -677,7 +698,7 @@ function TowerPhysicsContent({
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     }
     setDragBlockId(null);
-  }, [gl.domElement, onPlaceBlock, validTopSlots]);
+  }, [blocks, gl.domElement, onPlaceBlock, validTopSlots]);
 
   useEffect(() => {
     const onWindowPointerUp = (e: PointerEvent) => {
@@ -698,14 +719,24 @@ function TowerPhysicsContent({
       session.targetQuat.copy(
         buildPlacementQuaternion(session.yawSteps, session.isOnSide)
       );
-      soundEngine.playHover(true);
+      const rotBlock = blocks.find((b) => b.id === session.blockId);
+      soundEngine.playHover(true, getBlockSoundMaterial(rotBlock));
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       const lower = e.key.toLowerCase();
-      if (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd') {
+      if (
+        lower === 'w' ||
+        lower === 'a' ||
+        lower === 's' ||
+        lower === 'd' ||
+        lower === 'q' ||
+        lower === 'e' ||
+        lower === 'arrowup' ||
+        lower === 'arrowdown'
+      ) {
         keysPressedRef.current.add(lower);
       } else if (lower === 'r') {
         rotateActiveSession('YAW');
@@ -743,7 +774,7 @@ function TowerPhysicsContent({
       window.removeEventListener('blur', onWindowBlur);
       gl.domElement.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [finishRelease, gl.domElement]);
+  }, [blocks, finishRelease, gl.domElement]);
 
   const handlePointerOver = useCallback(
     (blockId: number, _e: ThreeEvent<PointerEvent>) => {
@@ -751,19 +782,21 @@ function TowerPhysicsContent({
       if (!isMyTurn || status !== 'PLAYING') return;
 
       setHoveredBlockId(blockId);
+      const hoveredBlock = blocks.find((b) => b.id === blockId);
+      const hoverMaterial = getBlockSoundMaterial(hoveredBlock);
       if (powerUpTargeting) {
         gl.domElement.style.cursor = 'crosshair';
-        soundEngine.playHover(true);
+        soundEngine.playHover(true, hoverMaterial);
         onHoverBlock(blockId);
         return;
       }
 
       const legal = canInteractBlock(blockId) || stashedBlockId === blockId;
       gl.domElement.style.cursor = legal ? 'grab' : 'not-allowed';
-      soundEngine.playHover(legal);
+      soundEngine.playHover(legal, hoverMaterial);
       onHoverBlock(legal ? blockId : null);
     },
-    [isMyTurn, status, powerUpTargeting, canInteractBlock, stashedBlockId, gl.domElement, onHoverBlock]
+    [blocks, isMyTurn, status, powerUpTargeting, canInteractBlock, stashedBlockId, gl.domElement, onHoverBlock]
   );
 
   const handlePointerOut = useCallback(
@@ -781,9 +814,11 @@ function TowerPhysicsContent({
       if (e.button !== 0) return;
       if (!isMyTurn || status !== 'PLAYING') return;
 
+      const clickedBlock = blocks.find((b) => b.id === blockId);
+      const clickedMaterial = getBlockSoundMaterial(clickedBlock);
+
       if (powerUpTargeting) {
         soundEngine.unlock();
-        soundEngine.playSelect();
         onApplyPowerUp(blockId);
         gl.domElement.style.cursor = 'auto';
         return;
@@ -791,7 +826,7 @@ function TowerPhysicsContent({
 
       const isResumingStashed = stashedBlockId === blockId;
       if (!isResumingStashed && !canInteractBlock(blockId)) {
-        soundEngine.playHover(false);
+        soundEngine.playHover(false, clickedMaterial);
         return;
       }
 
@@ -799,7 +834,7 @@ function TowerPhysicsContent({
       if (!body) return;
 
       soundEngine.unlock();
-      soundEngine.playSelect();
+      soundEngine.playSelect(true, clickedMaterial);
       setOrbitEnabled(false);
       gl.domElement.style.cursor = 'grabbing';
 
@@ -860,6 +895,7 @@ function TowerPhysicsContent({
       onGrabBlock(blockId, activeBlockId === blockId || isResumingStashed);
     },
     [
+      blocks,
       isMyTurn,
       status,
       powerUpTargeting,
@@ -879,13 +915,19 @@ function TowerPhysicsContent({
     (blockId: number, payload: CollisionEnterPayload) => {
       const otherName = payload.other.rigidBodyObject?.name ?? '';
 
-      // Play subtle wood clack based on velocity magnitude
+      const collidedBlock = blocks.find((b) => b.id === blockId);
+
+      // Play material-aware clack/clang based on velocity magnitude
       const targetBody = payload.target.rigidBody;
       if (targetBody && performance.now() > spawnProtectionUntilRef.current) {
         const v = targetBody.linvel();
         const speed = Math.hypot(v.x, v.y, v.z);
         if (speed > 0.45) {
-          soundEngine.playImpact(Math.min(1, speed / 7.5));
+          soundEngine.playImpact(
+            Math.min(1, speed / 7.5),
+            true,
+            getBlockSoundMaterial(collidedBlock)
+          );
         }
       }
 
@@ -995,7 +1037,12 @@ function TowerPhysicsContent({
               true
             );
 
-            soundEngine.updateSlide(Math.abs(axisVel));
+            const draggedBlock = blocks.find((b) => b.id === session.blockId);
+            soundEngine.updateSlide(
+              Math.abs(axisVel),
+              true,
+              getBlockSoundMaterial(draggedBlock)
+            );
 
             // Commit single-block lock once slid >= 0.35 units from slot
             const pulledDist = curVec.distanceTo(session.startBlockPos);
@@ -1033,6 +1080,7 @@ function TowerPhysicsContent({
               soundEngine.stopSlide();
               if (easyExtractActive) {
                 setEasyExtractClearedLocally(true);
+                soundEngine.playEasyExtractUnlock(true);
                 onBlockClearedTower();
               }
               onGrabBlock(session.blockId, true);
@@ -1376,12 +1424,18 @@ function TowerPhysicsContent({
       }
     }
 
-    // 5. WASD camera movement & strict room bounds
+    // 5. WASD + Q/E (Up/Down) camera movement, gentle tall-tower auto-follow, and open-ceiling room bounds
     const controls = controlsRef.current;
     if (controls) {
+      const dt = Math.min(delta, 0.05);
+      const maxTargetY = Math.max(70, towerTopY + 12);
+      const maxCamY = Math.max(105, towerTopY + 60);
       const keys = keysPressedRef.current;
       const forwardInput = (keys.has('w') ? 1 : 0) - (keys.has('s') ? 1 : 0);
       const strafeInput = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0);
+      const verticalInput =
+        (keys.has('e') || keys.has('arrowup') ? 1 : 0) -
+        (keys.has('q') || keys.has('arrowdown') ? 1 : 0);
 
       if (forwardInput !== 0 || strafeInput !== 0) {
         camera.getWorldDirection(tempCamForward);
@@ -1398,19 +1452,19 @@ function TowerPhysicsContent({
         const len = Math.hypot(dx, dz);
 
         if (len > 1e-6) {
-          const step = 14 * Math.min(delta, 0.05);
+          const step = 14 * dt;
           const moveX = (dx / len) * step;
           const moveZ = (dz / len) * step;
 
-          const minMoveX = Math.max(-29.5 - camera.position.x, -18 - controls.target.x);
-          const maxMoveX = Math.min(29.5 - camera.position.x, 18 - controls.target.x);
+          const minMoveX = Math.max(-43 - camera.position.x, -24 - controls.target.x);
+          const maxMoveX = Math.min(43 - camera.position.x, 24 - controls.target.x);
           const clampedMoveX =
             minMoveX <= maxMoveX
               ? THREE.MathUtils.clamp(moveX, minMoveX, maxMoveX)
               : 0;
 
-          const minMoveZ = Math.max(-29.5 - camera.position.z, -18 - controls.target.z);
-          const maxMoveZ = Math.min(29.5 - camera.position.z, 18 - controls.target.z);
+          const minMoveZ = Math.max(-43 - camera.position.z, -24 - controls.target.z);
+          const maxMoveZ = Math.min(43 - camera.position.z, 24 - controls.target.z);
           const clampedMoveZ =
             minMoveZ <= maxMoveZ
               ? THREE.MathUtils.clamp(moveZ, minMoveZ, maxMoveZ)
@@ -1423,13 +1477,33 @@ function TowerPhysicsContent({
         }
       }
 
-      controls.target.x = THREE.MathUtils.clamp(controls.target.x, -18, 18);
-      controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.5, 16);
-      controls.target.z = THREE.MathUtils.clamp(controls.target.z, -18, 18);
+      if (verticalInput !== 0) {
+        const moveY = verticalInput * 12 * dt;
+        const minMoveY = Math.max(0.6 - camera.position.y, 0.5 - controls.target.y);
+        const maxMoveY = Math.min(maxCamY - camera.position.y, maxTargetY - controls.target.y);
+        const clampedMoveY =
+          minMoveY <= maxMoveY ? THREE.MathUtils.clamp(moveY, minMoveY, maxMoveY) : 0;
+        camera.position.y += clampedMoveY;
+        controls.target.y += clampedMoveY;
+      }
 
-      camera.position.x = THREE.MathUtils.clamp(camera.position.x, -29.5, 29.5);
-      camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.6, 22);
-      camera.position.z = THREE.MathUtils.clamp(camera.position.z, -29.5, 29.5);
+      // Gently glide camera up when lifting a block onto a very tall tower top
+      if (dragSessionRef.current?.phase === 'PLACING') {
+        const desiredMinTargetY = Math.max(4.5, towerTopY - 3.5);
+        if (controls.target.y < desiredMinTargetY) {
+          const lift = (desiredMinTargetY - controls.target.y) * Math.min(1, 3.5 * dt);
+          controls.target.y += lift;
+          camera.position.y += lift;
+        }
+      }
+
+      controls.target.x = THREE.MathUtils.clamp(controls.target.x, -24, 24);
+      controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.5, maxTargetY);
+      controls.target.z = THREE.MathUtils.clamp(controls.target.z, -24, 24);
+
+      camera.position.x = THREE.MathUtils.clamp(camera.position.x, -43, 43);
+      camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.6, maxCamY);
+      camera.position.z = THREE.MathUtils.clamp(camera.position.z, -43, 43);
     }
   });
 
@@ -1439,18 +1513,23 @@ function TowerPhysicsContent({
         ref={controlsRef}
         makeDefault
         enabled={orbitEnabled}
-        enablePan={false}
-        mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY }}
+        enablePan={true}
+        screenSpacePanning={true}
+        mouseButtons={{
+          LEFT: THREE.MOUSE.ROTATE,
+          MIDDLE: THREE.MOUSE.DOLLY,
+          RIGHT: THREE.MOUSE.PAN,
+        }}
         enableDamping
         dampingFactor={0.07}
         target={defaultTarget}
         minDistance={6.5}
-        maxDistance={26}
+        maxDistance={Math.max(54, towerTopY * 2.2 + 24)}
         maxPolarAngle={Math.PI * 0.485}
-        minPolarAngle={0.14}
+        minPolarAngle={0.05}
       />
 
-      <EnvironmentScene />
+      <EnvironmentScene towerTopY={towerTopY} />
 
       {(() => {
         const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');

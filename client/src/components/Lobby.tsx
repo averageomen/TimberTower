@@ -990,7 +990,8 @@ export function Lobby({
               <div className="rounded-xl border border-stone-800/90 bg-stone-950/55 px-4 py-3 text-xs text-stone-400">
                 <span className="font-semibold text-amber-200/90">How to Play:</span> Drag any
                 block below the top layer out along its length, lift it onto a glowing top slot,
-                and hold steady for 3 seconds. Drag empty space to orbit the camera.
+                and hold steady for 3 seconds. Drag empty space to orbit, right-drag or press Q/E
+                to move up &amp; down tall towers.
               </div>
             </div>
           )}

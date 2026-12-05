@@ -1,6 +1,6 @@
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { customAlphabet, nanoid } from 'nanoid';
-import { GlobalSoundEvent } from '../audio/soundEngine';
+import { GlobalSoundEvent, soundEngine } from '../audio/soundEngine';
 import {
   APP_VERSION,
   compareSemver,
@@ -1663,6 +1663,7 @@ class SupabaseRoomController {
     void this.commitAndBroadcastState(nextState);
 
     if (grantedPowerUp) {
+      soundEngine.playPowerUpCollect(true);
       const meta = POWER_UP_META[grantedPowerUp];
       void this.broadcastSystemChat(
         `${active.name} unlocked ${meta.emoji} ${meta.name} from a Mystery Block!`,
@@ -1670,6 +1671,7 @@ class SupabaseRoomController {
       );
     }
     if (applyLeadNow) {
+      soundEngine.playLeadTransform(true);
       void this.broadcastSystemChat(
         `⚓ ${active.name}'s pulled block turned into a 3× heavy Lead Block!`,
         '⚓'
@@ -1740,6 +1742,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('STEADY_HAND', true);
       await this.broadcastSystemChat(
         `✋ ${active.name} activated Steady Hand (3s zero-tremor precision pull)!`,
         '✋'
@@ -1775,6 +1778,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('RETURN_RECEIPT', true);
       await this.broadcastSystemChat(
         `↩️ ${active.name} used Return Receipt to return their locked block and choose a new one!`,
         '↩️'
@@ -1791,6 +1795,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('LEAD_BLOCK', true);
       await this.broadcastSystemChat(
         `⚓ ${active.name} armed Lead Block — the next player's pulled block will have 3× mass!`,
         '⚓'
@@ -1807,6 +1812,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('SUPERGLUE', true);
       await this.broadcastSystemChat(
         `🧴 ${active.name} armed Superglue — their next placed block will permanently bond to the layer below!`,
         '🧴'
@@ -1823,6 +1829,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('DOUBLE_PULL', true);
       await this.broadcastSystemChat(
         `✌️ ${active.name} cast Double Pull — the next player must extract & stack 2 blocks!`,
         '✌️'
@@ -1839,6 +1846,7 @@ class SupabaseRoomController {
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('EASY_EXTRACT', true);
       await this.broadcastSystemChat(
         `🔒 ${active.name} activated Easy Extract — the tower is anchored until the block is pulled out!`,
         '🔒'
@@ -1909,6 +1917,7 @@ class SupabaseRoomController {
     };
 
     await this.commitAndBroadcastState(nextState);
+    soundEngine.playAbility(powerUp, true);
     if (powerUp === 'ICE_BLOCK') {
       await this.broadcastSystemChat(
         `🧊 ${active.name} froze Block #${blockId + 1} with Ice Block!`,
@@ -2018,6 +2027,7 @@ class SupabaseRoomController {
 
     await this.commitAndBroadcastState(nextState);
     if (applyGlue) {
+      soundEngine.playSuperglueBond(true);
       await this.broadcastSystemChat(
         `🧴 ${active.name} Superglued Block #${blockId + 1} rigidly onto Row #${Math.max(1, resolvedLayer)}!`,
         '🧴'
