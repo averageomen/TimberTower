@@ -573,21 +573,35 @@ export function findEmptyGapSlot(blocks: BlockState[]): PlacementSlot | null {
     }
     const occupiedSlots = new Set(layerBlocks.map((b) => b.slot));
     const isOdd = layer % 2 === 1;
+
+    // Align flush with the actual settled neighbor blocks in this layer
+    const avgY =
+      layerBlocks.reduce((acc, b) => acc + b.position[1], 0) / layerBlocks.length;
+    const avgLongitudinal =
+      layerBlocks.reduce((acc, b) => acc + (isOdd ? b.position[0] : b.position[2]), 0) /
+      layerBlocks.length;
+    const refQuat: Quat = [...layerBlocks[0].quaternion];
+
     for (let slot = 0; slot < BLOCKS_PER_LAYER; slot++) {
       if (occupiedSlots.has(slot)) continue;
-      const pos = getSlotPosition(layer, slot);
+      const nominalPos = getSlotPosition(layer, slot);
+      const alignedPos: Vec3 = isOdd
+        ? [avgLongitudinal, avgY, nominalPos[2]]
+        : [nominalPos[0], avgY, avgLongitudinal];
+
+      // Require generous clearance so spawning a physics Mirage Block never clips or disrupts the tower
       const overlaps = layerBlocks.some((b) => {
         const lateralDist = isOdd
-          ? Math.abs(b.position[2] - pos[2])
-          : Math.abs(b.position[0] - pos[0]);
-        return lateralDist < BLOCK_WIDTH * 0.78;
+          ? Math.abs(b.position[2] - alignedPos[2])
+          : Math.abs(b.position[0] - alignedPos[0]);
+        return lateralDist < BLOCK_WIDTH * 0.94;
       });
       if (!overlaps) {
         candidates.push({
           layer,
           slot,
-          position: pos,
-          quaternion: getLayerQuaternion(layer),
+          position: alignedPos,
+          quaternion: refQuat,
         });
       }
     }

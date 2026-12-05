@@ -3,8 +3,10 @@ import { OrbitControls, RoundedBox } from '@react-three/drei';
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import {
   CollisionEnterPayload,
+  CuboidCollider,
   Physics,
   RapierRigidBody,
+  RigidBody,
   useRapier,
 } from '@react-three/rapier';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -26,7 +28,7 @@ import {
   TREMOR_QUAKE_DURATION_MS,
   Vec3,
 } from '../types';
-import { getBlockWoodMaps } from '../utils/woodTexture';
+import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 
@@ -279,8 +281,8 @@ function resolveNonOverlappingPlacement(
 }
 
 function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
-  const groupRef = useRef<THREE.Group>(null);
-  const cloudHeight = Math.max(4.8, towerTopY * 0.54);
+  const puffsGroupRef = useRef<THREE.Group>(null);
+  const cloudHeight = Math.max(5.2, towerTopY * 0.56);
 
   const puffs = useMemo(() => {
     const items: Array<{
@@ -291,16 +293,17 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       speed: number;
       color: string;
     }> = [];
-    const palette = ['#2d373d', '#3a464d', '#49565e', '#323f45', '#526068'];
-    for (let i = 0; i < 42; i++) {
-      const ring = i % 3;
-      const radius = ring === 0 ? 1.55 : ring === 1 ? 2.65 : 3.55;
+    const palette = ['#263036', '#313d44', '#3d4b53', '#2b363d', '#47565f'];
+    for (let i = 0; i < 72; i++) {
+      const ring = i % 4;
+      const radius =
+        ring === 0 ? 1.35 : ring === 1 ? 2.35 : ring === 2 ? 3.25 : 4.05;
       items.push({
         angle: (i * 2.39996) % (Math.PI * 2),
-        radius: radius + ((i * 17) % 10) * 0.06,
-        yNorm: (i + 0.5) / 42,
-        scale: ring === 0 ? 1.65 : ring === 1 ? 1.85 : 1.55,
-        speed: (i % 2 === 0 ? 1 : -1) * (0.22 + (i % 5) * 0.05),
+        radius: radius + ((i * 17) % 10) * 0.05,
+        yNorm: (i + 0.5) / 72,
+        scale: ring === 0 ? 2.1 : ring === 1 ? 2.25 : ring === 2 ? 2.05 : 1.75,
+        speed: (i % 2 === 0 ? 1 : -1) * (0.18 + (i % 5) * 0.04),
         color: palette[i % palette.length],
       });
     }
@@ -308,88 +311,126 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
   }, []);
 
   useFrame(({ clock }) => {
-    if (!groupRef.current) return;
+    if (!puffsGroupRef.current) return;
     const t = clock.getElapsedTime();
-    groupRef.current.children.forEach((child, idx) => {
+    puffsGroupRef.current.children.forEach((child, idx) => {
       const p = puffs[idx];
       if (!p) return;
       const a = p.angle + t * p.speed;
       child.position.set(
         Math.cos(a) * p.radius,
-        0.55 + p.yNorm * cloudHeight + Math.sin(t * 1.1 + idx) * 0.22,
+        0.45 + p.yNorm * cloudHeight + Math.sin(t * 1.0 + idx) * 0.18,
         Math.sin(a) * p.radius
       );
-      const breathe = p.scale * (0.94 + Math.sin(t * 1.3 + idx * 0.7) * 0.09);
-      child.scale.set(breathe * 1.15, breathe * 0.88, breathe * 1.15);
+      const breathe = p.scale * (0.95 + Math.sin(t * 1.2 + idx * 0.7) * 0.08);
+      child.scale.set(breathe * 1.2, breathe * 0.92, breathe * 1.2);
     });
   });
 
   return (
-    <group ref={groupRef}>
-      {puffs.map((p, idx) => (
-        <mesh key={idx} raycast={() => null}>
-          <sphereGeometry args={[1, 14, 12]} />
-          <meshStandardMaterial
-            color={p.color}
-            roughness={1}
-            metalness={0}
-            transparent
-            opacity={0.93}
-            depthWrite={true}
-          />
-        </mesh>
-      ))}
+    <group>
+      {/* Dense inner smoke core concealing the bottom half of the tower with zero peek-through gaps */}
+      <mesh position={[0, cloudHeight * 0.5 + 0.15, 0]} raycast={() => null}>
+        <cylinderGeometry args={[3.15, 3.65, cloudHeight + 0.5, 28]} />
+        <meshStandardMaterial
+          color="#2c373e"
+          roughness={1}
+          metalness={0}
+          transparent
+          opacity={0.965}
+          depthWrite={true}
+        />
+      </mesh>
+      <group ref={puffsGroupRef}>
+        {puffs.map((p, idx) => (
+          <mesh key={idx} raycast={() => null}>
+            <sphereGeometry args={[1, 14, 12]} />
+            <meshStandardMaterial
+              color={p.color}
+              roughness={1}
+              metalness={0}
+              transparent
+              opacity={0.97}
+              depthWrite={true}
+            />
+          </mesh>
+        ))}
+      </group>
     </group>
   );
 }
 
 function MirageBlockMesh({
   mirage,
+  isDynamic,
   yankStartedAt,
   canGrab,
   onGrab,
 }: {
   mirage: MirageBlockState;
+  isDynamic: boolean;
   yankStartedAt: number | null;
   canGrab: boolean;
   onGrab: () => void;
 }) {
-  const groupRef = useRef<THREE.Group>(null);
+  const bodyRef = useRef<RapierRigidBody | null>(null);
+  const yankedAppliedRef = useRef(false);
   const [hovered, setHovered] = useState(false);
-  const woodMaps = useMemo(() => getBlockWoodMaps(mirage.id), [mirage.id]);
-  const baseQuat = useMemo(
-    () =>
-      new THREE.Quaternion(
-        mirage.quaternion[0],
-        mirage.quaternion[1],
-        mirage.quaternion[2],
-        mirage.quaternion[3]
-      ),
-    [mirage.quaternion]
-  );
 
-  useFrame((_, delta) => {
-    if (!groupRef.current) return;
-    if (yankStartedAt !== null) {
-      groupRef.current.position.y += 28 * Math.min(delta, 0.05);
-      groupRef.current.rotation.x += 12 * Math.min(delta, 0.05);
-      groupRef.current.rotation.z += 9 * Math.min(delta, 0.05);
-    } else {
-      groupRef.current.position.set(
-        mirage.position[0],
-        mirage.position[1],
-        mirage.position[2]
-      );
-      groupRef.current.quaternion.copy(baseQuat);
+  // Match real JengaBlock wood maps & apply only a very subtle tint shift so it blends in seamlessly
+  const woodMaps = useMemo(() => getBlockWoodMaps(mirage.id % 6), [mirage.id]);
+  const subtleTint = useMemo(() => {
+    const base = new THREE.Color(getBlockTintColor(mirage.id));
+    base.lerp(new THREE.Color('#cfc6ba'), 0.12);
+    return `#${base.getHexString()}`;
+  }, [mirage.id]);
+
+  // Trigger upward physics yank on the mirage rigid body when grabbed
+  useEffect(() => {
+    if (yankStartedAt !== null && !yankedAppliedRef.current) {
+      yankedAppliedRef.current = true;
+      const body = bodyRef.current;
+      if (body) {
+        body.wakeUp();
+        body.setLinvel({ x: 0, y: 22, z: 0 }, true);
+        body.setAngvel({ x: 11, y: 5, z: 9 }, true);
+      }
+    } else if (yankStartedAt === null) {
+      yankedAppliedRef.current = false;
     }
-  });
+  }, [yankStartedAt]);
 
   return (
-    <group ref={groupRef} position={mirage.position}>
+    <RigidBody
+      ref={bodyRef}
+      name="mirage-block"
+      type={isDynamic || yankStartedAt !== null ? 'dynamic' : 'kinematicPosition'}
+      position={mirage.position}
+      quaternion={mirage.quaternion}
+      colliders={false}
+      mass={0.35}
+      friction={0.62}
+      restitution={0.01}
+      linearDamping={1.1}
+      angularDamping={1.4}
+      canSleep={true}
+      ccd={true}
+    >
+      {/* Slightly inset collider so spawning inside an empty gap never pushes or breaks neighboring blocks */}
+      <CuboidCollider
+        args={[
+          BLOCK_WIDTH / 2 - 0.035,
+          BLOCK_HEIGHT / 2 - 0.014,
+          BLOCK_LENGTH / 2 - 0.035,
+        ]}
+        friction={0.62}
+        restitution={0.01}
+      />
+
       <RoundedBox
         args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
         radius={0.04}
-        smoothness={2}
+        smoothness={3}
         castShadow
         receiveShadow
         onPointerOver={(e) => {
@@ -413,15 +454,16 @@ function MirageBlockMesh({
         <meshStandardMaterial
           map={woodMaps.map}
           bumpMap={woodMaps.bumpMap}
-          bumpScale={0.018}
+          bumpScale={0.012}
           roughnessMap={woodMaps.roughnessMap}
-          roughness={0.58}
-          metalness={0.02}
+          roughness={0.62}
+          metalness={0.03}
+          color={hovered && canGrab ? '#fef08a' : subtleTint}
           emissive={hovered && canGrab ? '#f59e0b' : '#000000'}
-          emissiveIntensity={hovered && canGrab ? 0.25 : 0}
+          emissiveIntensity={hovered && canGrab ? 0.28 : 0}
         />
       </RoundedBox>
-    </group>
+    </RigidBody>
   );
 }
 
@@ -1659,9 +1701,10 @@ function TowerPhysicsContent({
           if (ox > 0 && oz > 0) {
             const ov = otherBody.linvel();
             const speed = Math.hypot(ov.x, ov.z);
-            if (speed > 0.02 && speed < 4) {
+            // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
+            if (speed > 0.14 && speed < 1.1) {
               otherBody.wakeUp();
-              otherBody.setLinvel({ x: ov.x * 1.06, y: ov.y, z: ov.z * 1.06 }, true);
+              otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
             }
           }
         }
@@ -1859,7 +1902,9 @@ function TowerPhysicsContent({
 
       {mirageBlock && (status === 'PLAYING' || status === 'SETTLING') && (
         <MirageBlockMesh
+          key={`${matchResetVersion}-mirage-${mirageBlock.layer}-${mirageBlock.slot}-${mirageBlock.id}`}
           mirage={mirageBlock}
+          isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
           yankStartedAt={mirageYankStartedAt}
           canGrab={isMyTurn && status === 'PLAYING' && !powerUpTargeting && activeBlockId === null}
           onGrab={handleMirageTrapGrab}

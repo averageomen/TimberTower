@@ -115,7 +115,7 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   },
   meme_burning_hand: {
     local: './sounds/meme_burning_hand.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/hot-hot-hot.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/mama-dat-burn.mp3',
   },
   meme_return_receipt: {
     local: './sounds/meme_return_receipt.mp3',
@@ -193,7 +193,7 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
 
 const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; maxDur?: number }> = {
   ICE_BLOCK: { key: 'meme_ice_block', volume: 0.62, maxDur: 2.2 },
-  BURNING_HAND: { key: 'meme_burning_hand', volume: 0.58, maxDur: 2.4 },
+  BURNING_HAND: { key: 'meme_burning_hand', volume: 0.62, maxDur: 3.2 },
   RETURN_RECEIPT: { key: 'meme_return_receipt', volume: 0.62, maxDur: 1.8 },
   LEAD_BLOCK: { key: 'meme_lead_block', volume: 0.52, maxDur: 2.2 },
   SUPERGLUE: { key: 'meme_superglue', volume: 0.62, maxDur: 2.2 },

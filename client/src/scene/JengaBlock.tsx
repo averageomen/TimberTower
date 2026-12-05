@@ -153,17 +153,17 @@ export function JengaBlock({
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isIceBlock ? 0.012 : isGlued ? 1.4 : 0.65}
+      friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
       restitution={0.05}
-      linearDamping={isIceBlock ? 0.03 : 0.45}
-      angularDamping={isIceBlock ? 0.06 : 0.65}
+      linearDamping={isIceBlock ? 0.16 : 0.45}
+      angularDamping={isIceBlock ? 0.25 : 0.65}
       canSleep={!isIceBlock}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
-        friction={isIceBlock ? 0.012 : isGlued ? 1.4 : 0.65}
+        friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
         restitution={0.05}
       />
 
