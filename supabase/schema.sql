@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.15',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.16',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.15')
+VALUES (1, '1.0.16')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -35,40 +35,117 @@ CREATE POLICY "Allow guest read jenga_app_config"
   TO anon, authenticated
   USING (true);
 
+-- Semver comparison helper (defined before RLS policies & triggers)
+CREATE OR REPLACE FUNCTION public.compare_semver(ver_a TEXT, ver_b TEXT)
+RETURNS INTEGER
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+  clean_a TEXT := regexp_replace(COALESCE(ver_a, ''), '^[vV]', '');
+  clean_b TEXT := regexp_replace(COALESCE(ver_b, ''), '^[vV]', '');
+  parts_a TEXT[];
+  parts_b TEXT[];
+  max_len INTEGER;
+  i INTEGER;
+  num_a INTEGER;
+  num_b INTEGER;
+BEGIN
+  IF clean_a = '' AND clean_b = '' THEN RETURN 0; END IF;
+  IF clean_a = '' THEN RETURN -1; END IF;
+  IF clean_b = '' THEN RETURN 1; END IF;
+
+  parts_a := string_to_array(split_part(clean_a, '-', 1), '.');
+  parts_b := string_to_array(split_part(clean_b, '-', 1), '.');
+  max_len := GREATEST(COALESCE(array_length(parts_a, 1), 0), COALESCE(array_length(parts_b, 1), 0), 3);
+
+  FOR i IN 1..max_len LOOP
+    num_a := COALESCE(NULLIF(regexp_replace(COALESCE(parts_a[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
+    num_b := COALESCE(NULLIF(regexp_replace(COALESCE(parts_b[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
+    IF num_a > num_b THEN RETURN 1; END IF;
+    IF num_a < num_b THEN RETURN -1; END IF;
+  END LOOP;
+
+  RETURN 0;
+END;
+$$;
+
+-- RLS guard: blocks outdated clients on SELECT, INSERT, UPDATE, and DELETE via X-Client-Info header
+CREATE OR REPLACE FUNCTION public.require_valid_client_version_header()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+AS $$
+DECLARE
+  req_method TEXT := COALESCE(current_setting('request.method', true), '');
+  headers_raw TEXT;
+  headers_json JSONB;
+  client_info TEXT;
+  client_ver TEXT;
+  min_ver TEXT;
+BEGIN
+  -- Allow internal Postgres, SQL Editor, and Realtime postgres_changes evaluation (no HTTP request.method)
+  IF req_method = '' THEN
+    RETURN TRUE;
+  END IF;
+
+  headers_raw := NULLIF(current_setting('request.headers', true), '');
+  headers_json := COALESCE(headers_raw, '{}')::jsonb;
+  client_info := COALESCE(headers_json ->> 'x-client-info', '');
+  client_ver := substring(client_info FROM 'timberstack-jenga/([0-9]+\.[0-9]+\.[0-9]+)');
+
+  SELECT min_client_version INTO min_ver
+  FROM public.jenga_app_config
+  WHERE id = 1;
+  min_ver := COALESCE(min_ver, '1.0.16');
+
+  IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
+    RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
+      COALESCE(client_ver, 'outdated'), min_ver
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  RETURN TRUE;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.require_valid_client_version_header() TO anon, authenticated;
+
 CREATE INDEX IF NOT EXISTS idx_jenga_rooms_updated_at
   ON public.jenga_rooms (updated_at DESC);
 
 ALTER TABLE public.jenga_rooms ENABLE ROW LEVEL SECURITY;
 
--- Guest-friendly policies (no user login required)
+-- Guest-friendly policies with server-side minimum version enforcement
 DROP POLICY IF EXISTS "Allow guest read jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest read jenga_rooms"
   ON public.jenga_rooms
   FOR SELECT
   TO anon, authenticated
-  USING (true);
+  USING (public.require_valid_client_version_header());
 
 DROP POLICY IF EXISTS "Allow guest insert jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest insert jenga_rooms"
   ON public.jenga_rooms
   FOR INSERT
   TO anon, authenticated
-  WITH CHECK (true);
+  WITH CHECK (public.require_valid_client_version_header());
 
 DROP POLICY IF EXISTS "Allow guest update jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest update jenga_rooms"
   ON public.jenga_rooms
   FOR UPDATE
   TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING (public.require_valid_client_version_header())
+  WITH CHECK (public.require_valid_client_version_header());
 
 DROP POLICY IF EXISTS "Allow guest delete jenga_rooms" ON public.jenga_rooms;
 CREATE POLICY "Allow guest delete jenga_rooms"
   ON public.jenga_rooms
   FOR DELETE
   TO anon, authenticated
-  USING (true);
+  USING (public.require_valid_client_version_header());
 
 -- Enable Realtime Postgres Changes for jenga_rooms safely (idempotent)
 DO $$
@@ -116,41 +193,7 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.get_server_time_ms() TO anon, authenticated;
 
--- 1b. Semver comparison helper & client version check RPC
-CREATE OR REPLACE FUNCTION public.compare_semver(ver_a TEXT, ver_b TEXT)
-RETURNS INTEGER
-LANGUAGE plpgsql
-IMMUTABLE
-AS $$
-DECLARE
-  clean_a TEXT := regexp_replace(COALESCE(ver_a, ''), '^[vV]', '');
-  clean_b TEXT := regexp_replace(COALESCE(ver_b, ''), '^[vV]', '');
-  parts_a TEXT[];
-  parts_b TEXT[];
-  max_len INTEGER;
-  i INTEGER;
-  num_a INTEGER;
-  num_b INTEGER;
-BEGIN
-  IF clean_a = '' AND clean_b = '' THEN RETURN 0; END IF;
-  IF clean_a = '' THEN RETURN -1; END IF;
-  IF clean_b = '' THEN RETURN 1; END IF;
-
-  parts_a := string_to_array(split_part(clean_a, '-', 1), '.');
-  parts_b := string_to_array(split_part(clean_b, '-', 1), '.');
-  max_len := GREATEST(COALESCE(array_length(parts_a, 1), 0), COALESCE(array_length(parts_b, 1), 0), 3);
-
-  FOR i IN 1..max_len LOOP
-    num_a := COALESCE(NULLIF(regexp_replace(COALESCE(parts_a[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
-    num_b := COALESCE(NULLIF(regexp_replace(COALESCE(parts_b[i], '0'), '[^0-9]', '', 'g'), '')::INTEGER, 0);
-    IF num_a > num_b THEN RETURN 1; END IF;
-    IF num_a < num_b THEN RETURN -1; END IF;
-  END LOOP;
-
-  RETURN 0;
-END;
-$$;
-
+-- 1b. Client version check RPC
 CREATE OR REPLACE FUNCTION public.check_client_version(client_ver TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -164,7 +207,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.15');
+  min_ver := COALESCE(min_ver, '1.0.16');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -196,7 +239,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.15');
+  min_ver := COALESCE(min_ver, '1.0.16');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0

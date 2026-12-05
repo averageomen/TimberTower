@@ -286,8 +286,12 @@ class SupabaseRoomController {
   public initialize(callbacks: SupabaseRoomCallbacks): void {
     this.callbacks = callbacks;
     callbacks.onClientIdChange(this.clientId);
-    void this.resolveClientVersion();
     this.rebuildClient();
+    void this.resolveClientVersion().then((resolved) => {
+      if (resolved !== APP_VERSION) {
+        this.rebuildClient();
+      }
+    });
   }
 
   public updateConfig(rawUrl: string, rawAnonKey: string): SupabaseConfig {
@@ -309,6 +313,11 @@ class SupabaseRoomController {
     }
 
     this.client = createClient(this.config.url, this.config.anonKey, {
+      global: {
+        headers: {
+          'X-Client-Info': `timberstack-jenga/${this.clientVersion}`,
+        },
+      },
       realtime: {
         params: {
           eventsPerSecond: 30,
@@ -327,6 +336,18 @@ class SupabaseRoomController {
     const { error } = await this.client.from('jenga_rooms').select('room_id').limit(1);
     if (error) {
       this.callbacks?.onConnectionChange(false);
+      if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
+        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+        const minVersion = matched ? matched[1] : 'latest';
+        this.callbacks?.onUpdateRequired?.({
+          minVersion,
+          currentVersion: this.clientVersion,
+        });
+        this.callbacks?.onError(
+          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+        );
+        return;
+      }
       this.callbacks?.onError(`Supabase connection check failed: ${error.message}`);
       return;
     }
@@ -835,7 +856,14 @@ class SupabaseRoomController {
     channel
       .on('broadcast', { event: 'room:state' }, ({ payload }) => {
         if (payload) {
-          this.applyLocalRoomState(payload as RoomState);
+          const incoming = payload as RoomState;
+          if (
+            Array.isArray(incoming.players) &&
+            incoming.players.some((p) => !p.clientVersion)
+          ) {
+            return;
+          }
+          this.applyLocalRoomState(incoming);
         }
       })
       .on('broadcast', { event: 'physics:state' }, ({ payload }) => {
