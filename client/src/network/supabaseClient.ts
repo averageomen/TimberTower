@@ -23,8 +23,10 @@ import {
   DEFAULT_POWER_UP_SPAWN_RATE,
   DISCO_FEVER_DURATION_MS,
   findEmptyGapSlot,
+  findLoosestSafestBlock,
   GamePresetMode,
   GameRulesMode,
+  getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
   getValidTopPlacements,
@@ -34,6 +36,7 @@ import {
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
+  LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   pickRandomPowerUp,
   Player,
@@ -73,6 +76,7 @@ const CLEAR_TURN_ABILITIES = {
   pigeonLanding: null,
   discoFever: null,
   babyOilPuddle: null,
+  loosestPing: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
@@ -252,6 +256,43 @@ class SupabaseRoomController {
   private serverTimeOffsetMs = 0;
   private hasSyncedServerClock = false;
   private unloadListenerAttached = false;
+  private lastFocusResyncAt = 0;
+
+  private readonly handleWindowFocusOrVisible = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!this.roomState || !this.client) return;
+    const now = Date.now();
+    if (now - this.lastFocusResyncAt < 450) return;
+    this.lastFocusResyncAt = now;
+    void this.resyncRoomStateFromDb();
+  };
+
+  public async resyncRoomStateFromDb(): Promise<void> {
+    if (!this.client || !this.roomState) return;
+    const roomId = this.roomState.roomId;
+    try {
+      const { data, error } = await this.client
+        .from('jenga_rooms')
+        .select('state, updated_at')
+        .eq('room_id', roomId)
+        .maybeSingle();
+      if (error || !data?.state) return;
+      const incoming = data.state as RoomState;
+      if (
+        !this.roomState ||
+        this.roomState.roomId !== roomId ||
+        this.shouldAdoptDbState(this.roomState, incoming) ||
+        (incoming.serverTimestampMs ?? 0) > (this.roomState.serverTimestampMs ?? 0)
+      ) {
+        this.applyLocalRoomState(incoming);
+      } else {
+        // Re-sync coordinator timers immediately in case timers were throttled while unfocused
+        this.syncCoordinatorTimers(this.roomState);
+      }
+    } catch {
+      // Ignore transient resync errors
+    }
+  }
 
   private readonly handleWindowUnload = (): void => {
     if (!this.roomState || !this.config.isConfigured) return;
@@ -401,6 +442,10 @@ class SupabaseRoomController {
     if (typeof window !== 'undefined' && !this.unloadListenerAttached) {
       window.addEventListener('beforeunload', this.handleWindowUnload);
       window.addEventListener('pagehide', this.handleWindowUnload);
+      window.addEventListener('focus', this.handleWindowFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.handleWindowFocusOrVisible);
+      }
       this.unloadListenerAttached = true;
     }
     this.rebuildClient();
@@ -734,6 +779,7 @@ class SupabaseRoomController {
         players: this.roomState.players,
         blocks: withMystery,
         existingMirages: getActiveMirageBlocks(this.roomState),
+        existingBabyOil: this.roomState.babyOilPuddle ?? null,
         roundNumber: prevGe.roundNumber + 1,
         roundsSurvived: prevGe.roundsSurvived + 1,
         peakLayers: prevGe.peakLayers,
@@ -752,6 +798,8 @@ class SupabaseRoomController {
         burningBlock: null,
         mirageBlock: null,
         mirageBlocks: rolled.mirageBlocks,
+        pigeonLanding: rolled.pigeonLanding,
+        babyOilPuddle: rolled.babyOilPuddle,
         groupEffort: rolled.groupEffort,
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
@@ -1486,10 +1534,15 @@ class SupabaseRoomController {
     ) {
       return true;
     }
+    if ((incoming.loosestPing?.startedAt ?? null) !== (local.loosestPing?.startedAt ?? null)) {
+      return true;
+    }
     if (incoming.blocks.length !== local.blocks.length) return true;
     if (
       incoming.blocks.some(
         (b, i) =>
+          b.layer !== local.blocks[i]?.layer ||
+          b.slot !== local.blocks[i]?.slot ||
           b.effect !== local.blocks[i]?.effect ||
           b.burnTurnsRemaining !== local.blocks[i]?.burnTurnsRemaining ||
           b.hasMysteryPowerUp !== local.blocks[i]?.hasMysteryPowerUp ||
@@ -1842,6 +1895,33 @@ class SupabaseRoomController {
     }
   }
 
+  public async setGameMode(
+    rulesMode: GameRulesMode,
+    presetMode: GamePresetMode
+  ): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'WAITING') return;
+    const me = this.roomState.players.find((p) => p.id === this.clientId);
+    if (!me?.isHost) return;
+    const customConfig = this.roomState.customConfig ?? createDefaultCustomConfig();
+    const effectiveRulesMode: GameRulesMode =
+      presetMode === 'GROUP_EFFORT' || presetMode === 'HOT_TOWER' ? 'CLASSIC' : rulesMode;
+    const powerUpsOn =
+      presetMode === 'STANDARD' ||
+      presetMode === 'GROUP_EFFORT' ||
+      (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
+    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const nextState: RoomState = {
+      ...this.roomState,
+      rulesMode: effectiveRulesMode,
+      presetMode,
+      customConfig,
+      powerUpsEnabled: powerUpsOn,
+      blocks: freshBlocks,
+      lastStableBlocks: cloneBlocks(freshBlocks),
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
   public async setRulesMode(rulesMode: GameRulesMode): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'WAITING') return;
     const me = this.roomState.players.find((p) => p.id === this.clientId);
@@ -1942,6 +2022,8 @@ class SupabaseRoomController {
         burningBlock: null,
         mirageBlock: null,
         mirageBlocks: rolled.mirageBlocks,
+        pigeonLanding: rolled.pigeonLanding,
+        babyOilPuddle: rolled.babyOilPuddle,
         groupEffort: rolled.groupEffort,
         blocks: cloneBlocks(rolled.blocks),
         lastStableBlocks: cloneBlocks(rolled.blocks),
@@ -2065,6 +2147,7 @@ class SupabaseRoomController {
       (other) => other.playerId !== playerId && !other.completedRound && other.activeBlockId === blockId
     );
     if (lockedByOther) return;
+    if (ps.pieceOnHandBlockId === blockId) return;
     if (ps.activeBlockId !== null && ps.activeBlockId !== blockId) return;
     if (!isBlockSelectable(this.roomState.blocks, blockId)) return;
     if (!committed) return;
@@ -2234,6 +2317,90 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'PIECE_ON_HAND') {
+      if (ps.activeBlockId !== null) return;
+      const topSlot = getValidTopPlacements(this.roomState.blocks)[0];
+      const newBlockId =
+        this.roomState.blocks.reduce((max, b) => Math.max(max, b.id), -1) + 1;
+      const pIdx = Math.max(
+        0,
+        this.roomState.players.findIndex((p) => p.id === playerId)
+      );
+      const angle = (pIdx * Math.PI * 2) / Math.max(1, this.roomState.players.length);
+      const spawnedPos: Vec3 = [
+        Number((Math.cos(angle) * 5.95).toFixed(3)),
+        topSlot.position[1] + 0.85,
+        Number((Math.sin(angle) * 5.95).toFixed(3)),
+      ];
+      const newBlock: BlockState = {
+        id: newBlockId,
+        layer: topSlot.layer,
+        slot: topSlot.slot,
+        position: spawnedPos,
+        quaternion: [...topSlot.quaternion],
+        isRemoved: false,
+        hasMysteryPowerUp: false,
+        effect: null,
+        burnTurnsRemaining: null,
+        isHeavy: false,
+        isGlued: false,
+        gluedToBlockIds: [],
+      };
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        blocks: [...this.roomState.blocks, newBlock],
+        groupEffort: {
+          ...ge,
+          playerStates: {
+            ...ge.playerStates,
+            [playerId]: {
+              ...ps,
+              activeBlockId: newBlockId,
+              pieceOnHandBlockId: newBlockId,
+            },
+          },
+        },
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('PIECE_ON_HAND', true);
+      await this.broadcastSystemChat(
+        `🖐️ PIECE ON HAND! ${player.name} conjured an extra piece in mid-air — ready to place!`,
+        '🖐️'
+      );
+      return;
+    }
+
+    if (powerUp === 'LOOSEST_PING') {
+      if (ps.activeBlockId !== null) return;
+      const lockedByTeam = new Set<number>();
+      for (const other of Object.values(ge.playerStates)) {
+        if (!other.completedRound && other.activeBlockId !== null) {
+          lockedByTeam.add(other.activeBlockId);
+        }
+      }
+      const best = findLoosestSafestBlock(this.roomState.blocks, null, lockedByTeam);
+      if (!best) return;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        loosestPing: {
+          blockId: best.id,
+          startedAt: this.getServerNow(),
+          durationMs: LOOSEST_PING_DURATION_MS,
+          triggeredBy: player.name,
+          visibleToAll: true,
+        },
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('LOOSEST_PING', true);
+      await this.broadcastSystemChat(
+        `📡 PING! ${player.name} scanned the tower — Block #${best.id + 1} is highlighted for everyone!`,
+        '📡'
+      );
+      return;
+    }
+
     if (powerUp === 'RETURN_RECEIPT') {
       if (ps.activeBlockId === null) return;
       const returnedBlockId = ps.activeBlockId;
@@ -2321,6 +2488,7 @@ class SupabaseRoomController {
     const resolvedSlot =
       typeof targetSlot === 'number' ? targetSlot : fallbackSlot.slot;
     const applyGlue = ps.debuff === 'SUPERGLUE';
+    const applyBouncy = ps.debuff === 'BOUNCY_CASTLE';
 
     const resolvedSupportIds = applyGlue
       ? supportBlockIds.length > 0
@@ -2352,6 +2520,7 @@ class SupabaseRoomController {
             burnTurnsRemaining: null,
             isGlued: applyGlue ? true : Boolean(b.isGlued),
             gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
+            isBouncy: applyBouncy ? true : Boolean(b.isBouncy),
           }
         : b
     );
@@ -2361,6 +2530,7 @@ class SupabaseRoomController {
       [playerId]: {
         ...ps,
         activeBlockId: null,
+        pieceOnHandBlockId: null,
         completedRound: true,
         easyExtractActive: false,
         blinkPlaceArmed: false,
@@ -2432,6 +2602,14 @@ class SupabaseRoomController {
       );
       if (lockedByOther) {
         this.callbacks?.onError('A teammate is already pulling that block!');
+        return;
+      }
+      if (myPs.pieceOnHandBlockId === blockId) {
+        void this.channel.send({
+          type: 'broadcast',
+          event: 'block:grabbed',
+          payload: { blockId, playerId: this.clientId, committed: true },
+        });
         return;
       }
       if (myPs.activeBlockId !== null && myPs.activeBlockId !== blockId) {
@@ -2719,6 +2897,17 @@ class SupabaseRoomController {
 
     const powerUp = me.powerUp;
     const isMyTurn = active?.id === this.clientId;
+
+    const blockingAbility = getActiveBlockingAbilityLabel(
+      this.roomState,
+      this.getServerNow()
+    );
+    if (blockingAbility) {
+      this.callbacks?.onError(
+        `Cannot activate abilities while ${blockingAbility} is currently active!`
+      );
+      return;
+    }
 
     // Any-turn abilities (usable on your own turn OR an opponent's turn!)
     if (powerUp === 'PIGEON_LANDING') {
@@ -3596,6 +3785,8 @@ class SupabaseRoomController {
         burningBlock: null,
         mirageBlock: null,
         mirageBlocks: rolled.mirageBlocks,
+        pigeonLanding: rolled.pigeonLanding,
+        babyOilPuddle: rolled.babyOilPuddle,
         groupEffort: rolled.groupEffort,
         blocksMovedCount: 0,
         players: resetPlayers,

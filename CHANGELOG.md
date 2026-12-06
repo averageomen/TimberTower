@@ -1,5 +1,17 @@
 # Timber Stack Changelog
 
+## v1.0.27
+### Group Effort Expansion, Lobby Redesign & Reliability Fixes
+- **🤝 Group Effort — New Debuffs & Helpful Abilities**:
+  - Added **🏰 Bouncy Castle**, **🕊️ Pigeon Landing**, and **🛢️ Baby Oil** to the Group Effort Debuff Wheel (8 debuffs total!).
+  - Added **🖐️ Piece on Hand** and **📡 Loosest Block Ping** to Group Effort's helpful `?` block pool — with the Loosest Block Ping sonar highlight synced so **every teammate** sees it.
+- **🔧 Group Effort Multi-Pull Physics Fix**: Fixed a bug where simultaneous pulls by multiple players could cause a block to lift up through the inside of the tower and topple it by enforcing 3-stage Host-authoritative outward clearance + non-host friction clamping.
+- **🪟 Unfocused Window Registration Fix**: Disabled Electron background throttling, added background-safe placement commit watchdogs, and added automatic focus/visibility database resync so dropped blocks and state changes always register even if a player's window is unfocused.
+- **🎛️ Unified Lobby Game Mode Selector**: Removed the separate upper mode switcher and integrated **💥 Elimination Tower** directly into the Game Mode grid with a clean bottom submenu for **Classic** (no abilities), **Standard** (with abilities), and **Custom** (pick active abilities & spawn rate).
+- **⚖️ Balance & Ability Stacking**:
+  - Made **🛢️ Baby Oil** and **🕊️💩 Pigeon Poop** less slippery so careful, centered placements can settle cleanly.
+  - Abilities can no longer be activated while another ability is currently active.
+
 ## v1.0.26
 ### New Abilities, Ability Reworks & Timer Fixes
 - **🖐️ New Ability — Piece on Hand** *(own turn, pre-pull only)*: Conjures an extra wooden block floating in mid-air already in the pulled/placing state (with Zelda Item Get meme SFX) — click & drag it directly onto the top of the tower without pulling from the stack!

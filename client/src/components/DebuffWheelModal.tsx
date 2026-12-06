@@ -49,6 +49,24 @@ const WEDGE_STYLES: Record<
     shortLabel: 'Mirage Block',
     effectHint: 'A fake trap Mirage Block hid inside an empty gap!',
   },
+  BOUNCY_CASTLE: {
+    color: '#db2777',
+    stroke: '#f9a8d4',
+    shortLabel: 'Bouncy Castle',
+    effectHint: 'Your placed block turns into a bouncy mini trampoline!',
+  },
+  PIGEON_LANDING: {
+    color: '#0284c7',
+    stroke: '#7dd3fc',
+    shortLabel: 'Pigeon Landing',
+    effectHint: 'A plump waddling pigeon swooped onto the top layer!',
+  },
+  BABY_OIL: {
+    color: '#be185d',
+    stroke: '#fbcfe8',
+    shortLabel: 'Baby Oil',
+    effectHint: 'A Baby Oil bottle squirts a slick puddle onto the top layer for 2 rounds!',
+  },
 };
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -204,7 +222,7 @@ export function DebuffWheelModal({
                     y={emojiPos.y}
                     textAnchor="middle"
                     dominantBaseline="central"
-                    fontSize="22"
+                    fontSize="18"
                     transform={`rotate(${midAngle}, ${emojiPos.x}, ${emojiPos.y})`}
                   >
                     {meta.emoji}
@@ -215,7 +233,7 @@ export function DebuffWheelModal({
                     textAnchor="middle"
                     dominantBaseline="central"
                     fill="#fffbeb"
-                    fontSize="8.5"
+                    fontSize="7.2"
                     fontWeight="800"
                     transform={`rotate(${midAngle}, ${labelPos.x}, ${labelPos.y})`}
                   >

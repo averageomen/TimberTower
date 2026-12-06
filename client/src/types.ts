@@ -17,7 +17,10 @@ export type GroupEffortDebuff =
   | 'BURNING_HAND'
   | 'LEAD_BLOCK'
   | 'SUPERGLUE'
-  | 'MIRAGE_BLOCK';
+  | 'MIRAGE_BLOCK'
+  | 'BOUNCY_CASTLE'
+  | 'PIGEON_LANDING'
+  | 'BABY_OIL';
 
 export const GROUP_EFFORT_DEBUFFS: readonly GroupEffortDebuff[] = [
   'ICE_BLOCK',
@@ -25,21 +28,35 @@ export const GROUP_EFFORT_DEBUFFS: readonly GroupEffortDebuff[] = [
   'LEAD_BLOCK',
   'SUPERGLUE',
   'MIRAGE_BLOCK',
+  'BOUNCY_CASTLE',
+  'PIGEON_LANDING',
+  'BABY_OIL',
 ];
 
 export const GROUP_EFFORT_HELPFUL_POWER_UPS: readonly PowerUpType[] = [
   'EASY_EXTRACT',
   'BLINK_PLACE',
+  'PIECE_ON_HAND',
+  'LOOSEST_PING',
 ];
 
 export interface GroupEffortPlayerState {
   playerId: string;
   debuff: GroupEffortDebuff | null;
   activeBlockId: number | null;
+  pieceOnHandBlockId?: number | null;
   completedRound: boolean;
   easyExtractActive?: boolean;
   blinkPlaceArmed?: boolean;
   burningBlock?: BurningBlockState | null;
+}
+
+export interface LoosestPingState {
+  blockId: number;
+  startedAt: number;
+  durationMs: number;
+  triggeredBy: string;
+  visibleToAll?: boolean;
 }
 
 export interface GroupEffortState {
@@ -440,6 +457,7 @@ export interface RoomState {
   pigeonLanding?: PigeonLandingState | null;
   discoFever?: DiscoFeverState | null;
   babyOilPuddle?: BabyOilPuddleState | null;
+  loosestPing?: LoosestPingState | null;
   nextTurnLeadBlock?: boolean;
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
@@ -491,6 +509,49 @@ export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
 export const ICE_BLOCK_MAX_TARGETS = 3;
 export const BABY_OIL_ROUNDS = 2;
+
+/** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
+export function getActiveBlockingAbilityLabel(
+  state: RoomState,
+  nowMs: number
+): string | null {
+  if (state.presetMode === 'GROUP_EFFORT') return null;
+
+  if (
+    state.discoFever &&
+    nowMs < state.discoFever.startedAt + state.discoFever.durationMs
+  ) {
+    return POWER_UP_META.DISCO_FEVER.name;
+  }
+  if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
+  if (state.babyOilPuddle && state.babyOilPuddle.turnsRemaining > 0) {
+    return POWER_UP_META.BABY_OIL.name;
+  }
+  if (state.burningBlock || state.activeTurnBurningHand) {
+    return POWER_UP_META.BURNING_HAND.name;
+  }
+  if (state.activeTurnSpeedrunWager) return POWER_UP_META.SPEEDRUN_WAGER.name;
+  if (state.activeTurnShotClock) return POWER_UP_META.SHOT_CLOCK.name;
+  if (state.activeTurnLeadBlock) return POWER_UP_META.LEAD_BLOCK.name;
+  if (state.activeTurnSmokeScreen) return POWER_UP_META.SMOKE_SCREEN.name;
+  if (state.activeTurnZoneCall) return POWER_UP_META.ZONE_CALL.name;
+  if ((state.pullsRemainingThisTurn ?? 1) > 1) return POWER_UP_META.DOUBLE_PULL.name;
+  if (state.pieceOnHandBlockId !== null && state.pieceOnHandBlockId !== undefined) {
+    return POWER_UP_META.PIECE_ON_HAND.name;
+  }
+  if (state.easyExtractActive) return POWER_UP_META.EASY_EXTRACT.name;
+  if (state.superglueArmed) return POWER_UP_META.SUPERGLUE.name;
+  if (state.bouncyCastleArmed) return POWER_UP_META.BOUNCY_CASTLE.name;
+  if (state.blinkPlaceArmed) return POWER_UP_META.BLINK_PLACE.name;
+  if (state.nextTurnBurningHand) return POWER_UP_META.BURNING_HAND.name;
+  if (state.nextTurnLeadBlock) return POWER_UP_META.LEAD_BLOCK.name;
+  if (state.nextTurnDoublePull) return POWER_UP_META.DOUBLE_PULL.name;
+  if (state.nextTurnShotClock) return POWER_UP_META.SHOT_CLOCK.name;
+  if (state.nextTurnSpeedrunWager) return POWER_UP_META.SPEEDRUN_WAGER.name;
+  if (state.nextTurnSmokeScreen) return POWER_UP_META.SMOKE_SCREEN.name;
+  if (state.nextTurnZoneCall) return POWER_UP_META.ZONE_CALL.name;
+  return null;
+}
 
 const EVEN_QUAT: Quat = [0, 0, 0, 1];
 const ODD_QUAT: Quat = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
@@ -816,7 +877,8 @@ export function isBlockSelectable(
 
 export function findLoosestSafestBlock(
   blocks: BlockState[],
-  zoneCall: ZoneCallTarget | null = null
+  zoneCall: ZoneCallTarget | null = null,
+  excludeIds?: ReadonlySet<number>
 ): BlockState | null {
   const layerCounts = new Map<number, number>();
   const layerHasCenter = new Map<number, boolean>();
@@ -830,6 +892,7 @@ export function findLoosestSafestBlock(
   let bestScore = -Infinity;
 
   for (const b of blocks) {
+    if (excludeIds?.has(b.id)) continue;
     if (!isBlockSelectable(blocks, b.id, zoneCall)) continue;
     const count = layerCounts.get(b.layer) ?? 1;
     let score = 0;
@@ -985,6 +1048,7 @@ export function rollGroupEffortRound(params: {
   players: Player[];
   blocks: BlockState[];
   existingMirages: readonly MirageBlockState[];
+  existingBabyOil?: BabyOilPuddleState | null;
   roundNumber: number;
   roundsSurvived: number;
   peakLayers: number;
@@ -993,12 +1057,15 @@ export function rollGroupEffortRound(params: {
 }): {
   blocks: BlockState[];
   mirageBlocks: MirageBlockState[];
+  pigeonLanding: PigeonLandingState | null;
+  babyOilPuddle: BabyOilPuddleState | null;
   groupEffort: GroupEffortState;
   announcements: string[];
 } {
   const {
     players,
     existingMirages,
+    existingBabyOil = null,
     roundNumber,
     roundsSurvived,
     wheelSpinNonce,
@@ -1007,6 +1074,11 @@ export function rollGroupEffortRound(params: {
 
   let nextBlocks = params.blocks.map((b) => ({ ...b }));
   const nextMirages: MirageBlockState[] = existingMirages.map((m) => ({ ...m }));
+  let nextPigeon: PigeonLandingState | null = null;
+  let nextBabyOil: BabyOilPuddleState | null =
+    existingBabyOil && existingBabyOil.turnsRemaining > 1
+      ? { ...existingBabyOil, turnsRemaining: existingBabyOil.turnsRemaining - 1 }
+      : null;
   const announcements: string[] = [];
   const playerStates: Record<string, GroupEffortPlayerState> = {};
 
@@ -1028,6 +1100,7 @@ export function rollGroupEffortRound(params: {
       playerId: player.id,
       debuff,
       activeBlockId: null,
+      pieceOnHandBlockId: null,
       completedRound: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
@@ -1094,12 +1167,34 @@ export function rollGroupEffortRound(params: {
       announcements.push(`⚓ ${player.name} spun Lead Block (3× heavy pull)!`);
     } else if (debuff === 'SUPERGLUE') {
       announcements.push(`🧴 ${player.name} spun Superglue (placed block bonds rigidly)!`);
+    } else if (debuff === 'BOUNCY_CASTLE') {
+      announcements.push(`🏰 ${player.name} spun Bouncy Castle (placed block becomes a mini trampoline)!`);
+    } else if (debuff === 'PIGEON_LANDING') {
+      nextPigeon = {
+        id: nowMs + Math.floor(Math.random() * 1000),
+        cornerIndex: Math.floor(Math.random() * 4),
+        spawnedAt: nowMs + GROUP_EFFORT_WHEEL_DURATION_MS,
+        ownerId: player.id,
+        turnsRemaining: 1,
+      };
+      announcements.push(`🕊️ ${player.name}'s wheel dropped a Plump Pigeon onto the top layer!`);
+    } else if (debuff === 'BABY_OIL') {
+      nextBabyOil = {
+        id: nowMs + Math.floor(Math.random() * 1000),
+        spawnedAt: nowMs + GROUP_EFFORT_WHEEL_DURATION_MS,
+        triggeredBy: player.name,
+        turnsRemaining: BABY_OIL_ROUNDS,
+        roundsTotal: BABY_OIL_ROUNDS,
+      };
+      announcements.push(`🛢️ ${player.name}'s wheel squirted Baby Oil onto the top layer for ${BABY_OIL_ROUNDS} rounds!`);
     }
   }
 
   return {
     blocks: nextBlocks,
     mirageBlocks: nextMirages,
+    pigeonLanding: nextPigeon,
+    babyOilPuddle: nextBabyOil,
     groupEffort: {
       roundNumber,
       roundsSurvived,

@@ -22,6 +22,7 @@ import {
   ChatMessage,
   findEmptyGapSlot,
   GameMode,
+  getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
   ICE_BLOCK_MAX_TARGETS,
@@ -47,6 +48,7 @@ interface GameHUDProps {
   emoteMuted: boolean;
   powerUpTargeting: PowerUpType | null;
   selectedIceBlockIds: readonly number[];
+  loosestPingActive?: boolean;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
   onToggleMute: () => void;
@@ -69,6 +71,7 @@ export function GameHUD({
   emoteMuted,
   powerUpTargeting,
   selectedIceBlockIds,
+  loosestPingActive = false,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
   onToggleMute,
@@ -256,11 +259,20 @@ export function GameHUD({
         )
       : 0;
 
+  const hudBlockingAbility =
+    getActiveBlockingAbilityLabel(roomState, nowMs) ??
+    (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
+
   useEffect(() => {
-    if (myPowerUp !== 'ZONE_CALL' || !isMyTurn || roomState.status !== 'PLAYING') {
+    if (
+      myPowerUp !== 'ZONE_CALL' ||
+      !isMyTurn ||
+      roomState.status !== 'PLAYING' ||
+      Boolean(hudBlockingAbility)
+    ) {
       setZonePickerOpen(false);
     }
-  }, [myPowerUp, isMyTurn, roomState.status]);
+  }, [myPowerUp, isMyTurn, roomState.status, hudBlockingAbility]);
   const winner = roomState.players.find((p) => p.id === roomState.winnerId);
   const loser = roomState.players.find((p) => p.id === roomState.loserId);
 
@@ -470,9 +482,13 @@ export function GameHUD({
 
             {roomState.status === 'PLAYING' && (
               <div className="mt-1.5 text-[11px] text-stone-400">
-                {roomState.pieceOnHandBlockId !== null &&
-                roomState.pieceOnHandBlockId !== undefined &&
-                isMyTurn
+                {((isGroupEffort
+                  ? myGroupState?.pieceOnHandBlockId
+                  : roomState.pieceOnHandBlockId) !== null &&
+                  (isGroupEffort
+                    ? myGroupState?.pieceOnHandBlockId
+                    : roomState.pieceOnHandBlockId) !== undefined &&
+                  isMyTurn)
                   ? '🖐️ Extra piece floating in mid-air — click & drag it onto the tower! (R: Rotate • F: Flip)'
                   : myActiveBlockId !== null
                     ? `Block #${myActiveBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
@@ -595,14 +611,18 @@ export function GameHUD({
                     </span>
                   )}
                   {roomState.babyOilPuddle && (() => {
-                    const aliveCount = Math.max(
-                      1,
-                      roomState.players.filter((p) => !p.eliminated && p.connected).length
-                    );
-                    const roundsLeft = Math.max(
-                      1,
-                      Math.ceil(roomState.babyOilPuddle.turnsRemaining / aliveCount)
-                    );
+                    const roundsLeft = isGroupEffort
+                      ? Math.max(1, roomState.babyOilPuddle.turnsRemaining)
+                      : Math.max(
+                          1,
+                          Math.ceil(
+                            roomState.babyOilPuddle.turnsRemaining /
+                              Math.max(
+                                1,
+                                roomState.players.filter((p) => !p.eliminated && p.connected).length
+                              )
+                          )
+                        );
                     return (
                       <span className="animate-pulse rounded-lg border border-pink-400/80 bg-pink-950/90 px-2 py-0.5 text-[10px] font-bold text-pink-100">
                         🛢️ Baby Oil Slick! ({roundsLeft} {roundsLeft === 1 ? 'round' : 'rounds'} left)
@@ -828,6 +848,9 @@ export function GameHUD({
               const needsEmptyGap =
                 myPowerUp === 'MIRAGE_BLOCK' &&
                 findEmptyGapSlot(roomState.blocks, getActiveMirageBlocks(roomState)) === null;
+              const activeBlockingAbility =
+                getActiveBlockingAbilityLabel(roomState, nowMs) ??
+                (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
               const isOpponentTurnOnly = myPowerUp === 'BABY_OIL';
               const isAnyTurnAbility =
                 myPowerUp === 'PIGEON_LANDING' || myPowerUp === 'DISCO_FEVER';
@@ -839,7 +862,11 @@ export function GameHUD({
                     ? true
                     : isMyTurn);
               const isDisabled =
-                !canActivateNow || needsLockedBlock || requiresUnpulledBlock || needsEmptyGap;
+                !canActivateNow ||
+                Boolean(activeBlockingAbility) ||
+                needsLockedBlock ||
+                requiresUnpulledBlock ||
+                needsEmptyGap;
               const isHighRisk = Boolean(meta.highRiskWarning);
               const iceTargetGoal = Math.min(
                 ICE_BLOCK_MAX_TARGETS,
@@ -912,17 +939,19 @@ export function GameHUD({
                           ? `Select ${iceTargetGoal} blocks to freeze (${selectedIceBlockIds.length}/${iceTargetGoal} selected)`
                           : powerUpTargeting
                             ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
-                            : isOpponentTurnOnly && mode === 'LOCAL'
-                              ? "Online opponent's turn only"
-                              : isOpponentTurnOnly && isMyTurn
-                                ? "Use during opponent's turn only"
-                                : needsLockedBlock
-                                  ? 'Grab & lock a block first'
-                                  : requiresUnpulledBlock
-                                    ? 'Use before pulling a block'
-                                    : needsEmptyGap
-                                      ? 'Wait for an empty gap in the tower'
-                                      : meta.description}
+                            : activeBlockingAbility
+                              ? `Unavailable while ${activeBlockingAbility} is active`
+                              : isOpponentTurnOnly && mode === 'LOCAL'
+                                ? "Online opponent's turn only"
+                                : isOpponentTurnOnly && isMyTurn
+                                  ? "Use during opponent's turn only"
+                                  : needsLockedBlock
+                                    ? 'Grab & lock a block first'
+                                    : requiresUnpulledBlock
+                                      ? 'Use before pulling a block'
+                                      : needsEmptyGap
+                                        ? 'Wait for an empty gap in the tower'
+                                        : meta.description}
                       </div>
                     </div>
                     {canActivateNow ? (
@@ -937,7 +966,9 @@ export function GameHUD({
                           onTogglePowerUpTargeting();
                         }}
                         title={
-                          needsLockedBlock
+                          activeBlockingAbility
+                            ? `Unavailable while ${activeBlockingAbility} is active`
+                            : needsLockedBlock
                             ? 'Lock a block in your hand first'
                             : requiresUnpulledBlock
                               ? 'Can only be used before pulling a block'

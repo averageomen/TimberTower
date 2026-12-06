@@ -222,20 +222,28 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 interface GameModePanelProps {
+  rulesMode: GameRulesMode;
   presetMode: GamePresetMode;
   customConfig: CustomGameConfig;
   editable: boolean;
   isLocalMode?: boolean;
-  onSelectPreset: (mode: GamePresetMode) => void;
+  onSelectGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
   onChangeCustomConfig: (config: CustomGameConfig) => void;
 }
 
-const PRESET_CARDS: Array<{
-  id: GamePresetMode;
+type TopGameModeId =
+  | 'CLASSIC'
+  | 'STANDARD'
+  | 'HOT_TOWER'
+  | 'CUSTOM'
+  | 'ELIMINATION'
+  | 'GROUP_EFFORT';
+
+const GAME_MODE_CARDS: Array<{
+  id: TopGameModeId;
   title: string;
   subtitle: string;
   accent: string;
-  fullWidth?: boolean;
 }> = [
   {
     id: 'CLASSIC',
@@ -262,20 +270,52 @@ const PRESET_CARDS: Array<{
     accent: 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100',
   },
   {
+    id: 'ELIMINATION',
+    title: '💥 Elimination Tower',
+    subtitle: 'Last builder standing wins',
+    accent: 'border-orange-400/80 bg-orange-500/20 text-orange-100',
+  },
+  {
     id: 'GROUP_EFFORT',
     title: '🤝 Group Effort',
-    subtitle: 'Co-op simultaneous turns • Debuff wheel • Helpful ? blocks',
+    subtitle: 'Co-op turns • Debuff wheel',
     accent: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100',
-    fullWidth: true,
+  },
+];
+
+const ELIMINATION_SUBMODES: Array<{
+  id: 'CLASSIC' | 'STANDARD' | 'CUSTOM';
+  title: string;
+  subtitle: string;
+  accent: string;
+}> = [
+  {
+    id: 'CLASSIC',
+    title: '🪵 Classic',
+    subtitle: 'No abilities',
+    accent: 'border-stone-400/75 bg-stone-700/45 text-stone-100',
+  },
+  {
+    id: 'STANDARD',
+    title: '✨ Standard',
+    subtitle: 'With abilities',
+    accent: 'border-amber-400/80 bg-amber-500/20 text-amber-100',
+  },
+  {
+    id: 'CUSTOM',
+    title: '⚙️ Custom',
+    subtitle: 'Pick abilities',
+    accent: 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100',
   },
 ];
 
 function GameModePanel({
+  rulesMode,
   presetMode,
   customConfig,
   editable,
   isLocalMode = false,
-  onSelectPreset,
+  onSelectGameMode,
   onChangeCustomConfig,
 }: GameModePanelProps) {
   const availableAbilities = isLocalMode
@@ -284,6 +324,24 @@ function GameModePanel({
   const visibleEnabledCount = customConfig.enabledPowerUps.filter((a) =>
     availableAbilities.includes(a)
   ).length;
+
+  const isElimination = rulesMode === 'ELIMINATION';
+  const activeTopMode: TopGameModeId = isElimination ? 'ELIMINATION' : presetMode;
+  const eliminationSubmode: 'CLASSIC' | 'STANDARD' | 'CUSTOM' =
+    presetMode === 'CLASSIC' || presetMode === 'CUSTOM' ? presetMode : 'STANDARD';
+
+  const handleTopModeClick = (id: TopGameModeId) => {
+    if (!editable) return;
+    if (id === 'ELIMINATION') {
+      const nextSub =
+        presetMode === 'CLASSIC' || presetMode === 'STANDARD' || presetMode === 'CUSTOM'
+          ? presetMode
+          : 'STANDARD';
+      onSelectGameMode('ELIMINATION', nextSub);
+      return;
+    }
+    onSelectGameMode('CLASSIC', id);
+  };
 
   const toggleAbility = (ability: PowerUpType) => {
     if (!editable) return;
@@ -309,17 +367,15 @@ function GameModePanel({
       </div>
 
       <div className="grid grid-cols-2 gap-1.5">
-        {PRESET_CARDS.map((card) => {
-          const active = presetMode === card.id;
+        {GAME_MODE_CARDS.map((card) => {
+          const active = activeTopMode === card.id;
           return (
             <button
               key={card.id}
               type="button"
               disabled={!editable}
-              onClick={() => onSelectPreset(card.id)}
+              onClick={() => handleTopModeClick(card.id)}
               className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
-                card.fullWidth ? 'col-span-2' : ''
-              } ${
                 active
                   ? card.accent
                   : 'border-stone-800 bg-stone-900/70 text-stone-400 hover:text-stone-200'
@@ -334,13 +390,48 @@ function GameModePanel({
         })}
       </div>
 
-      {presetMode === 'GROUP_EFFORT' && (
+      {isElimination && (
+        <div className="space-y-2 rounded-xl border border-orange-500/35 bg-orange-950/25 p-2.5">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[11px] font-bold text-orange-200">
+              <Flame className="h-3.5 w-3.5 text-orange-400" />
+              Elimination Tower Rules
+            </span>
+            <span className="text-[10px] text-orange-200/70">
+              Collapse eliminates 1 &amp; restores tower
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {ELIMINATION_SUBMODES.map((sub) => {
+              const active = eliminationSubmode === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  disabled={!editable}
+                  onClick={() => onSelectGameMode('ELIMINATION', sub.id)}
+                  className={`rounded-lg border px-2 py-1.5 text-left text-[11px] transition ${
+                    active
+                      ? sub.accent
+                      : 'border-stone-800 bg-stone-900/75 text-stone-400 hover:text-stone-200'
+                  } ${!editable ? 'cursor-default' : ''}`}
+                >
+                  <div className="font-bold">{sub.title}</div>
+                  <div className="text-[9.5px] opacity-80">{sub.subtitle}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {!isElimination && presetMode === 'GROUP_EFFORT' && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11px] leading-relaxed text-emerald-100/90">
           <div className="font-bold text-emerald-300">Co-op Survival Rules</div>
           <ul className="mt-1 space-y-0.5 text-[10.5px] text-emerald-100/80">
             <li>• Everyone plays at once — stack all teammates&apos; blocks to settle &amp; advance the round.</li>
-            <li>• Each player spins a random debuff wheel: 🧊 Ice, 🔥 Burning Hand, ⚓ Lead, 🧴 Superglue, or 👻 Mirage.</li>
-            <li>• Mystery <span className="font-bold text-amber-300">?</span> blocks drop helpful co-op power-ups (🔒 Easy Extract, ⚡ Blink Place).</li>
+            <li>• Each player spins a random debuff wheel: 🧊 Ice, 🔥 Burning Hand, ⚓ Lead, 🧴 Superglue, 👻 Mirage, 🏰 Bouncy Castle, 🕊️ Pigeon, or 🛢️ Baby Oil.</li>
+            <li>• Mystery <span className="font-bold text-amber-300">?</span> blocks drop helpful co-op power-ups (🔒 Easy Extract, ⚡ Blink Place, 🖐️ Piece on Hand, 📡 Team Loosest Ping).</li>
             <li>• If any player fails or topples the tower, everyone loses — chase the highest tower &amp; rounds survived!</li>
           </ul>
         </div>
@@ -456,8 +547,7 @@ interface LobbyProps {
   muted: boolean;
   onToggleMute: () => void;
   onSaveSupabaseConfig: (url: string, anonKey: string) => void;
-  onSetOnlineRulesMode: (rulesMode: GameRulesMode) => void;
-  onSetOnlinePresetMode: (presetMode: GamePresetMode) => void;
+  onSetOnlineGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
   onSetOnlineCustomConfig: (customConfig: CustomGameConfig) => void;
   onCreateOnlineRoom: (playerName: string) => void;
   onJoinOnlineRoom: (roomId: string, playerName: string) => void;
@@ -483,8 +573,7 @@ export function Lobby({
   muted,
   onToggleMute,
   onSaveSupabaseConfig,
-  onSetOnlineRulesMode,
-  onSetOnlinePresetMode,
+  onSetOnlineGameMode,
   onSetOnlineCustomConfig,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
@@ -1053,51 +1142,15 @@ export function Lobby({
                 </div>
               </div>
 
-              <div>
-                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
-                  Game Mode
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={!isHost}
-                    onClick={() => onSetOnlineRulesMode('CLASSIC')}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
-                      roomState.rulesMode === 'CLASSIC'
-                        ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
-                        : 'border-stone-800 bg-stone-950/60 text-stone-400 hover:text-stone-200'
-                    } ${!isHost ? 'cursor-default' : ''}`}
-                  >
-                    <div className="font-bold">Classic Jenga</div>
-                    <div className="text-[11px] opacity-75">First collapse ends round</div>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isHost}
-                    onClick={() => onSetOnlineRulesMode('ELIMINATION')}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
-                      roomState.rulesMode === 'ELIMINATION'
-                        ? 'border-orange-400/80 bg-orange-500/20 text-orange-100'
-                        : 'border-stone-800 bg-stone-950/60 text-stone-400 hover:text-stone-200'
-                    } ${!isHost ? 'cursor-default' : ''}`}
-                  >
-                    <div className="flex items-center gap-1 font-bold">
-                      <Flame className="h-3.5 w-3.5 text-orange-400" />
-                      Elimination Tower
-                    </div>
-                    <div className="text-[11px] opacity-75">Last builder standing wins</div>
-                  </button>
-                </div>
-              </div>
-
               <GameModePanel
+                rulesMode={roomState.rulesMode}
                 presetMode={
                   roomState.presetMode ??
                   (roomState.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD')
                 }
                 customConfig={roomState.customConfig ?? createDefaultCustomConfig()}
                 editable={isHost}
-                onSelectPreset={onSetOnlinePresetMode}
+                onSelectGameMode={onSetOnlineGameMode}
                 onChangeCustomConfig={onSetOnlineCustomConfig}
               />
 
@@ -1288,42 +1341,16 @@ export function Lobby({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectLocalRulesMode('CLASSIC')}
-                      className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
-                        localRulesMode === 'CLASSIC'
-                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
-                          : 'border-stone-800 bg-stone-950/60 text-stone-400 hover:text-stone-200'
-                      }`}
-                    >
-                      <div className="font-bold">Classic Jenga</div>
-                      <div className="text-[11px] opacity-75">First collapse ends round</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectLocalRulesMode('ELIMINATION')}
-                      className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
-                        localRulesMode === 'ELIMINATION'
-                          ? 'border-orange-400/80 bg-orange-500/20 text-orange-100'
-                          : 'border-stone-800 bg-stone-950/60 text-stone-400 hover:text-stone-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 font-bold">
-                        <Flame className="h-3.5 w-3.5 text-orange-400" />
-                        Elimination Tower
-                      </div>
-                      <div className="text-[11px] opacity-75">Reset tower, eliminate 1</div>
-                    </button>
-                  </div>
-
                   <GameModePanel
+                    rulesMode={localRulesMode}
                     presetMode={localPresetMode}
                     customConfig={localCustomConfig}
                     editable={true}
                     isLocalMode={true}
-                    onSelectPreset={setLocalPresetMode}
+                    onSelectGameMode={(nextRules, nextPreset) => {
+                      handleSelectLocalRulesMode(nextRules);
+                      setLocalPresetMode(nextPreset);
+                    }}
                     onChangeCustomConfig={setLocalCustomConfig}
                   />
 

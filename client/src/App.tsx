@@ -30,6 +30,7 @@ import {
   GameMode,
   GamePresetMode,
   GameRulesMode,
+  getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
   getValidTopPlacements,
@@ -77,6 +78,7 @@ const CLEAR_LOCAL_ABILITIES = {
   pigeonLanding: null,
   discoFever: null,
   babyOilPuddle: null,
+  loosestPing: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
@@ -161,8 +163,11 @@ function createLocalRoomState(
       activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
       activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
       superglueArmed: firstDebuff === 'SUPERGLUE',
+      bouncyCastleArmed: firstDebuff === 'BOUNCY_CASTLE',
       mirageBlock: null,
       mirageBlocks: rolled.mirageBlocks,
+      pigeonLanding: rolled.pigeonLanding,
+      babyOilPuddle: rolled.babyOilPuddle,
       groupEffort: rolled.groupEffort,
       winnerId: null,
       loserId: null,
@@ -245,6 +250,7 @@ export default function App() {
   const [emoteMuted, setEmoteMuted] = useState(false);
   const [wheelTick, setWheelTick] = useState(0);
   const [discoTick, setDiscoTick] = useState(0);
+  const [pingTick, setPingTick] = useState(0);
   const [loosestPingBlockId, setLoosestPingBlockId] = useState<number | null>(null);
   const loosestPingTimeoutRef = useRef<number | null>(null);
   const remoteCoopDragsRef = useRef<Map<string, RemoteCoopDragPayload>>(new Map());
@@ -794,12 +800,11 @@ export default function App() {
     remotePhysicsFrames.current.clear();
   };
 
-  const handleSetOnlineRulesMode = (rulesMode: GameRulesMode) => {
-    void supabaseMultiplayer.setRulesMode(rulesMode);
-  };
-
-  const handleSetOnlinePresetMode = (presetMode: GamePresetMode) => {
-    void supabaseMultiplayer.setPresetMode(presetMode);
+  const handleSetOnlineGameMode = (
+    rulesMode: GameRulesMode,
+    presetMode: GamePresetMode
+  ) => {
+    void supabaseMultiplayer.setGameMode(rulesMode, presetMode);
   };
 
   const handleSetOnlineCustomConfig = (customConfig: CustomGameConfig) => {
@@ -1130,6 +1135,11 @@ export default function App() {
         const powerUp = activePlayer?.powerUp ?? null;
         if (!powerUp) return;
 
+        const blockingAbility =
+          getActiveBlockingAbilityLabel(localRoomState, Date.now()) ??
+          (loosestPingBlockId !== null ? POWER_UP_META.LOOSEST_PING.name : null);
+        if (blockingAbility) return;
+
         const pushSystemMsg = (message: string, emoji: string) => {
           setChatMessages((prev) => [
             ...prev.slice(-60),
@@ -1147,10 +1157,16 @@ export default function App() {
 
         if (powerUp === 'LOOSEST_PING') {
           if (localRoomState.activeBlockId !== null) return;
-          triggerLoosestPingVisual(
+          const best = findLoosestSafestBlock(
             localRoomState.blocks,
             localRoomState.activeTurnZoneCall ?? null
           );
+          if (best) {
+            triggerLoosestPingVisual(
+              localRoomState.blocks,
+              localRoomState.activeTurnZoneCall ?? null
+            );
+          }
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
             return {
@@ -1158,13 +1174,25 @@ export default function App() {
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
+              loosestPing:
+                prev.presetMode === 'GROUP_EFFORT' && best
+                  ? {
+                      blockId: best.id,
+                      startedAt: Date.now(),
+                      durationMs: LOOSEST_PING_DURATION_MS,
+                      triggeredBy: activePlayer?.name ?? 'Player',
+                      visibleToAll: true,
+                    }
+                  : prev.loosestPing ?? null,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
           });
           soundEngine.playAbility('LOOSEST_PING', false);
           pushSystemMsg(
-            `📡 PING! ${activePlayer?.name ?? 'Player'} scanned the tower for the loosest, safest block!`,
+            best && localRoomState.presetMode === 'GROUP_EFFORT'
+              ? `📡 PING! ${activePlayer?.name ?? 'Player'} scanned the tower — Block #${best.id + 1} is highlighted for everyone!`
+              : `📡 PING! ${activePlayer?.name ?? 'Player'} scanned the tower for the loosest, safest block!`,
             '📡'
           );
           return;
@@ -1314,6 +1342,7 @@ export default function App() {
               isGlued: false,
               gluedToBlockIds: [],
             };
+            const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -1322,6 +1351,23 @@ export default function App() {
               activeBlockId: newBlockId,
               pieceOnHandBlockId: newBlockId,
               blocks: [...prev.blocks, newBlock],
+              groupEffort:
+                prev.presetMode === 'GROUP_EFFORT' &&
+                prev.groupEffort &&
+                activePid &&
+                prev.groupEffort.playerStates[activePid]
+                  ? {
+                      ...prev.groupEffort,
+                      playerStates: {
+                        ...prev.groupEffort.playerStates,
+                        [activePid]: {
+                          ...prev.groupEffort.playerStates[activePid],
+                          activeBlockId: newBlockId,
+                          pieceOnHandBlockId: newBlockId,
+                        },
+                      },
+                    }
+                  : prev.groupEffort,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
@@ -1747,8 +1793,16 @@ export default function App() {
       }
 
       if (!onlineRoomState) return;
+      const onlineBlocking =
+        getActiveBlockingAbilityLabel(onlineRoomState, supabaseMultiplayer.getServerNow()) ??
+        (loosestPingBlockId !== null ? POWER_UP_META.LOOSEST_PING.name : null);
+      if (onlineBlocking) return;
       const myOnline = onlineRoomState.players.find((p) => p.id === mySocketId);
-      if (myOnline?.powerUp === 'LOOSEST_PING' && onlineRoomState.activeBlockId === null) {
+      if (
+        onlineRoomState.presetMode !== 'GROUP_EFFORT' &&
+        myOnline?.powerUp === 'LOOSEST_PING' &&
+        onlineRoomState.activeBlockId === null
+      ) {
         triggerLoosestPingVisual(
           onlineRoomState.blocks,
           onlineRoomState.activeTurnZoneCall ?? null
@@ -1756,7 +1810,7 @@ export default function App() {
       }
       void supabaseMultiplayer.usePowerUp(blockId, options);
     },
-    [mode, localRoomState, onlineRoomState, mySocketId, triggerLoosestPingVisual]
+    [mode, localRoomState, onlineRoomState, mySocketId, loosestPingBlockId, triggerLoosestPingVisual]
   );
 
   const handlePlaceBlock = useCallback(
@@ -1813,6 +1867,7 @@ export default function App() {
                     [curPid]: {
                       ...curPs,
                       activeBlockId: null,
+                      pieceOnHandBlockId: null,
                       completedRound: true,
                       easyExtractActive: false,
                       blinkPlaceArmed: false,
@@ -1837,10 +1892,12 @@ export default function App() {
                 status: 'PLAYING',
                 currentTurnIndex: nextUnplacedIdx,
                 activeBlockId: null,
+                pieceOnHandBlockId: null,
                 burningBlock: null,
                 activeTurnLeadBlock: nextDebuff === 'LEAD_BLOCK',
                 activeTurnBurningHand: nextDebuff === 'BURNING_HAND',
                 superglueArmed: nextDebuff === 'SUPERGLUE',
+                bouncyCastleArmed: nextDebuff === 'BOUNCY_CASTLE',
                 easyExtractActive: false,
                 blinkPlaceArmed: false,
                 blocksMovedCount: prev.blocksMovedCount + 1,
@@ -1948,6 +2005,7 @@ export default function App() {
                 players: prev.players,
                 blocks: settledBlocks,
                 existingMirages: getActiveMirageBlocks(prev),
+                existingBabyOil: prev.babyOilPuddle ?? null,
                 roundNumber: prevGe.roundNumber + 1,
                 roundsSurvived: prevGe.roundsSurvived + 1,
                 peakLayers: prevGe.peakLayers,
@@ -1971,8 +2029,11 @@ export default function App() {
                 activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
                 activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
                 superglueArmed: firstDebuff === 'SUPERGLUE',
+                bouncyCastleArmed: firstDebuff === 'BOUNCY_CASTLE',
                 mirageBlock: null,
                 mirageBlocks: rolled.mirageBlocks,
+                pigeonLanding: rolled.pigeonLanding,
+                babyOilPuddle: rolled.babyOilPuddle,
                 groupEffort: rolled.groupEffort,
                 burningBlock: null,
                 blocks: cloneBlocks(rolled.blocks),
@@ -2575,6 +2636,39 @@ export default function App() {
     ? myGroupEffortState?.burningBlock?.blockId ?? null
     : activeRoomState?.burningBlock?.blockId ?? null;
 
+  const effectivePieceOnHandBlockId = isGroupEffort
+    ? myGroupEffortState?.pieceOnHandBlockId ?? null
+    : activeRoomState?.pieceOnHandBlockId ?? null;
+
+  // Re-render when shared Group Effort Loosest Block Ping expires
+  useEffect(() => {
+    const lp = activeRoomState?.loosestPing;
+    if (!lp || !lp.visibleToAll || activeRoomState?.status !== 'PLAYING') return;
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    const remaining = lp.startedAt + lp.durationMs - clockNow;
+    if (remaining <= 0) return;
+    const tid = window.setTimeout(() => setPingTick((t) => t + 1), remaining + 40);
+    return () => window.clearTimeout(tid);
+  }, [
+    activeRoomState?.status,
+    activeRoomState?.loosestPing?.startedAt,
+    activeRoomState?.loosestPing?.durationMs,
+    activeRoomState?.loosestPing?.visibleToAll,
+    mode,
+  ]);
+
+  const effectiveLoosestPingBlockId = useMemo(() => {
+    void pingTick;
+    const lp = activeRoomState?.loosestPing;
+    if (lp && lp.visibleToAll && activeRoomState?.status === 'PLAYING') {
+      const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+      if (clockNow < lp.startedAt + lp.durationMs) {
+        return lp.blockId;
+      }
+    }
+    return loosestPingBlockId;
+  }, [activeRoomState?.status, activeRoomState?.loosestPing, mode, pingTick, loosestPingBlockId]);
+
   const handleCoopDragStream = useCallback((payload: RemoteCoopDragPayload) => {
     supabaseMultiplayer.sendCoopDrag(payload);
   }, []);
@@ -2710,17 +2804,34 @@ export default function App() {
     [mode, onlineRoomState]
   );
 
+  const activeBlockingAbility = useMemo(() => {
+    void discoTick;
+    if (!activeRoomState || activeRoomState.presetMode === 'GROUP_EFFORT') return null;
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    return (
+      getActiveBlockingAbilityLabel(activeRoomState, clockNow) ??
+      (loosestPingBlockId !== null ? POWER_UP_META.LOOSEST_PING.name : null)
+    );
+  }, [activeRoomState, mode, discoTick, loosestPingBlockId]);
+
   useEffect(() => {
     if (
       !isMyTurn ||
       activeRoomState?.status !== 'PLAYING' ||
+      Boolean(activeBlockingAbility) ||
       ((powerUpTargeting === 'KARATE_FLICK' || powerUpTargeting === 'SHIM') &&
         effectiveActiveBlockId !== null)
     ) {
       setPowerUpTargeting(null);
       setSelectedIceBlockIds([]);
     }
-  }, [isMyTurn, activeRoomState?.status, effectiveActiveBlockId, powerUpTargeting]);
+  }, [
+    isMyTurn,
+    activeRoomState?.status,
+    activeBlockingAbility,
+    effectiveActiveBlockId,
+    powerUpTargeting,
+  ]);
 
   useEffect(() => {
     if (powerUpTargeting !== 'ICE_BLOCK' && selectedIceBlockIds.length > 0) {
@@ -2783,7 +2894,7 @@ export default function App() {
             groupEffort={activeRoomState?.groupEffort ?? null}
             wheelSpinActive={wheelSpinActive}
             activeBlockId={effectiveActiveBlockId}
-            pieceOnHandBlockId={activeRoomState?.pieceOnHandBlockId ?? null}
+            pieceOnHandBlockId={effectivePieceOnHandBlockId}
             powerUpTargeting={powerUpTargeting}
             selectedIceBlockIds={selectedIceBlockIds}
             burningBlockId={effectiveBurningBlockId}
@@ -2791,7 +2902,7 @@ export default function App() {
             blinkPlaceArmed={effectiveBlinkPlaceArmed}
             smokeScreenActive={Boolean(activeRoomState?.activeTurnSmokeScreen)}
             activeZoneCall={activeRoomState?.activeTurnZoneCall ?? null}
-            loosestPingBlockId={loosestPingBlockId}
+            loosestPingBlockId={effectiveLoosestPingBlockId}
             shimWedges={activeRoomState?.shimWedges ?? []}
             pigeonLanding={activeRoomState?.pigeonLanding ?? null}
             discoFeverActive={discoFeverActive}
@@ -2835,8 +2946,7 @@ export default function App() {
           muted={muted}
           onToggleMute={handleToggleMute}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
-          onSetOnlineRulesMode={handleSetOnlineRulesMode}
-          onSetOnlinePresetMode={handleSetOnlinePresetMode}
+          onSetOnlineGameMode={handleSetOnlineGameMode}
           onSetOnlineCustomConfig={handleSetOnlineCustomConfig}
           onCreateOnlineRoom={handleCreateOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
@@ -2858,6 +2968,7 @@ export default function App() {
           emoteMuted={emoteMuted}
           powerUpTargeting={powerUpTargeting}
           selectedIceBlockIds={selectedIceBlockIds}
+          loosestPingActive={effectiveLoosestPingBlockId !== null}
           onSelectZoneCall={handleSelectZoneCall}
           onTogglePowerUpTargeting={() => {
             const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
@@ -2868,7 +2979,8 @@ export default function App() {
             if (
               activeRoomState.status !== 'PLAYING' ||
               activeRoomState.powerUpsEnabled === false ||
-              !myPlayer?.powerUp
+              !myPlayer?.powerUp ||
+              Boolean(activeBlockingAbility)
             ) {
               setPowerUpTargeting(null);
               setSelectedIceBlockIds([]);

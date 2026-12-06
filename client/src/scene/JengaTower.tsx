@@ -610,6 +610,19 @@ function TowerPhysicsContent({
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
   const lastCoopDragSentAtRef = useRef<number>(0);
   const bouncyBounceCooldownRef = useRef<Map<number, number>>(new Map());
+  const placementWatchdogRef = useRef<number | null>(null);
+  const hostCoopClearanceRef = useRef<
+    Map<
+      string,
+      {
+        blockId: number;
+        clearedOutward: boolean;
+        clearedTop: boolean;
+        outwardDir: THREE.Vector2;
+        startY: number;
+      }
+    >
+  >(new Map());
   const pendingCoopPlacementsRef = useRef<
     Map<
       string,
@@ -679,6 +692,17 @@ function TowerPhysicsContent({
     return set;
   }, [isGroupEffort, groupEffort]);
 
+  const groupEffortPieceOnHandIds = useMemo(() => {
+    const set = new Set<number>();
+    if (!isGroupEffort || !groupEffort) return set;
+    for (const ps of Object.values(groupEffort.playerStates)) {
+      if (!ps.completedRound && ps.pieceOnHandBlockId !== null && ps.pieceOnHandBlockId !== undefined) {
+        set.add(ps.pieceOnHandBlockId);
+      }
+    }
+    return set;
+  }, [isGroupEffort, groupEffort]);
+
   const validTopSlots = useMemo(
     () =>
       getValidTopPlacements(
@@ -694,13 +718,14 @@ function TowerPhysicsContent({
       if (
         !b.isRemoved &&
         b.id !== pieceOnHandBlockId &&
+        !groupEffortPieceOnHandIds.has(b.id) &&
         b.layer > maxLayer
       ) {
         maxLayer = b.layer;
       }
     }
     return (maxLayer + 1) * BLOCK_HEIGHT;
-  }, [blocks, pieceOnHandBlockId]);
+  }, [blocks, pieceOnHandBlockId, groupEffortPieceOnHandIds]);
 
   useEffect(() => {
     collapseReportedRef.current = false;
@@ -709,7 +734,12 @@ function TowerPhysicsContent({
     dragSessionRef.current = null;
     stashedOrientationRef.current = null;
     pendingPlacementRef.current = null;
+    if (placementWatchdogRef.current !== null) {
+      window.clearTimeout(placementWatchdogRef.current);
+      placementWatchdogRef.current = null;
+    }
     pendingCoopPlacementsRef.current.clear();
+    hostCoopClearanceRef.current.clear();
     remoteCoopDragsRef?.current.clear();
     if (pendingCoopReleasesRef) pendingCoopReleasesRef.current.length = 0;
     karateFlickRef.current = null;
@@ -906,6 +936,9 @@ function TowerPhysicsContent({
       }
       if (mirageCollapseTimeoutRef.current !== null) {
         window.clearTimeout(mirageCollapseTimeoutRef.current);
+      }
+      if (placementWatchdogRef.current !== null) {
+        window.clearTimeout(placementWatchdogRef.current);
       }
     };
   }, []);
@@ -1278,6 +1311,108 @@ function TowerPhysicsContent({
     [blocks, validTopSlots]
   );
 
+  const commitPendingPlacementNow = useCallback(
+    (
+      pend: NonNullable<typeof pendingPlacementRef.current>,
+      commitFn: (
+        blockId: number,
+        finalTransform: { position: Vec3; quaternion: Quat },
+        targetLayer: number,
+        targetSlot: number,
+        supportBlockIds: number[]
+      ) => void
+    ) => {
+      const placedBody = getLiveBody(pend.blockId);
+      let pos: Vec3 = pend.dropPos;
+      let quat: Quat = [
+        pend.finalQuat.x,
+        pend.finalQuat.y,
+        pend.finalQuat.z,
+        pend.finalQuat.w,
+      ];
+      const supportBlockIds: number[] = [];
+
+      if (placedBody) {
+        try {
+          const t = placedBody.translation();
+          const r = placedBody.rotation();
+          pos = [t.x, t.y, t.z];
+          quat = [r.x, r.y, r.z, r.w];
+          tempQuatA.set(r.x, r.y, r.z, r.w);
+          const placedExt = getWorldHalfExtents(tempQuatA);
+          const placedBottomY = t.y - placedExt.hy;
+          for (const other of blocks) {
+            if (other.id === pend.blockId || other.isRemoved) continue;
+            const otherBody = getLiveBody(other.id);
+            if (!otherBody) continue;
+            try {
+              const ot = otherBody.translation();
+              const orot = otherBody.rotation();
+              tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
+              const otherExt = getWorldHalfExtents(tempQuatB);
+              const otherTopY = ot.y + otherExt.hy;
+              if (Math.abs(otherTopY - placedBottomY) > 0.35) continue;
+              const ox = placedExt.hx + otherExt.hx - Math.abs(t.x - ot.x);
+              const oz = placedExt.hz + otherExt.hz - Math.abs(t.z - ot.z);
+              if (ox > 0.02 && oz > 0.02) {
+                supportBlockIds.push(other.id);
+              }
+            } catch {
+              bodyRefs.current.delete(other.id);
+            }
+          }
+        } catch {
+          bodyRefs.current.delete(pend.blockId);
+        }
+      }
+
+      commitFn(
+        pend.blockId,
+        { position: pos, quaternion: quat },
+        pend.layer,
+        pend.slot,
+        supportBlockIds
+      );
+    },
+    [blocks, getLiveBody, tempQuatA, tempQuatB]
+  );
+
+  // Background-safe watchdog so dropped blocks STILL register even if requestAnimationFrame is throttled while unfocused
+  const schedulePlacementWatchdog = useCallback(
+    (delayMs: number) => {
+      if (placementWatchdogRef.current !== null) {
+        window.clearTimeout(placementWatchdogRef.current);
+      }
+      placementWatchdogRef.current = window.setTimeout(() => {
+        placementWatchdogRef.current = null;
+        const pend = pendingPlacementRef.current;
+        if (!pend || status !== 'PLAYING' || !isLocalSimulator || collapseReportedRef.current) {
+          return;
+        }
+        pendingPlacementRef.current = null;
+        commitPendingPlacementNow(pend, onPlaceBlock);
+      }, delayMs);
+    },
+    [status, isLocalSimulator, commitPendingPlacementNow, onPlaceBlock]
+  );
+
+  // Host watchdog for remote Group Effort teammates' dropped blocks when Host window is unfocused
+  useEffect(() => {
+    if (!isLocalSimulator || !isGroupEffort || status !== 'PLAYING') return;
+    const interval = window.setInterval(() => {
+      const nowMs = performance.now();
+      for (const [remotePlayerId, pend] of pendingCoopPlacementsRef.current.entries()) {
+        if (nowMs - pend.releasedAt >= 1500) {
+          pendingCoopPlacementsRef.current.delete(remotePlayerId);
+          commitPendingPlacementNow(pend, (bid, transform, layer, slot, supports) => {
+            onCoopPlayerPlaced?.(remotePlayerId, bid, transform, layer, slot, supports);
+          });
+        }
+      }
+    }, 450);
+    return () => window.clearInterval(interval);
+  }, [isLocalSimulator, isGroupEffort, status, commitPendingPlacementNow, onCoopPlayerPlaced]);
+
   const performBlinkPlace = useCallback(
     (
       blockId: number,
@@ -1367,6 +1502,7 @@ function TowerPhysicsContent({
         blinkAttempt: attemptNumber,
         blinkCandidates: candidates,
       };
+      schedulePlacementWatchdog(2400);
     },
     [
       buildBlinkCandidates,
@@ -1377,6 +1513,7 @@ function TowerPhysicsContent({
       myPlayerId,
       onBlinkPlaceFallback,
       onCoopPlaceRequest,
+      schedulePlacementWatchdog,
     ]
   );
 
@@ -1529,6 +1666,7 @@ function TowerPhysicsContent({
           releasedAt: performance.now(),
           stillSince: null,
         };
+        schedulePlacementWatchdog(1400);
         return;
       }
     }
@@ -1572,6 +1710,7 @@ function TowerPhysicsContent({
     myPlayerId,
     onCoopPlaceRequest,
     onPlaceBlock,
+    schedulePlacementWatchdog,
     validTopSlots,
   ]);
 
@@ -1626,6 +1765,9 @@ function TowerPhysicsContent({
 
     const onWindowBlur = () => {
       keysPressedRef.current.clear();
+      if (dragSessionRef.current) {
+        finishRelease();
+      }
     };
 
     const onContextMenu = (e: MouseEvent) => {
@@ -1988,6 +2130,7 @@ function TowerPhysicsContent({
         dragBlockId === blockId ||
         stashedBlockId === blockId ||
         pieceOnHandBlockId === blockId ||
+        groupEffortPieceOnHandIds.has(blockId) ||
         karateFlickRef.current?.blockId === blockId ||
         karateFlickRemovedIdsRef.current.has(blockId) ||
         (pendingPlacementRef.current?.isBlink &&
@@ -2011,6 +2154,7 @@ function TowerPhysicsContent({
       dragBlockId,
       stashedBlockId,
       pieceOnHandBlockId,
+      groupEffortPieceOnHandIds,
       blocks,
       triggerCollapseOnce,
     ]
@@ -2094,11 +2238,31 @@ function TowerPhysicsContent({
                 true
               );
             } else {
-              // Non-host kinematic local preview + 30Hz stream to Host physics simulator
+              // Non-host kinematic local preview + 30Hz stream to Host physics simulator.
+              // Clamp preview lead against Host's actual physics body so non-host feels real friction
+              // and never prematurely transitions to PLACING while the real block is still inside the tower!
+              const hostFrame = remotePhysicsFrames.current.get(session.blockId);
+              const clampedTarget = targetPos.clone();
+              if (hostFrame) {
+                const hostAxisDist =
+                  hostFrame.pos.x * session.pullAxis.x + hostFrame.pos.z * session.pullAxis.z;
+                const desiredAxisDist =
+                  clampedTarget.x * session.pullAxis.x + clampedTarget.z * session.pullAxis.z;
+                const deltaAxis = desiredAxisDist - hostAxisDist;
+                const maxLead = 1.15;
+                if (Math.abs(deltaAxis) > maxLead) {
+                  const limitedAxis = hostAxisDist + Math.sign(deltaAxis) * maxLead;
+                  clampedTarget.addScaledVector(
+                    session.pullAxis,
+                    limitedAxis - desiredAxisDist
+                  );
+                }
+              }
+
               const stepAlpha = 1 - Math.exp(-16 * Math.min(delta, 0.05));
-              const nextX = THREE.MathUtils.lerp(cur.x, targetPos.x + tremorX * 0.4, stepAlpha);
+              const nextX = THREE.MathUtils.lerp(cur.x, clampedTarget.x + tremorX * 0.4, stepAlpha);
               const nextY = THREE.MathUtils.lerp(cur.y, session.startBlockPos.y + tremorY * 0.25, stepAlpha);
-              const nextZ = THREE.MathUtils.lerp(cur.z, targetPos.z + tremorZ * 0.4, stepAlpha);
+              const nextZ = THREE.MathUtils.lerp(cur.z, clampedTarget.z + tremorZ * 0.4, stepAlpha);
               body.setNextKinematicTranslation({ x: nextX, y: nextY, z: nextZ });
               const curR = body.rotation();
               const nowMs = performance.now();
@@ -2135,8 +2299,16 @@ function TowerPhysicsContent({
             }
 
             // Transition to PLACING (or instant Blink Place) once the 4.5-unit brick is pulled clear of the tower
-            const axisDist = cur.x * session.pullAxis.x + cur.z * session.pullAxis.z;
-            if (Math.abs(axisDist) > 5.35) {
+            // For non-host Group Effort, also verify the Host's actual physics body has cleared the tower!
+            const hostFrameForClear = !isLocalSimulator
+              ? remotePhysicsFrames.current.get(session.blockId)
+              : null;
+            const effectiveAxisDist = hostFrameForClear
+              ? hostFrameForClear.pos.x * session.pullAxis.x +
+                hostFrameForClear.pos.z * session.pullAxis.z
+              : cur.x * session.pullAxis.x + cur.z * session.pullAxis.z;
+            if (Math.abs(effectiveAxisDist) > 5.35) {
+              const axisDist = effectiveAxisDist;
               soundEngine.stopSlide();
               if (easyExtractActive) {
                 setEasyExtractClearedLocally(true);
@@ -2207,11 +2379,11 @@ function TowerPhysicsContent({
             }
 
             const cur = body.translation();
-            const radial = Math.hypot(cur.x, cur.z);
             const radialFromCenter = Math.hypot(hitPoint.x, hitPoint.z);
 
-            // Latch top clearance once lifted cleanly so hovering never oscillates up/down
-            if (!session.hasClearedTop && (cur.y >= baseSlotY - 0.15 || radial <= 4.0)) {
+            // ONLY latch top clearance once the block has genuinely risen above the top layer!
+            // Never allow moving horizontally inward while still below the tower top.
+            if (!session.hasClearedTop && cur.y >= baseSlotY - 0.15) {
               session.hasClearedTop = true;
             }
 
@@ -2224,8 +2396,18 @@ function TowerPhysicsContent({
             let targetZ: number;
             let targetY: number;
 
-            if (!session.hasClearedTop && radial > 3.6 && session.stagePoint) {
+            if (!session.hasClearedTop) {
               // Lift straight up outside the tower in open air before moving inward over the top
+              if (!session.stagePoint) {
+                const safeDirX = Math.hypot(cur.x, cur.z) > 0.2 ? cur.x : 1;
+                const safeDirZ = Math.hypot(cur.x, cur.z) > 0.2 ? cur.z : 0;
+                const len = Math.hypot(safeDirX, safeDirZ);
+                session.stagePoint = new THREE.Vector3(
+                  (safeDirX / len) * 6.0,
+                  cur.y,
+                  (safeDirZ / len) * 6.0
+                );
+              }
               targetX = session.stagePoint.x;
               targetZ = session.stagePoint.z;
               targetY = topY + 0.65;
@@ -2417,6 +2599,52 @@ function TowerPhysicsContent({
           if (!remoteBody) continue;
           try {
             remoteBody.wakeUp();
+            const cur = remoteBody.translation();
+            const curRadial = Math.hypot(cur.x, cur.z);
+            let clearance = hostCoopClearanceRef.current.get(remotePlayerId);
+            if (!clearance || clearance.blockId !== drag.blockId) {
+              const isSpawnedInHand = groupEffortPieceOnHandIds.has(drag.blockId);
+              const dirX = Math.hypot(drag.position[0], drag.position[2]) > 0.25 ? drag.position[0] : cur.x || 1;
+              const dirZ = Math.hypot(drag.position[0], drag.position[2]) > 0.25 ? drag.position[2] : cur.z || 0;
+              const dirLen = Math.hypot(dirX, dirZ) || 1;
+              clearance = {
+                blockId: drag.blockId,
+                clearedOutward: isSpawnedInHand || curRadial >= 4.95,
+                clearedTop: isSpawnedInHand || (curRadial >= 4.95 && cur.y >= towerTopY + 0.1),
+                outwardDir: new THREE.Vector2(dirX / dirLen, dirZ / dirLen),
+                startY: cur.y,
+              };
+              hostCoopClearanceRef.current.set(remotePlayerId, clearance);
+            }
+
+            if (curRadial >= 4.95) {
+              clearance.clearedOutward = true;
+              const len = Math.hypot(cur.x, cur.z) || 1;
+              clearance.outwardDir.set(cur.x / len, cur.z / len);
+            }
+            if (clearance.clearedOutward && cur.y >= towerTopY + 0.1) {
+              clearance.clearedTop = true;
+            }
+
+            let safeTargetX = drag.position[0];
+            let safeTargetY = drag.position[1];
+            let safeTargetZ = drag.position[2];
+
+            if (drag.phase === 'PULLING' || !clearance.clearedOutward) {
+              // Stage 1: NEVER lift upward while the real Host physics body is still inside the tower!
+              safeTargetY = clearance.startY;
+              if (drag.phase === 'PLACING' && !clearance.clearedOutward) {
+                // Keep sliding strictly horizontally outward along the pull axis until clear of the tower
+                safeTargetX = clearance.outwardDir.x * 5.8;
+                safeTargetZ = clearance.outwardDir.y * 5.8;
+              }
+            } else if (!clearance.clearedTop) {
+              // Stage 2: Lift straight UP outside the tower (radial >= 5.6) before allowing horizontal movement over the top!
+              safeTargetX = clearance.outwardDir.x * 5.85;
+              safeTargetZ = clearance.outwardDir.y * 5.85;
+              safeTargetY = Math.max(drag.position[1], towerTopY + 0.75);
+            }
+
             tempQuatA.set(
               drag.quaternion[0],
               drag.quaternion[1],
@@ -2425,11 +2653,11 @@ function TowerPhysicsContent({
             );
             driveBodyTowardPose(
               remoteBody,
-              drag.position[0],
-              drag.position[1],
-              drag.position[2],
+              safeTargetX,
+              safeTargetY,
+              safeTargetZ,
               tempQuatA,
-              drag.phase === 'PULLING' ? 9 : 14
+              drag.phase === 'PULLING' || !clearance.clearedOutward ? 9 : 14
             );
           } catch {
             bodyRefs.current.delete(drag.blockId);
@@ -2441,6 +2669,7 @@ function TowerPhysicsContent({
         const queued = pendingCoopReleasesRef.current.splice(0, pendingCoopReleasesRef.current.length);
         for (const req of queued) {
           remoteCoopDragsRef?.current.delete(req.playerId);
+          hostCoopClearanceRef.current.delete(req.playerId);
           const reqBody = getLiveBody(req.blockId);
           if (!reqBody) continue;
           try {
@@ -2728,6 +2957,10 @@ function TowerPhysicsContent({
             }
 
             pendingPlacementRef.current = null;
+            if (placementWatchdogRef.current !== null) {
+              window.clearTimeout(placementWatchdogRef.current);
+              placementWatchdogRef.current = null;
+            }
             onPlaceBlock(
               pending.blockId,
               {
@@ -2809,14 +3042,14 @@ function TowerPhysicsContent({
             if (otherT.y < oiledSurfaceY - BLOCK_HEIGHT * 0.65) continue;
             const ov = otherBody.linvel();
             const speed = Math.hypot(ov.x, ov.z);
-            if (speed > 0.06 && speed < 1.45) {
+            if (speed > 0.18 && speed < 0.72) {
               otherBody.wakeUp();
-              otherBody.setLinvel({ x: ov.x * 1.022, y: ov.y, z: ov.z * 1.022 }, true);
-            } else if (speed <= 0.06 && otherT.y > oiledSurfaceY + 0.05) {
+              otherBody.setLinvel({ x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 }, true);
+            } else if (speed <= 0.12 && otherT.y > oiledSurfaceY + 0.05) {
               const offsetDist = Math.hypot(otherT.x, otherT.z);
-              if (offsetDist > 0.14) {
+              if (offsetDist > 0.65) {
                 otherBody.wakeUp();
-                const push = 0.042;
+                const push = 0.006;
                 otherBody.setLinvel(
                   {
                     x: ov.x + (otherT.x / offsetDist) * push,
@@ -2877,17 +3110,17 @@ function TowerPhysicsContent({
               const ov = otherBody.linvel();
               const speed = Math.hypot(ov.x, ov.z);
               if (isPoopSurface) {
-                // Slick pigeon poop splat: blocks placed or resting on it visibly slide off if slightly off-balance
-                if (speed > 0.09 && speed < 1.35) {
+                // Mildly slippery pigeon poop splat: blocks placed sloppily or far off-center glide gently
+                if (speed > 0.2 && speed < 0.68) {
                   otherBody.wakeUp();
-                  otherBody.setLinvel({ x: ov.x * 1.015, y: ov.y, z: ov.z * 1.015 }, true);
-                } else if (speed <= 0.09) {
+                  otherBody.setLinvel({ x: ov.x * 1.003, y: ov.y, z: ov.z * 1.003 }, true);
+                } else if (speed <= 0.12) {
                   const dx = otherT.x - iceT.x;
                   const dz = otherT.z - iceT.z;
                   const offsetDist = Math.hypot(dx, dz);
-                  if (offsetDist > 0.18) {
+                  if (offsetDist > 0.72) {
                     otherBody.wakeUp();
-                    const push = 0.035;
+                    const push = 0.005;
                     otherBody.setLinvel(
                       {
                         x: ov.x + (dx / offsetDist) * push,
@@ -2936,6 +3169,7 @@ function TowerPhysicsContent({
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
           block.id === pieceOnHandBlockId ||
+          groupEffortPieceOnHandIds.has(block.id) ||
           heldByRemoteCoop ||
           karateFlickRef.current?.blockId === block.id ||
           karateFlickRemovedIdsRef.current.has(block.id) ||
@@ -3161,7 +3395,7 @@ function TowerPhysicsContent({
         <ShimWedgeMesh key={`${matchResetVersion}-shim-${wedge.id}`} wedge={wedge} />
       ))}
 
-      {pigeonLanding && (status === 'PLAYING' || status === 'SETTLING') && (
+      {!wheelSpinActive && pigeonLanding && (status === 'PLAYING' || status === 'SETTLING') && (
         <PlumpPigeonMesh
           key={`${matchResetVersion}-pigeon-${pigeonLanding.id}`}
           pigeon={pigeonLanding}
@@ -3193,7 +3427,7 @@ function TowerPhysicsContent({
         />
       )}
 
-      {babyOilPuddle && (status === 'PLAYING' || status === 'SETTLING') && (
+      {!wheelSpinActive && babyOilPuddle && (status === 'PLAYING' || status === 'SETTLING') && (
         <BabyOilEffect3D
           key={`${matchResetVersion}-babyoil-${babyOilPuddle.id}`}
           puddle={babyOilPuddle}
