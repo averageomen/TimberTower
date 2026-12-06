@@ -15,6 +15,7 @@ interface JengaBlockProps {
   block: BlockState;
   isDynamic: boolean;
   isAnchoredByEasyExtract?: boolean;
+  isLockedOutByTremor?: boolean;
   isHovered: boolean;
   isRemoteHovered: boolean;
   isIllegalHover: boolean;
@@ -33,6 +34,7 @@ export function JengaBlock({
   block,
   isDynamic,
   isAnchoredByEasyExtract = false,
+  isLockedOutByTremor = false,
   isHovered,
   isRemoteHovered,
   isIllegalHover,
@@ -101,6 +103,10 @@ export function JengaBlock({
     tintColor = '#ddd6fe';
     emissive = '#8b5cf6';
     emissiveIntensity = 0.6;
+  } else if (isLockedOutByTremor) {
+    tintColor = '#3a3029';
+    emissive = '#0a0705';
+    emissiveIntensity = 0;
   } else if (isIceBlock) {
     tintColor = '#67e8f9';
     emissive = '#0284c7';
@@ -210,7 +216,17 @@ export function JengaBlock({
           bumpMap={maps.bumpMap}
           bumpScale={0.012}
           roughnessMap={maps.roughnessMap}
-          roughness={isIceBlock ? 0.08 : isHeavy ? 0.28 : isGlued ? 0.22 : 0.62}
+          roughness={
+            isLockedOutByTremor
+              ? 0.88
+              : isIceBlock
+                ? 0.08
+                : isHeavy
+                  ? 0.28
+                  : isGlued
+                    ? 0.22
+                    : 0.62
+          }
           metalness={isIceBlock ? 0.35 : isHeavy ? 0.78 : 0.03}
           color={tintColor}
           emissive={emissive}
@@ -287,7 +303,11 @@ export function JengaBlock({
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
-            {isGlued ? 'Superglued in place' : 'Cannot pull from top layer'}
+            {isGlued
+              ? 'Superglued in place'
+              : isLockedOutByTremor
+                ? '🌋 Tremor Bluff: Bottom 5 layers only'
+                : 'Cannot pull from top layer'}
           </div>
         </Html>
       )}

@@ -23,7 +23,7 @@ const WEDGE_STYLES: Record<
     color: '#0891b2',
     stroke: '#67e8f9',
     shortLabel: 'Ice Block',
-    effectHint: 'A random tower block just froze slippery!',
+    effectHint: 'A top-layer block just froze slippery!',
   },
   BURNING_HAND: {
     color: '#ea580c',

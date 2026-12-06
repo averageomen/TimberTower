@@ -30,7 +30,6 @@ export const GROUP_EFFORT_DEBUFFS: readonly GroupEffortDebuff[] = [
 export const GROUP_EFFORT_HELPFUL_POWER_UPS: readonly PowerUpType[] = [
   'EASY_EXTRACT',
   'BLINK_PLACE',
-  'RETURN_RECEIPT',
 ];
 
 export interface GroupEffortPlayerState {
@@ -821,15 +820,28 @@ export function rollGroupEffortRound(params: {
     };
 
     if (debuff === 'ICE_BLOCK') {
-      const iceCandidates = nextBlocks.filter(
+      const topLayerIceCandidates = nextBlocks.filter(
         (b) =>
           !b.isRemoved &&
+          b.layer === highestLayer &&
           !b.effect &&
-          !b.isGlued &&
-          isBlockSelectable(nextBlocks, b.id)
+          !b.isGlued
       );
-      if (iceCandidates.length > 0) {
-        const picked = iceCandidates[Math.floor(Math.random() * iceCandidates.length)];
+      const fallbackTopCandidates =
+        topLayerIceCandidates.length > 0
+          ? topLayerIceCandidates
+          : (() => {
+              const unfrozen = nextBlocks.filter(
+                (b) => !b.isRemoved && !b.effect && !b.isGlued
+              );
+              if (unfrozen.length === 0) return [];
+              const maxUnfrozenLayer = Math.max(...unfrozen.map((b) => b.layer));
+              return unfrozen.filter((b) => b.layer === maxUnfrozenLayer);
+            })();
+
+      if (fallbackTopCandidates.length > 0) {
+        const picked =
+          fallbackTopCandidates[Math.floor(Math.random() * fallbackTopCandidates.length)];
         nextBlocks = nextBlocks.map((b) =>
           b.id === picked.id
             ? {
@@ -840,7 +852,9 @@ export function rollGroupEffortRound(params: {
               }
             : b
         );
-        announcements.push(`🧊 ${player.name}'s wheel froze Block #${picked.id + 1}!`);
+        announcements.push(
+          `🧊 ${player.name}'s wheel froze top-layer Block #${picked.id + 1}!`
+        );
       } else {
         announcements.push(`🧊 ${player.name} spun Ice Block!`);
       }

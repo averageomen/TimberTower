@@ -16,9 +16,11 @@ import {
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
   BLOCK_WIDTH,
+  BLOCKS_PER_LAYER,
   BlockState,
   CompactBlockTuple,
   CoopPlaceRequestPayload,
+  getHighestOccupiedLayer,
   getValidTopPlacements,
   GroupEffortState,
   isBlockSelectable,
@@ -395,9 +397,18 @@ function MirageBlockMesh({
   canGrab: boolean;
   onGrab: () => void;
 }) {
+  const { gl } = useThree();
   const bodyRef = useRef<RapierRigidBody | null>(null);
   const yankedAppliedRef = useRef(false);
   const [hovered, setHovered] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (gl.domElement.style.cursor === 'grab') {
+        gl.domElement.style.cursor = 'auto';
+      }
+    };
+  }, [gl.domElement]);
 
   // Match real JengaBlock wood maps & apply only a very subtle tint shift so it blends in seamlessly
   const woodMaps = useMemo(() => getBlockWoodMaps(mirage.id % 6), [mirage.id]);
@@ -459,13 +470,13 @@ function MirageBlockMesh({
           e.stopPropagation();
           if (!canGrab) return;
           setHovered(true);
-          document.body.style.cursor = 'grab';
+          gl.domElement.style.cursor = 'grab';
           soundEngine.playHover(true, 'WOOD');
         }}
         onPointerOut={(e) => {
           e.stopPropagation();
           setHovered(false);
-          document.body.style.cursor = 'auto';
+          gl.domElement.style.cursor = 'auto';
         }}
         onPointerDown={(e) => {
           e.stopPropagation();
@@ -2568,7 +2579,7 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1c. Tremor Bluff mild earthquake simulation + subtle camera shake
+    // 1c. Tremor Bluff real seismic tower shake + subtle camera rattle
     const nowPerf = performance.now();
     if (nowPerf < quakeUntilRef.current && (status === 'PLAYING' || status === 'SETTLING')) {
       const remaining = quakeUntilRef.current - nowPerf;
@@ -2578,8 +2589,6 @@ function TowerPhysicsContent({
 
       if (isLocalSimulator && !isEasyExtractAnchoring) {
         const dtQuake = Math.min(delta, 0.05);
-        const qx = (Math.sin(qTime * 34) * 0.65 + Math.cos(qTime * 51) * 0.35) * envelope;
-        const qz = (Math.cos(qTime * 31) * 0.65 + Math.sin(qTime * 47) * 0.35) * envelope;
         for (const block of blocks) {
           if (
             block.isRemoved ||
@@ -2593,13 +2602,34 @@ function TowerPhysicsContent({
           if (!b) continue;
           try {
             b.wakeUp();
-            // Mild horizontal rattle (stronger slightly higher up to make the tower visibly sway & test stability)
-            const heightFactor = 0.55 + Math.min(1.1, block.layer / 18) * 0.65;
+            // Lower-frequency seismic shear waves ripple up the tower so friction is actually overcome
+            // and the blocks visibly sway, shift, and clack while sturdy towers still survive.
+            const layerPhase = block.layer * 0.22 + (block.id % 3) * 0.14;
+            const qx =
+              (Math.sin(qTime * 11.5 + layerPhase) * 0.72 +
+                Math.cos(qTime * 17.3 - layerPhase) * 0.28) *
+              envelope;
+            const qz =
+              (Math.cos(qTime * 9.8 + layerPhase) * 0.72 +
+                Math.sin(qTime * 15.7 + layerPhase) * 0.28) *
+              envelope;
+            const heightFactor =
+              block.layer === 0
+                ? 0.25
+                : 0.7 + Math.min(1.4, block.layer / 12) * 0.9;
             b.applyImpulse(
               {
-                x: qx * 1.35 * heightFactor * dtQuake,
-                y: Math.sin(qTime * 43 + block.id) * 0.22 * envelope * dtQuake,
-                z: qz * 1.35 * heightFactor * dtQuake,
+                x: qx * 5.4 * heightFactor * dtQuake,
+                y: Math.sin(qTime * 22 + block.id) * 0.85 * envelope * dtQuake,
+                z: qz * 5.4 * heightFactor * dtQuake,
+              },
+              true
+            );
+            b.applyTorqueImpulse(
+              {
+                x: qz * 0.32 * heightFactor * dtQuake,
+                y: Math.sin(qTime * 14 + block.id) * 0.22 * envelope * dtQuake,
+                z: -qx * 0.32 * heightFactor * dtQuake,
               },
               true
             );
@@ -2610,8 +2640,8 @@ function TowerPhysicsContent({
       }
 
       if (controlsRef.current) {
-        camera.position.x += Math.sin(qTime * 48) * 0.055 * envelope;
-        camera.position.y += Math.cos(qTime * 54) * 0.035 * envelope;
+        camera.position.x += Math.sin(qTime * 36) * 0.032 * envelope;
+        camera.position.y += Math.cos(qTime * 42) * 0.02 * envelope;
       }
     }
 
@@ -2950,6 +2980,14 @@ function TowerPhysicsContent({
 
       {(() => {
         const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');
+        const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
+        const maxLegalLayer =
+          countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
+        const hasSelectableBottomFive =
+          bottomFiveOnly &&
+          blocks.some(
+            (b) => !b.isRemoved && !b.isGlued && b.layer <= 4 && b.layer <= maxLegalLayer
+          );
 
         return blocks
           .filter((block) => !block.isRemoved)
@@ -2969,12 +3007,22 @@ function TowerPhysicsContent({
             block.id !== activeBlockId &&
             !groupEffortLockedByOthers.has(block.id);
 
+          const isLockedOutByTremor =
+            bottomFiveOnly &&
+            hasSelectableBottomFive &&
+            status === 'PLAYING' &&
+            block.layer > 4 &&
+            block.id !== activeBlockId &&
+            block.id !== dragBlockId &&
+            block.id !== stashedBlockId;
+
           return (
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
               block={block}
               isDynamic={isLocalSimulator && !isAnchoredHere}
               isAnchoredByEasyExtract={isAnchoredHere}
+              isLockedOutByTremor={isLockedOutByTremor}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}

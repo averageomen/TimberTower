@@ -329,7 +329,7 @@ function GameModePanel({
           <ul className="mt-1 space-y-0.5 text-[10.5px] text-emerald-100/80">
             <li>• Everyone plays at once — stack all teammates&apos; blocks to settle &amp; advance the round.</li>
             <li>• Each player spins a random debuff wheel: 🧊 Ice, 🔥 Burning Hand, ⚓ Lead, 🧴 Superglue, or 👻 Mirage.</li>
-            <li>• Mystery <span className="font-bold text-amber-300">?</span> blocks drop helpful co-op power-ups (🔒 Easy Extract, ⚡ Blink Place, ↩️ Return Receipt).</li>
+            <li>• Mystery <span className="font-bold text-amber-300">?</span> blocks drop helpful co-op power-ups (🔒 Easy Extract, ⚡ Blink Place).</li>
             <li>• If any player fails or topples the tower, everyone loses — chase the highest tower &amp; rounds survived!</li>
           </ul>
         </div>

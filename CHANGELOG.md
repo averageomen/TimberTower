@@ -1,5 +1,12 @@
 # Timber Stack Changelog
 
+## v1.0.23
+### Balance, Visual Polish & Fixes
+- **Tremor Bluff Buff & Visual Indicator**: Upgraded Tremor Bluff with real seismic shear waves that physically shake and sway the tower instead of just shaking the camera, and darkened locked-out upper rows (`layer > 4`) so the next player immediately sees which bottom 5 layers are playable.
+- **Speedrun Wager Pre-Pull Rule**: Speedrun Wager can now only be activated before locking/pulling a block.
+- **Mirage Block Disguise Fix**: Mirage Blocks now display the exact same open-hand grab cursor as real blocks when hovered.
+- **Group Effort Adjustments**: Ice Block wheel spins now freeze blocks on the top layer only, and Return Receipt has been removed from Group Effort's `?` block pool (keeping Easy Extract & Blink Place).
+
 ## v1.0.22
 ### New Co-op Game Mode: Group Effort
 - **Simultaneous Co-op Turns**: Everyone plays at the same time to build the tower as high as possible — once every teammate stacks their block, the tower settles for 3s and advances to the next round.

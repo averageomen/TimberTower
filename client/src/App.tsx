@@ -1408,8 +1408,9 @@ export default function App() {
         }
 
         if (powerUp === 'SPEEDRUN_WAGER') {
+          if (localRoomState.activeBlockId !== null) return;
           setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'PLAYING') return prev;
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -2457,8 +2458,10 @@ export default function App() {
               return;
             }
             if (
-              myPlayer.powerUp === 'KARATE_FLICK' &&
-              activeRoomState.activeBlockId !== null
+              (myPlayer.powerUp === 'KARATE_FLICK' ||
+                myPlayer.powerUp === 'EASY_EXTRACT' ||
+                myPlayer.powerUp === 'SPEEDRUN_WAGER') &&
+              effectiveActiveBlockId !== null
             ) {
               setPowerUpTargeting(null);
               return;

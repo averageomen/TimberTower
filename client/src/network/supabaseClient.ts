@@ -2815,6 +2815,10 @@ class SupabaseRoomController {
     }
 
     if (powerUp === 'SPEEDRUN_WAGER') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Speedrun Wager can only be activated before pulling a block.');
+        return;
+      }
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,

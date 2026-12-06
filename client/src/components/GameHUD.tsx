@@ -746,7 +746,9 @@ export function GameHUD({
                 (myPowerUp === 'RETURN_RECEIPT' || myPowerUp === 'BLINK_PLACE') &&
                 myActiveBlockId === null;
               const requiresUnpulledBlock =
-                (myPowerUp === 'KARATE_FLICK' || myPowerUp === 'EASY_EXTRACT') &&
+                (myPowerUp === 'KARATE_FLICK' ||
+                  myPowerUp === 'EASY_EXTRACT' ||
+                  myPowerUp === 'SPEEDRUN_WAGER') &&
                 myActiveBlockId !== null;
               const needsEmptyGap =
                 myPowerUp === 'MIRAGE_BLOCK' && findEmptyGapSlot(roomState.blocks) === null;
