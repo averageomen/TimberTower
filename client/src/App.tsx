@@ -18,9 +18,13 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   CompactBlockTuple,
+  createDefaultCustomConfig,
   createInitialBlocks,
+  CustomGameConfig,
+  DEFAULT_POWER_UP_SPAWN_RATE,
   findEmptyGapSlot,
   GameMode,
+  GamePresetMode,
   GameRulesMode,
   maybeSpawnMysteryBlock,
   pickRandomPowerUp,
@@ -31,6 +35,7 @@ import {
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
   SHOT_CLOCK_TURN_DURATION_MS,
+  SPEEDRUN_WAGER_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
 } from './types';
@@ -41,6 +46,7 @@ const CLEAR_LOCAL_ABILITIES = {
   activeTurnLeadBlock: false,
   activeTurnBurningHand: false,
   activeTurnShotClock: false,
+  activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
   activeTurnBottomFiveOnly: false,
   superglueArmed: false,
@@ -51,20 +57,38 @@ const CLEAR_LOCAL_ABILITIES = {
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
+  nextTurnSpeedrunWager: false,
   nextTurnSmokeScreen: false,
   nextTurnBottomFiveOnly: false,
 } as const;
 
+function getLocalSpawnRate(state: RoomState): number {
+  const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return 0;
+  if (preset === 'CUSTOM') {
+    const enabled = state.customConfig?.enabledPowerUps ?? [];
+    if (enabled.length === 0) return 0;
+    return state.customConfig?.spawnRate ?? DEFAULT_POWER_UP_SPAWN_RATE;
+  }
+  return DEFAULT_POWER_UP_SPAWN_RATE;
+}
+
 function createLocalRoomState(
   playerNames: string[],
   rulesMode: GameRulesMode,
-  powerUpsEnabled = true
+  presetMode: GamePresetMode = 'STANDARD',
+  customConfig: CustomGameConfig = createDefaultCustomConfig()
 ): RoomState {
+  const powerUpsEnabled =
+    presetMode === 'STANDARD' ||
+    (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
   const initialBlocks = createInitialBlocks(powerUpsEnabled);
   return {
     roomId: 'LOCAL',
     status: 'PLAYING',
     rulesMode,
+    presetMode,
+    customConfig,
     powerUpsEnabled,
     players: playerNames.map((name, idx) => ({
       id: `local-${idx}`,
@@ -430,7 +454,7 @@ export default function App() {
           ? advanceBurningBlocksOnTurn(sanitizedRestore)
           : { blocks: sanitizedRestore, extinguishedCount: 0 };
         const restored = powerUpsOn
-          ? maybeSpawnMysteryBlock(burnStep.blocks)
+          ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
           : burnStep.blocks;
         const nextTurn = findNextAliveLocalIndex(updatedPlayers, prev.currentTurnIndex);
         latestLocalSimTransformsRef.current.clear();
@@ -644,19 +668,32 @@ export default function App() {
     void supabaseMultiplayer.setRulesMode(rulesMode);
   };
 
-  const handleSetOnlinePowerUpsEnabled = (enabled: boolean) => {
-    void supabaseMultiplayer.setPowerUpsEnabled(enabled);
+  const handleSetOnlinePresetMode = (presetMode: GamePresetMode) => {
+    void supabaseMultiplayer.setPresetMode(presetMode);
+  };
+
+  const handleSetOnlineCustomConfig = (customConfig: CustomGameConfig) => {
+    void supabaseMultiplayer.setCustomConfig(customConfig);
   };
 
   const handleStartLocalGame = (
     playerNames: string[],
     rulesMode: GameRulesMode,
-    powerUpsEnabled: boolean
+    presetMode: GamePresetMode,
+    customConfig: CustomGameConfig
   ) => {
     soundEngine.unlock();
     clearLocalTimers();
     latestLocalSimTransformsRef.current.clear();
     setMode('LOCAL');
+    const modeLabel =
+      presetMode === 'HOT_TOWER'
+        ? '🔥 Hot Tower'
+        : presetMode === 'CUSTOM'
+          ? '⚙️ Custom Mode'
+          : presetMode === 'CLASSIC'
+            ? '🪵 Classic Mode'
+            : '✨ Standard Mode';
     setChatMessages([
       {
         id: `local-start-${Date.now()}`,
@@ -664,14 +701,14 @@ export default function App() {
         senderName: 'Jenga Referee',
         message:
           rulesMode === 'ELIMINATION'
-            ? `Elimination Tower started with ${playerNames.join(', ')}!`
-            : `Local match started with ${playerNames.join(', ')}!`,
-        emoji: rulesMode === 'ELIMINATION' ? '💥' : '🪵',
+            ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
+            : `${modeLabel} started with ${playerNames.join(', ')}!`,
+        emoji: presetMode === 'HOT_TOWER' ? '🔥' : rulesMode === 'ELIMINATION' ? '💥' : '🪵',
         system: true,
         timestamp: Date.now(),
       },
     ]);
-    setLocalRoomState(createLocalRoomState(playerNames, rulesMode, powerUpsEnabled));
+    setLocalRoomState(createLocalRoomState(playerNames, rulesMode, presetMode, customConfig));
     setMatchResetVersion((v) => v + 1);
   };
 
@@ -691,15 +728,21 @@ export default function App() {
         const activePlayer = localRoomState.players[localRoomState.currentTurnIndex];
         const target = localRoomState.blocks.find((b) => b.id === blockId);
         const powerUpsOn = localRoomState.powerUpsEnabled !== false;
+        const isHotTower = localRoomState.presetMode === 'HOT_TOWER';
         const collected = powerUpsOn && Boolean(target?.hasMysteryPowerUp);
-        const grantedPowerUp: PowerUpType | null = collected ? pickRandomPowerUp() : null;
+        const customPool =
+          localRoomState.presetMode === 'CUSTOM'
+            ? localRoomState.customConfig?.enabledPowerUps
+            : undefined;
+        const grantedPowerUp: PowerUpType | null = collected
+          ? pickRandomPowerUp(customPool)
+          : null;
         const applyBurnCurseNow = Boolean(
-          powerUpsOn &&
-            localRoomState.activeTurnBurningHand &&
+          ((powerUpsOn && localRoomState.activeTurnBurningHand) || isHotTower) &&
             localRoomState.burningBlock?.blockId !== blockId
         );
         const startedBurn = Boolean(
-          powerUpsOn &&
+          (powerUpsOn || isHotTower) &&
             (target?.effect === 'BURN' || applyBurnCurseNow) &&
             localRoomState.burningBlock?.blockId !== blockId
         );
@@ -720,14 +763,14 @@ export default function App() {
           if (!prev || prev.status !== 'PLAYING') return prev;
           const prevTarget = prev.blocks.find((b) => b.id === blockId);
           const prevPowerUpsOn = prev.powerUpsEnabled !== false;
+          const prevHotTower = prev.presetMode === 'HOT_TOWER';
           const canCollect =
             prevPowerUpsOn && Boolean(prevTarget?.hasMysteryPowerUp) && grantedPowerUp;
           const canBurnCurse =
-            prevPowerUpsOn &&
-            Boolean(prev.activeTurnBurningHand) &&
+            ((prevPowerUpsOn && Boolean(prev.activeTurnBurningHand)) || prevHotTower) &&
             prev.burningBlock?.blockId !== blockId;
           const canBurn =
-            prevPowerUpsOn &&
+            (prevPowerUpsOn || prevHotTower) &&
             (prevTarget?.effect === 'BURN' || canBurnCurse) &&
             prev.burningBlock?.blockId !== blockId;
           const canLead =
@@ -1153,6 +1196,54 @@ export default function App() {
           return;
         }
 
+        if (powerUp === 'SPEEDRUN_WAGER') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              turnStartedAt: Date.now(),
+              turnDurationMs: SPEEDRUN_WAGER_DURATION_MS,
+              activeTurnSpeedrunWager: true,
+              nextTurnSpeedrunWager: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('SPEEDRUN_WAGER', false);
+          pushSystemMsg(
+            `⚡ HIGH-RISK GAMBIT! ${activePlayer?.name ?? 'Player'} activated Speedrun Wager — 6 SECONDS to stack or bust!`,
+            '⚡'
+          );
+          return;
+        }
+
+        if (powerUp === 'KARATE_FLICK') {
+          if (typeof blockId !== 'number') return;
+          const flickTarget = localRoomState.blocks.find((b) => b.id === blockId);
+          if (!flickTarget || flickTarget.isRemoved) return;
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              activeBlockId: blockId,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('KARATE_FLICK', false);
+          pushSystemMsg(
+            `🥋 HI-YAH! ${activePlayer?.name ?? 'Player'} unleashed a Karate Flick on Block #${blockId + 1}!`,
+            '🥋'
+          );
+          return;
+        }
+
         // Targeted ability: ICE_BLOCK
         if (typeof blockId !== 'number') return;
         const targetBlock = localRoomState.blocks.find((b) => b.id === blockId);
@@ -1296,11 +1387,12 @@ export default function App() {
               prev.lastStableBlocks
             );
             const powerUpsOn = prev.powerUpsEnabled !== false;
-            const burnStep = powerUpsOn
-              ? advanceBurningBlocksOnTurn(sanitized)
-              : { blocks: sanitized, extinguishedCount: 0 };
+            const burnStep =
+              powerUpsOn || prev.presetMode === 'HOT_TOWER'
+                ? advanceBurningBlocksOnTurn(sanitized)
+                : { blocks: sanitized, extinguishedCount: 0 };
             const settledBlocks = powerUpsOn
-              ? maybeSpawnMysteryBlock(burnStep.blocks)
+              ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
               : burnStep.blocks;
 
             const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
@@ -1314,7 +1406,10 @@ export default function App() {
               doublePullRemainderMsg = `✌️ Double Pull! ${curName} must extract & stack ${remainingPulls - 1} more block!`;
             }
 
-            const applyShotClockNext = !continueSamePlayer && Boolean(prev.nextTurnShotClock);
+            const applySpeedrunNext =
+              !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
+            const applyShotClockNext =
+              !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
             return {
               ...prev,
               status: 'PLAYING',
@@ -1322,9 +1417,11 @@ export default function App() {
               turnStartedAt: Date.now(),
               turnDurationMs: continueSamePlayer
                 ? prev.turnDurationMs
-                : applyShotClockNext
-                  ? SHOT_CLOCK_TURN_DURATION_MS
-                  : TURN_DURATION_MS,
+                : applySpeedrunNext
+                  ? SPEEDRUN_WAGER_DURATION_MS
+                  : applyShotClockNext
+                    ? SHOT_CLOCK_TURN_DURATION_MS
+                    : TURN_DURATION_MS,
               currentTurnIndex: nextTurnIndex,
               pullsRemainingThisTurn: continueSamePlayer
                 ? remainingPulls - 1
@@ -1340,6 +1437,9 @@ export default function App() {
               activeTurnShotClock: continueSamePlayer
                 ? Boolean(prev.activeTurnShotClock)
                 : applyShotClockNext,
+              activeTurnSpeedrunWager: continueSamePlayer
+                ? Boolean(prev.activeTurnSpeedrunWager)
+                : applySpeedrunNext,
               activeTurnSmokeScreen: continueSamePlayer
                 ? Boolean(prev.activeTurnSmokeScreen)
                 : Boolean(prev.nextTurnSmokeScreen),
@@ -1350,6 +1450,9 @@ export default function App() {
               nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
               nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
               nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
+              nextTurnSpeedrunWager: continueSamePlayer
+                ? Boolean(prev.nextTurnSpeedrunWager)
+                : false,
               nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
               nextTurnBottomFiveOnly: continueSamePlayer
                 ? Boolean(prev.nextTurnBottomFiveOnly)
@@ -1391,6 +1494,220 @@ export default function App() {
       );
     },
     [mode, localRoomState, onlineRoomState]
+  );
+
+  const handleKarateFlickComplete = useCallback(
+    (blockId: number) => {
+      if (mode === 'LOCAL') {
+        setLocalRoomState((prev) => {
+          if (!prev || prev.status !== 'PLAYING') return prev;
+          const nextPlayers = prev.players.map((p, idx) =>
+            idx === prev.currentTurnIndex ? { ...p, score: p.score + 1 } : p
+          );
+          const nextBlocks = prev.blocks.map((b) =>
+            b.id === blockId
+              ? {
+                  ...b,
+                  isRemoved: true,
+                  effect: null,
+                  burnTurnsRemaining: null,
+                  hasMysteryPowerUp: false,
+                }
+              : b
+          );
+          return {
+            ...prev,
+            status: 'SETTLING',
+            settlingStartedAt: Date.now(),
+            activeBlockId: null,
+            burningBlock: null,
+            superglueArmed: false,
+            easyExtractActive: false,
+            blinkPlaceArmed: false,
+            lastEliminatedPlayerId: null,
+            lastEliminatedAt: null,
+            blocksMovedCount: prev.blocksMovedCount + 1,
+            players: nextPlayers,
+            blocks: nextBlocks,
+          };
+        });
+        setChatMessages((prev) => [
+          ...prev.slice(-60),
+          {
+            id: `kf-del-${Date.now()}`,
+            senderId: 'system',
+            senderName: 'Jenga Referee',
+            message: `🥋 Block #${blockId + 1} blasted out of play by Karate Flick!`,
+            emoji: '🥋',
+            system: true,
+            timestamp: Date.now(),
+          },
+        ]);
+
+        if (localSettlingTimeoutRef.current !== null) {
+          window.clearTimeout(localSettlingTimeoutRef.current);
+        }
+        localSettlingTimeoutRef.current = window.setTimeout(() => {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'SETTLING') return prev;
+            const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
+              const live = latestLocalSimTransformsRef.current.get(b.id);
+              return live && !b.isRemoved
+                ? { ...b, position: live.position, quaternion: live.quaternion }
+                : b;
+            });
+            const sanitized = sanitizeStableBlocks(candidateBlocks, prev.lastStableBlocks);
+            const powerUpsOn = prev.powerUpsEnabled !== false;
+            const burnStep =
+              powerUpsOn || prev.presetMode === 'HOT_TOWER'
+                ? advanceBurningBlocksOnTurn(sanitized)
+                : { blocks: sanitized, extinguishedCount: 0 };
+            const settledBlocks = powerUpsOn
+              ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
+              : burnStep.blocks;
+            const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
+            const continueSamePlayer = remainingPulls > 1;
+            const nextTurnIndex = continueSamePlayer
+              ? prev.currentTurnIndex
+              : findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
+            const applySpeedrunNext =
+              !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
+            const applyShotClockNext =
+              !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
+            return {
+              ...prev,
+              status: 'PLAYING',
+              settlingStartedAt: null,
+              turnStartedAt: Date.now(),
+              turnDurationMs: continueSamePlayer
+                ? prev.turnDurationMs
+                : applySpeedrunNext
+                  ? SPEEDRUN_WAGER_DURATION_MS
+                  : applyShotClockNext
+                    ? SHOT_CLOCK_TURN_DURATION_MS
+                    : TURN_DURATION_MS,
+              currentTurnIndex: nextTurnIndex,
+              pullsRemainingThisTurn: continueSamePlayer
+                ? remainingPulls - 1
+                : prev.nextTurnDoublePull
+                  ? 2
+                  : 1,
+              activeTurnLeadBlock: continueSamePlayer
+                ? Boolean(prev.activeTurnLeadBlock)
+                : Boolean(prev.nextTurnLeadBlock),
+              activeTurnBurningHand: continueSamePlayer
+                ? Boolean(prev.activeTurnBurningHand)
+                : Boolean(prev.nextTurnBurningHand),
+              activeTurnShotClock: continueSamePlayer
+                ? Boolean(prev.activeTurnShotClock)
+                : applyShotClockNext,
+              activeTurnSpeedrunWager: continueSamePlayer
+                ? Boolean(prev.activeTurnSpeedrunWager)
+                : applySpeedrunNext,
+              activeTurnSmokeScreen: continueSamePlayer
+                ? Boolean(prev.activeTurnSmokeScreen)
+                : Boolean(prev.nextTurnSmokeScreen),
+              activeTurnBottomFiveOnly: continueSamePlayer
+                ? Boolean(prev.activeTurnBottomFiveOnly)
+                : Boolean(prev.nextTurnBottomFiveOnly),
+              nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
+              nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
+              nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
+              nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
+              nextTurnSpeedrunWager: continueSamePlayer
+                ? Boolean(prev.nextTurnSpeedrunWager)
+                : false,
+              nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
+              nextTurnBottomFiveOnly: continueSamePlayer
+                ? Boolean(prev.nextTurnBottomFiveOnly)
+                : false,
+              superglueArmed: false,
+              easyExtractActive: false,
+              blinkPlaceArmed: false,
+              burningBlock: null,
+              blocks: cloneBlocks(settledBlocks),
+              lastStableBlocks: cloneBlocks(settledBlocks),
+            };
+          });
+        }, SETTLING_DURATION_MS);
+        return;
+      }
+
+      if (!onlineRoomState) return;
+      void supabaseMultiplayer.completeKarateFlick(blockId);
+    },
+    [mode, onlineRoomState]
+  );
+
+  const handleBlinkPlaceFallback = useCallback(
+    (blockId: number) => {
+      if (mode === 'LOCAL') {
+        latestLocalSimTransformsRef.current.clear();
+        setLocalRoomState((prev) => {
+          if (!prev || prev.status !== 'PLAYING') return prev;
+          const restored = sanitizeStableBlocks(
+            prev.lastStableBlocks.length > 0 ? prev.lastStableBlocks : prev.blocks,
+            prev.lastStableBlocks
+          );
+          const nextTurnIndex = findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
+          const applySpeedrunNext = Boolean(prev.nextTurnSpeedrunWager);
+          const applyShotClockNext = !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
+          return {
+            ...prev,
+            status: 'PLAYING',
+            settlingStartedAt: null,
+            turnStartedAt: Date.now(),
+            turnDurationMs: applySpeedrunNext
+              ? SPEEDRUN_WAGER_DURATION_MS
+              : applyShotClockNext
+                ? SHOT_CLOCK_TURN_DURATION_MS
+                : TURN_DURATION_MS,
+            currentTurnIndex: nextTurnIndex,
+            activeBlockId: null,
+            burningBlock: null,
+            pullsRemainingThisTurn: prev.nextTurnDoublePull ? 2 : 1,
+            activeTurnLeadBlock: Boolean(prev.nextTurnLeadBlock),
+            activeTurnBurningHand: Boolean(prev.nextTurnBurningHand),
+            activeTurnShotClock: applyShotClockNext,
+            activeTurnSpeedrunWager: applySpeedrunNext,
+            activeTurnSmokeScreen: Boolean(prev.nextTurnSmokeScreen),
+            activeTurnBottomFiveOnly: Boolean(prev.nextTurnBottomFiveOnly),
+            nextTurnDoublePull: false,
+            nextTurnLeadBlock: false,
+            nextTurnBurningHand: false,
+            nextTurnShotClock: false,
+            nextTurnSpeedrunWager: false,
+            nextTurnSmokeScreen: false,
+            nextTurnBottomFiveOnly: false,
+            superglueArmed: false,
+            easyExtractActive: false,
+            blinkPlaceArmed: false,
+            blocks: cloneBlocks(restored),
+            lastStableBlocks: cloneBlocks(restored),
+            towerRestoreVersion: prev.towerRestoreVersion + 1,
+            lastEliminatedPlayerId: null,
+            lastEliminatedAt: null,
+          };
+        });
+        setChatMessages((prev) => [
+          ...prev.slice(-60),
+          {
+            id: `blink-fb-${Date.now()}`,
+            senderId: 'system',
+            senderName: 'Jenga Referee',
+            message: `⚡ Blink Place couldn't fit Block #${blockId + 1} after 5 tries — returned to original spot & skipped to next turn!`,
+            emoji: '⚡',
+            system: true,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+
+      if (!onlineRoomState) return;
+      void supabaseMultiplayer.blinkPlaceFallback(blockId);
+    },
+    [mode, onlineRoomState]
   );
 
   const handlePhysicsSync = useCallback(
@@ -1596,6 +1913,8 @@ export default function App() {
             onGrabMirageBlock={handleGrabMirageBlock}
             onBlockClearedTower={handleBlockClearedTower}
             onApplyPowerUp={handleApplyPowerUp}
+            onBlinkPlaceFallback={handleBlinkPlaceFallback}
+            onKarateFlickComplete={handleKarateFlickComplete}
             onPlaceBlock={handlePlaceBlock}
             onPhysicsSync={handlePhysicsSync}
             onCollapse={handleCollapse}
@@ -1616,7 +1935,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
           onSetOnlineRulesMode={handleSetOnlineRulesMode}
-          onSetOnlinePowerUpsEnabled={handleSetOnlinePowerUpsEnabled}
+          onSetOnlinePresetMode={handleSetOnlinePresetMode}
+          onSetOnlineCustomConfig={handleSetOnlineCustomConfig}
           onCreateOnlineRoom={handleCreateOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
           onStartOnlineGame={handleStartOnlineGame}

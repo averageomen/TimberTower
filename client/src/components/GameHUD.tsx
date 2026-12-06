@@ -273,6 +273,18 @@ export function GameHUD({
                 Elimination Tower
               </div>
             )}
+
+            {roomState.presetMode === 'HOT_TOWER' && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-red-500/50 bg-red-950/80 px-3 py-1.5 text-xs font-semibold text-red-200 backdrop-blur-md">
+                🔥 Hot Tower
+              </div>
+            )}
+
+            {roomState.presetMode === 'CUSTOM' && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-950/75 px-3 py-1.5 text-xs font-semibold text-cyan-200 backdrop-blur-md">
+                ⚙️ Custom
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -371,6 +383,7 @@ export function GameHUD({
 
             {roomState.status === 'PLAYING' &&
               (pullsRemaining > 1 ||
+                roomState.activeTurnSpeedrunWager ||
                 roomState.activeTurnShotClock ||
                 roomState.activeTurnLeadBlock ||
                 roomState.activeTurnBurningHand ||
@@ -382,6 +395,7 @@ export function GameHUD({
                 roomState.nextTurnLeadBlock ||
                 roomState.nextTurnBurningHand ||
                 roomState.nextTurnDoublePull ||
+                roomState.nextTurnSpeedrunWager ||
                 roomState.nextTurnShotClock ||
                 roomState.nextTurnSmokeScreen ||
                 roomState.nextTurnBottomFiveOnly) && (
@@ -391,7 +405,12 @@ export function GameHUD({
                       ✌️ Double Pull ({pullsRemaining} blocks left)
                     </span>
                   )}
-                  {roomState.activeTurnShotClock && (
+                  {roomState.activeTurnSpeedrunWager && (
+                    <span className="animate-pulse rounded-lg border border-yellow-400/80 bg-red-950/90 px-2 py-0.5 text-[10px] font-bold text-yellow-200">
+                      ⚡ Speedrun Wager (6s!)
+                    </span>
+                  )}
+                  {roomState.activeTurnShotClock && !roomState.activeTurnSpeedrunWager && (
                     <span className="animate-pulse rounded-lg border border-red-400/70 bg-red-950/85 px-2 py-0.5 text-[10px] font-bold text-red-200">
                       ⏱️ Shot Clock (Half Time!)
                     </span>
@@ -446,7 +465,12 @@ export function GameHUD({
                       Next: ✌️ Double Pull
                     </span>
                   )}
-                  {roomState.nextTurnShotClock && (
+                  {roomState.nextTurnSpeedrunWager && (
+                    <span className="rounded-lg border border-yellow-500/50 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-yellow-300">
+                      Next: ⚡ 6s Speedrun
+                    </span>
+                  )}
+                  {roomState.nextTurnShotClock && !roomState.nextTurnSpeedrunWager && (
                     <span className="rounded-lg border border-red-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-red-300">
                       Next: ⏱️ Half Time
                     </span>
@@ -627,7 +651,7 @@ export function GameHUD({
                       <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
                         ⚠️ High-Risk Gambit
                       </span>
-                      Shakes YOUR turn — survive to force the next player to pull only from the bottom 5 layers!
+                      {meta.highRiskWarning?.replace(/^HIGH-RISK GAMBIT:\s*/i, '')}
                     </div>
                   )}
                   <div

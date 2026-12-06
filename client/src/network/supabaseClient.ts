@@ -14,8 +14,12 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   CompactBlockTuple,
+  createDefaultCustomConfig,
   createInitialBlocks,
+  CustomGameConfig,
+  DEFAULT_POWER_UP_SPAWN_RATE,
   findEmptyGapSlot,
+  GamePresetMode,
   GameRulesMode,
   getValidTopPlacements,
   isBlockSelectable,
@@ -29,6 +33,7 @@ import {
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
   SHOT_CLOCK_TURN_DURATION_MS,
+  SPEEDRUN_WAGER_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
 } from '../types';
@@ -39,6 +44,7 @@ const CLEAR_TURN_ABILITIES = {
   activeTurnLeadBlock: false,
   activeTurnBurningHand: false,
   activeTurnShotClock: false,
+  activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
   activeTurnBottomFiveOnly: false,
   superglueArmed: false,
@@ -49,9 +55,37 @@ const CLEAR_TURN_ABILITIES = {
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
+  nextTurnSpeedrunWager: false,
   nextTurnSmokeScreen: false,
   nextTurnBottomFiveOnly: false,
 } as const;
+
+function getEffectiveSpawnRate(state: RoomState): number {
+  const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return 0;
+  if (preset === 'CUSTOM') {
+    const enabled = state.customConfig?.enabledPowerUps ?? [];
+    if (enabled.length === 0) return 0;
+    return state.customConfig?.spawnRate ?? DEFAULT_POWER_UP_SPAWN_RATE;
+  }
+  return DEFAULT_POWER_UP_SPAWN_RATE;
+}
+
+function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | undefined {
+  if (state.presetMode === 'CUSTOM') {
+    return state.customConfig?.enabledPowerUps ?? [];
+  }
+  return undefined;
+}
+
+function isPowerUpsActiveInRoom(state: RoomState): boolean {
+  const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return false;
+  if (preset === 'CUSTOM') {
+    return (state.customConfig?.enabledPowerUps?.length ?? 0) > 0;
+  }
+  return state.powerUpsEnabled !== false;
+}
 
 const STORAGE_URL_KEY = 'jenga_supabase_url';
 const STORAGE_ANON_KEY = 'jenga_supabase_anon_key';
@@ -585,7 +619,8 @@ class SupabaseRoomController {
       this.roomState.blocks,
       this.roomState.lastStableBlocks
     );
-    const powerUpsOn = this.roomState.powerUpsEnabled !== false;
+    const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
+    const spawnRate = getEffectiveSpawnRate(this.roomState);
     const pullsRemaining = this.roomState.pullsRemainingThisTurn ?? 1;
 
     // Double Pull: same player must extract & stack a 2nd block this turn
@@ -618,17 +653,20 @@ class SupabaseRoomController {
       this.roomState,
       this.roomState.currentTurnIndex
     );
-    const burnStep = powerUpsOn
-      ? advanceBurningBlocksOnTurn(sanitized)
-      : { blocks: sanitized, extinguishedCount: 0 };
+    const burnStep =
+      powerUpsOn || this.roomState.presetMode === 'HOT_TOWER'
+        ? advanceBurningBlocksOnTurn(sanitized)
+        : { blocks: sanitized, extinguishedCount: 0 };
     const stableBlocks = powerUpsOn
-      ? maybeSpawnMysteryBlock(burnStep.blocks)
+      ? maybeSpawnMysteryBlock(burnStep.blocks, spawnRate)
       : burnStep.blocks;
 
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
     const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
     const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
-    const applyShotClockNext = powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
+    const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
+    const applyShotClockNext =
+      !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
     const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
     const applyBottomFiveNext = powerUpsOn && Boolean(this.roomState.nextTurnBottomFiveOnly);
 
@@ -637,13 +675,18 @@ class SupabaseRoomController {
       status: 'PLAYING',
       settlingStartedAt: null,
       turnStartedAt: this.getServerNow(),
-      turnDurationMs: applyShotClockNext ? SHOT_CLOCK_TURN_DURATION_MS : TURN_DURATION_MS,
+      turnDurationMs: applySpeedrunNext
+        ? SPEEDRUN_WAGER_DURATION_MS
+        : applyShotClockNext
+          ? SHOT_CLOCK_TURN_DURATION_MS
+          : TURN_DURATION_MS,
       currentTurnIndex: nextTurnIndex,
       burningBlock: null,
       pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
       activeTurnLeadBlock: applyLeadNext,
       activeTurnBurningHand: applyBurnNext,
       activeTurnShotClock: applyShotClockNext,
+      activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
       activeTurnBottomFiveOnly: applyBottomFiveNext,
       superglueArmed: false,
@@ -653,6 +696,7 @@ class SupabaseRoomController {
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
+      nextTurnSpeedrunWager: false,
       nextTurnSmokeScreen: false,
       nextTurnBottomFiveOnly: false,
       lastEliminatedPlayerId: null,
@@ -669,6 +713,12 @@ class SupabaseRoomController {
     }
     const nextPlayer = nextState.players[nextTurnIndex];
     const nextName = nextPlayer?.name ?? 'Next player';
+    if (applySpeedrunNext) {
+      await this.broadcastSystemChat(
+        `⚡ Speedrun Wager WON! ${nextName} is now locked into a 6-SECOND turn!`,
+        '⚡'
+      );
+    }
     if (applyDoublePullNext) {
       await this.broadcastSystemChat(
         `✌️ ${nextName} is cursed with Double Pull — must stack 2 blocks!`,
@@ -764,7 +814,8 @@ class SupabaseRoomController {
       return;
     }
 
-    const powerUpsOn = this.roomState.powerUpsEnabled !== false;
+    const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
+    const spawnRate = getEffectiveSpawnRate(this.roomState);
     const sanitizedRestore = sanitizeStableBlocks(
       this.roomState.lastStableBlocks.length > 0
         ? this.roomState.lastStableBlocks
@@ -775,7 +826,7 @@ class SupabaseRoomController {
       ? advanceBurningBlocksOnTurn(sanitizedRestore)
       : { blocks: sanitizedRestore, extinguishedCount: 0 };
     const restoredBlocks = powerUpsOn
-      ? maybeSpawnMysteryBlock(burnStep.blocks)
+      ? maybeSpawnMysteryBlock(burnStep.blocks, spawnRate)
       : burnStep.blocks;
     const nextTurnIndex = this.findNextConnectedPlayerIndex(
       this.roomState,
@@ -857,7 +908,8 @@ class SupabaseRoomController {
         prev.status !== 'PLAYING' ||
         prev.currentTurnIndex !== normalized.currentTurnIndex ||
         prev.blocksMovedCount !== normalized.blocksMovedCount ||
-        prev.towerRestoreVersion !== normalized.towerRestoreVersion);
+        prev.towerRestoreVersion !== normalized.towerRestoreVersion ||
+        Boolean(prev.activeTurnSpeedrunWager) !== Boolean(normalized.activeTurnSpeedrunWager));
     if (normalized.status === 'PLAYING') {
       if (isFreshTurn && Math.abs(serverNow - normalized.turnStartedAt) > 900) {
         normalized.turnStartedAt = serverNow;
@@ -1129,10 +1181,19 @@ class SupabaseRoomController {
     if (incoming.players.length !== local.players.length) return true;
     if (incoming.players.some((p, i) => p.powerUp !== local.players[i]?.powerUp)) return true;
     if (incoming.activeBlockId !== local.activeBlockId) return true;
+    if (incoming.presetMode !== local.presetMode) return true;
+    if (
+      JSON.stringify(incoming.customConfig ?? null) !==
+      JSON.stringify(local.customConfig ?? null)
+    ) {
+      return true;
+    }
+    if (incoming.turnDurationMs !== local.turnDurationMs) return true;
     if ((incoming.pullsRemainingThisTurn ?? 1) !== (local.pullsRemainingThisTurn ?? 1)) return true;
     if (Boolean(incoming.activeTurnLeadBlock) !== Boolean(local.activeTurnLeadBlock)) return true;
     if (Boolean(incoming.activeTurnBurningHand) !== Boolean(local.activeTurnBurningHand)) return true;
     if (Boolean(incoming.activeTurnShotClock) !== Boolean(local.activeTurnShotClock)) return true;
+    if (Boolean(incoming.activeTurnSpeedrunWager) !== Boolean(local.activeTurnSpeedrunWager)) return true;
     if (Boolean(incoming.activeTurnSmokeScreen) !== Boolean(local.activeTurnSmokeScreen)) return true;
     if (Boolean(incoming.activeTurnBottomFiveOnly) !== Boolean(local.activeTurnBottomFiveOnly)) return true;
     if (Boolean(incoming.superglueArmed) !== Boolean(local.superglueArmed)) return true;
@@ -1144,6 +1205,7 @@ class SupabaseRoomController {
     if (Boolean(incoming.nextTurnBurningHand) !== Boolean(local.nextTurnBurningHand)) return true;
     if (Boolean(incoming.nextTurnDoublePull) !== Boolean(local.nextTurnDoublePull)) return true;
     if (Boolean(incoming.nextTurnShotClock) !== Boolean(local.nextTurnShotClock)) return true;
+    if (Boolean(incoming.nextTurnSpeedrunWager) !== Boolean(local.nextTurnSpeedrunWager)) return true;
     if (Boolean(incoming.nextTurnSmokeScreen) !== Boolean(local.nextTurnSmokeScreen)) return true;
     if (Boolean(incoming.nextTurnBottomFiveOnly) !== Boolean(local.nextTurnBottomFiveOnly)) return true;
     if (
@@ -1323,6 +1385,8 @@ class SupabaseRoomController {
       roomId,
       status: 'WAITING',
       rulesMode: 'CLASSIC',
+      presetMode: 'STANDARD',
+      customConfig: createDefaultCustomConfig(),
       powerUpsEnabled: true,
       players: [hostPlayer],
       currentTurnIndex: 0,
@@ -1508,18 +1572,42 @@ class SupabaseRoomController {
     await this.commitAndBroadcastState(nextState);
   }
 
-  public async setPowerUpsEnabled(enabled: boolean): Promise<void> {
+  public async setPresetMode(presetMode: GamePresetMode): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'WAITING') return;
     const me = this.roomState.players.find((p) => p.id === this.clientId);
     if (!me?.isHost) return;
-    const freshBlocks = createInitialBlocks(enabled);
+    const customConfig = this.roomState.customConfig ?? createDefaultCustomConfig();
+    const powerUpsOn =
+      presetMode === 'STANDARD' ||
+      (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
+    const freshBlocks = createInitialBlocks(powerUpsOn);
     const nextState: RoomState = {
       ...this.roomState,
-      powerUpsEnabled: enabled,
+      presetMode,
+      customConfig,
+      powerUpsEnabled: powerUpsOn,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
     };
     await this.commitAndBroadcastState(nextState);
+  }
+
+  public async setCustomConfig(customConfig: CustomGameConfig): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'WAITING') return;
+    const me = this.roomState.players.find((p) => p.id === this.clientId);
+    if (!me?.isHost) return;
+    const powerUpsOn = customConfig.enabledPowerUps.length > 0;
+    const nextState: RoomState = {
+      ...this.roomState,
+      presetMode: 'CUSTOM',
+      customConfig,
+      powerUpsEnabled: powerUpsOn,
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
+  public async setPowerUpsEnabled(enabled: boolean): Promise<void> {
+    await this.setPresetMode(enabled ? 'STANDARD' : 'CLASSIC');
   }
 
   public async startGame(): Promise<void> {
@@ -1626,15 +1714,15 @@ class SupabaseRoomController {
     if (!committed) return;
 
     const targetBlock = this.roomState.blocks.find((b) => b.id === blockId);
-    const powerUpsOn = this.roomState.powerUpsEnabled !== false;
+    const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
+    const isHotTower = this.roomState.presetMode === 'HOT_TOWER';
     let grantedPowerUp: PowerUpType | null = null;
     const collectedPowerUp = powerUpsOn && Boolean(targetBlock?.hasMysteryPowerUp);
     const applyBurnCurseNow =
-      powerUpsOn &&
-      Boolean(this.roomState.activeTurnBurningHand) &&
+      ((powerUpsOn && Boolean(this.roomState.activeTurnBurningHand)) || isHotTower) &&
       this.roomState.burningBlock?.blockId !== blockId;
     const startedBurn =
-      powerUpsOn &&
+      (powerUpsOn || isHotTower) &&
       (targetBlock?.effect === 'BURN' || applyBurnCurseNow) &&
       this.roomState.burningBlock?.blockId !== blockId;
     const applyLeadNow =
@@ -1657,10 +1745,12 @@ class SupabaseRoomController {
     let nextActiveTurnBurn = Boolean(this.roomState.activeTurnBurningHand);
 
     if (collectedPowerUp) {
-      grantedPowerUp = pickRandomPowerUp();
-      nextPlayers = nextPlayers.map((p, idx) =>
-        idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: grantedPowerUp } : p
-      );
+      grantedPowerUp = pickRandomPowerUp(getEffectivePowerUpPool(this.roomState));
+      if (grantedPowerUp) {
+        nextPlayers = nextPlayers.map((p, idx) =>
+          idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: grantedPowerUp } : p
+        );
+      }
       nextBlocks = nextBlocks.map((b) =>
         b.id === blockId ? { ...b, hasMysteryPowerUp: false } : b
       );
@@ -2002,6 +2092,46 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'SPEEDRUN_WAGER') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        turnStartedAt: this.getServerNow(),
+        turnDurationMs: SPEEDRUN_WAGER_DURATION_MS,
+        activeTurnSpeedrunWager: true,
+        nextTurnSpeedrunWager: true,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('SPEEDRUN_WAGER', true);
+      await this.broadcastSystemChat(
+        `⚡ HIGH-RISK GAMBIT! ${active.name} activated Speedrun Wager — 6 SECONDS to stack or bust!`,
+        '⚡'
+      );
+      return;
+    }
+
+    if (powerUp === 'KARATE_FLICK') {
+      if (typeof blockId !== 'number') return;
+      const flickTarget = this.roomState.blocks.find((b) => b.id === blockId);
+      if (!flickTarget || flickTarget.isRemoved) return;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        activeBlockId: blockId,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('KARATE_FLICK', true);
+      await this.broadcastSystemChat(
+        `🥋 HI-YAH! ${active.name} unleashed a Karate Flick on Block #${blockId + 1}!`,
+        '🥋'
+      );
+      return;
+    }
+
     // Targeted ability: ICE_BLOCK
     if (typeof blockId !== 'number') return;
     const targetBlock = this.roomState.blocks.find((b) => b.id === blockId);
@@ -2146,6 +2276,117 @@ class SupabaseRoomController {
         '🧴'
       );
     }
+  }
+
+  public async completeKarateFlick(blockId: number): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    if (active?.id !== this.clientId) return;
+
+    const nextPlayers = this.roomState.players.map((p, idx) =>
+      idx === this.roomState!.currentTurnIndex ? { ...p, score: p.score + 1 } : p
+    );
+    const nextBlocks = this.roomState.blocks.map((b) =>
+      b.id === blockId
+        ? {
+            ...b,
+            isRemoved: true,
+            effect: null,
+            burnTurnsRemaining: null,
+            hasMysteryPowerUp: false,
+          }
+        : b
+    );
+    const nextState: RoomState = {
+      ...this.roomState,
+      status: 'SETTLING',
+      settlingStartedAt: this.getServerNow(),
+      activeBlockId: null,
+      burningBlock: null,
+      superglueArmed: false,
+      easyExtractActive: false,
+      blinkPlaceArmed: false,
+      lastEliminatedPlayerId: null,
+      lastEliminatedAt: null,
+      blocksMovedCount: this.roomState.blocksMovedCount + 1,
+      players: nextPlayers,
+      blocks: nextBlocks,
+    };
+    await this.commitAndBroadcastState(nextState);
+    await this.broadcastSystemChat(
+      `🥋 Block #${blockId + 1} blasted out of play by Karate Flick!`,
+      '🥋'
+    );
+  }
+
+  public async blinkPlaceFallback(blockId: number): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    if (active?.id !== this.clientId) return;
+
+    const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
+    const restored = sanitizeStableBlocks(
+      this.roomState.lastStableBlocks.length > 0
+        ? this.roomState.lastStableBlocks
+        : this.roomState.blocks,
+      this.roomState.lastStableBlocks
+    );
+    const nextTurnIndex = this.findNextConnectedPlayerIndex(
+      this.roomState,
+      this.roomState.currentTurnIndex
+    );
+
+    const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
+    const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
+    const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
+    const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
+    const applyShotClockNext =
+      !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
+    const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
+    const applyBottomFiveNext = powerUpsOn && Boolean(this.roomState.nextTurnBottomFiveOnly);
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      status: 'PLAYING',
+      settlingStartedAt: null,
+      turnStartedAt: this.getServerNow(),
+      turnDurationMs: applySpeedrunNext
+        ? SPEEDRUN_WAGER_DURATION_MS
+        : applyShotClockNext
+          ? SHOT_CLOCK_TURN_DURATION_MS
+          : TURN_DURATION_MS,
+      currentTurnIndex: nextTurnIndex,
+      activeBlockId: null,
+      burningBlock: null,
+      pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
+      activeTurnLeadBlock: applyLeadNext,
+      activeTurnBurningHand: applyBurnNext,
+      activeTurnShotClock: applyShotClockNext,
+      activeTurnSpeedrunWager: applySpeedrunNext,
+      activeTurnSmokeScreen: applySmokeNext,
+      activeTurnBottomFiveOnly: applyBottomFiveNext,
+      superglueArmed: false,
+      easyExtractActive: false,
+      blinkPlaceArmed: false,
+      nextTurnLeadBlock: false,
+      nextTurnBurningHand: false,
+      nextTurnDoublePull: false,
+      nextTurnShotClock: false,
+      nextTurnSpeedrunWager: false,
+      nextTurnSmokeScreen: false,
+      nextTurnBottomFiveOnly: false,
+      blocks: cloneBlocks(restored),
+      lastStableBlocks: cloneBlocks(restored),
+      towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+      lastEliminatedPlayerId: null,
+      lastEliminatedAt: null,
+    };
+
+    await this.commitAndBroadcastState(nextState);
+    await this.broadcastSystemChat(
+      `⚡ Blink Place couldn't fit Block #${blockId + 1} after 5 tries — returned to original spot & skipped to next turn!`,
+      '⚡'
+    );
   }
 
   public async reportCollapse(): Promise<void> {

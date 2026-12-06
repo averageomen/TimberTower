@@ -10,6 +10,13 @@ export type GameMode = 'ONLINE' | 'LOCAL';
 
 export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 
+export type GamePresetMode = 'CLASSIC' | 'STANDARD' | 'HOT_TOWER' | 'CUSTOM';
+
+export interface CustomGameConfig {
+  enabledPowerUps: PowerUpType[];
+  spawnRate: number; // 0.0 to 1.0 chance per turn
+}
+
 export type PowerUpType =
   | 'ICE_BLOCK'
   | 'BURNING_HAND'
@@ -22,7 +29,9 @@ export type PowerUpType =
   | 'MIRAGE_BLOCK'
   | 'BLINK_PLACE'
   | 'SMOKE_SCREEN'
-  | 'TREMOR_BLUFF';
+  | 'TREMOR_BLUFF'
+  | 'KARATE_FLICK'
+  | 'SPEEDRUN_WAGER';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -38,10 +47,28 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'BLINK_PLACE',
   'SMOKE_SCREEN',
   'TREMOR_BLUFF',
+  'KARATE_FLICK',
+  'SPEEDRUN_WAGER',
 ];
 
-export function pickRandomPowerUp(): PowerUpType {
-  return ALL_POWER_UPS[Math.floor(Math.random() * ALL_POWER_UPS.length)];
+export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
+
+export function createDefaultCustomConfig(): CustomGameConfig {
+  return {
+    enabledPowerUps: [...ALL_POWER_UPS],
+    spawnRate: DEFAULT_POWER_UP_SPAWN_RATE,
+  };
+}
+
+export function pickRandomPowerUp(
+  enabledPool?: readonly PowerUpType[]
+): PowerUpType | null {
+  const pool =
+    enabledPool && enabledPool.length > 0
+      ? enabledPool.filter((p) => ALL_POWER_UPS.includes(p))
+      : ALL_POWER_UPS;
+  if (pool.length === 0) return null;
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
 export interface PowerUpMeta {
@@ -142,6 +169,23 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     highRiskWarning:
       'HIGH-RISK GAMBIT: Shakes the tower on YOUR turn! Survive to force the next player to pull only from the bottom 5 layers.',
   },
+  KARATE_FLICK: {
+    name: 'Karate Flick',
+    emoji: '🥋',
+    iconPath: './icons/karate_flick.png',
+    description: 'Blast a block horizontally out of play (skips placing!)',
+    targetPrompt: 'Click any selectable block to KARATE FLICK it out!',
+    requiresTarget: true,
+  },
+  SPEEDRUN_WAGER: {
+    name: 'Speedrun Wager',
+    emoji: '⚡',
+    iconPath: './icons/speedrun_wager.png',
+    description: '6s clock on YOU; finish in time to lock next player to 6s!',
+    requiresTarget: false,
+    highRiskWarning:
+      'HIGH-RISK GAMBIT: Cuts YOUR turn to 6 seconds right now! Finish stacking in time to trap the next player in a 6-second sprint!',
+  },
 };
 
 export interface MirageBlockState {
@@ -204,6 +248,8 @@ export interface RoomState {
   roomId: string;
   status: RoomStatus;
   rulesMode: GameRulesMode;
+  presetMode?: GamePresetMode;
+  customConfig?: CustomGameConfig;
   powerUpsEnabled?: boolean;
   players: Player[];
   currentTurnIndex: number;
@@ -224,6 +270,7 @@ export interface RoomState {
   activeTurnLeadBlock?: boolean;
   activeTurnBurningHand?: boolean;
   activeTurnShotClock?: boolean;
+  activeTurnSpeedrunWager?: boolean;
   activeTurnSmokeScreen?: boolean;
   activeTurnBottomFiveOnly?: boolean;
   superglueArmed?: boolean;
@@ -235,6 +282,7 @@ export interface RoomState {
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
   nextTurnShotClock?: boolean;
+  nextTurnSpeedrunWager?: boolean;
   nextTurnSmokeScreen?: boolean;
   nextTurnBottomFiveOnly?: boolean;
   winnerId: string | null;
@@ -270,6 +318,7 @@ export const TOTAL_BLOCKS = INITIAL_LAYERS * BLOCKS_PER_LAYER;
 
 export const TURN_DURATION_MS = 45_000;
 export const SHOT_CLOCK_TURN_DURATION_MS = 22_500;
+export const SPEEDRUN_WAGER_DURATION_MS = 6_000;
 export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
@@ -315,11 +364,17 @@ export function seedMysteryPowerUpBlocks(
   );
 }
 
-export function maybeSpawnMysteryBlock(blocks: BlockState[]): BlockState[] {
+export function maybeSpawnMysteryBlock(
+  blocks: BlockState[],
+  spawnRate = DEFAULT_POWER_UP_SPAWN_RATE
+): BlockState[] {
+  const clampedRate = Math.max(0, Math.min(1, spawnRate));
+  if (clampedRate <= 0) return blocks;
+  const maxActive = clampedRate >= 0.8 ? 8 : clampedRate >= 0.6 ? 6 : 4;
   const activeMysteryCount = blocks.filter(
     (b) => !b.isRemoved && b.hasMysteryPowerUp && isBlockSelectable(blocks, b.id)
   ).length;
-  if (activeMysteryCount >= 4 || Math.random() >= 0.45) {
+  if (activeMysteryCount >= maxActive || Math.random() >= clampedRate) {
     return blocks;
   }
   const candidates = blocks.filter(

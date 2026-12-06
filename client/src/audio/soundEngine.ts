@@ -49,6 +49,8 @@ type SoundKey =
   | 'meme_blink_place'
   | 'meme_smoke_screen'
   | 'meme_tremor_bluff'
+  | 'meme_karate_flick'
+  | 'meme_speedrun_wager'
   | 'emote_fire'
   | 'emote_clap'
   | 'emote_shock'
@@ -165,6 +167,14 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_tremor_bluff.mp3',
     remote: 'https://www.myinstants.com/media/sounds/oh-no-our-table-its-broken.mp3',
   },
+  meme_karate_flick: {
+    local: './sounds/meme_karate_flick.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/hiyah.mp3',
+  },
+  meme_speedrun_wager: {
+    local: './sounds/meme_speedrun_wager.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/i-am-speed.mp3',
+  },
   emote_fire: {
     local: './sounds/emote_fire.mp3',
     remote: 'https://www.myinstants.com/media/sounds/faaah.mp3',
@@ -204,6 +214,8 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   BLINK_PLACE: { key: 'meme_blink_place', volume: 0.64, maxDur: 1.5 },
   SMOKE_SCREEN: { key: 'meme_smoke_screen', volume: 0.56, maxDur: 2.8 },
   TREMOR_BLUFF: { key: 'meme_tremor_bluff', volume: 0.62, maxDur: 3.4 },
+  KARATE_FLICK: { key: 'meme_karate_flick', volume: 0.64, maxDur: 2.2 },
+  SPEEDRUN_WAGER: { key: 'meme_speedrun_wager', volume: 0.62, maxDur: 3.2 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {

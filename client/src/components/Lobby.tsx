@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Sliders,
   Sparkles,
   Trash2,
   Users,
@@ -20,7 +21,16 @@ import {
   Wifi,
 } from 'lucide-react';
 import { SupabaseConfig, supabaseMultiplayer } from '../network/supabaseClient';
-import { GameRulesMode, RoomState } from '../types';
+import {
+  ALL_POWER_UPS,
+  createDefaultCustomConfig,
+  CustomGameConfig,
+  GamePresetMode,
+  GameRulesMode,
+  POWER_UP_META,
+  PowerUpType,
+  RoomState,
+} from '../types';
 import {
   APP_VERSION,
   AppUpdateInfo,
@@ -68,6 +78,197 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   return copied;
 }
 
+interface GameModePanelProps {
+  presetMode: GamePresetMode;
+  customConfig: CustomGameConfig;
+  editable: boolean;
+  onSelectPreset: (mode: GamePresetMode) => void;
+  onChangeCustomConfig: (config: CustomGameConfig) => void;
+}
+
+const PRESET_CARDS: Array<{
+  id: GamePresetMode;
+  title: string;
+  subtitle: string;
+  accent: string;
+}> = [
+  {
+    id: 'CLASSIC',
+    title: '🪵 Classic',
+    subtitle: 'No Power-Ups',
+    accent: 'border-stone-400/70 bg-stone-700/35 text-stone-100',
+  },
+  {
+    id: 'STANDARD',
+    title: '✨ Standard',
+    subtitle: 'All 14 Power-Ups',
+    accent: 'border-amber-400/75 bg-amber-500/20 text-amber-100',
+  },
+  {
+    id: 'HOT_TOWER',
+    title: '🔥 Hot Tower',
+    subtitle: 'Every pulled block burns',
+    accent: 'border-red-400/80 bg-red-500/20 text-red-100',
+  },
+  {
+    id: 'CUSTOM',
+    title: '⚙️ Custom',
+    subtitle: 'Pick abilities & spawn rate',
+    accent: 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100',
+  },
+];
+
+function GameModePanel({
+  presetMode,
+  customConfig,
+  editable,
+  onSelectPreset,
+  onChangeCustomConfig,
+}: GameModePanelProps) {
+  const toggleAbility = (ability: PowerUpType) => {
+    if (!editable) return;
+    const exists = customConfig.enabledPowerUps.includes(ability);
+    const nextEnabled = exists
+      ? customConfig.enabledPowerUps.filter((a) => a !== ability)
+      : [...customConfig.enabledPowerUps, ability];
+    onChangeCustomConfig({ ...customConfig, enabledPowerUps: nextEnabled });
+  };
+
+  const spawnPct = Math.round((customConfig.spawnRate ?? 0.45) * 100);
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-stone-800 bg-stone-950/60 p-3">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+          <Sliders className="h-3.5 w-3.5 text-amber-400" />
+          Game Mode
+        </div>
+        {!editable && (
+          <span className="text-[10px] font-medium text-stone-500">Host controls mode</span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        {PRESET_CARDS.map((card) => {
+          const active = presetMode === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              disabled={!editable}
+              onClick={() => onSelectPreset(card.id)}
+              className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
+                active
+                  ? card.accent
+                  : 'border-stone-800 bg-stone-900/70 text-stone-400 hover:text-stone-200'
+              } ${!editable ? 'cursor-default' : ''}`}
+            >
+              <div className="font-bold">{card.title}</div>
+              <div className="text-[10px] opacity-80">{card.subtitle}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {presetMode === 'CUSTOM' && (
+        <div className="space-y-2.5 rounded-xl border border-cyan-500/25 bg-stone-900/80 p-2.5">
+          {/* Spawn Rate Slider */}
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-stone-300">
+                Power-Up Block Spawn Rate
+              </span>
+              <span className="rounded bg-cyan-950/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
+                {spawnPct}% / turn
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              disabled={!editable}
+              value={spawnPct}
+              onChange={(e) =>
+                onChangeCustomConfig({
+                  ...customConfig,
+                  spawnRate: Number(e.target.value) / 100,
+                })
+              }
+              className="h-1.5 w-full cursor-pointer accent-cyan-400 disabled:cursor-default disabled:opacity-60"
+            />
+          </div>
+
+          {/* Active Abilities Grid */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-stone-300">
+                Active Abilities ({customConfig.enabledPowerUps.length}/{ALL_POWER_UPS.length})
+              </span>
+              {editable && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeCustomConfig({
+                        ...customConfig,
+                        enabledPowerUps: [...ALL_POWER_UPS],
+                      })
+                    }
+                    className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-stone-700"
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeCustomConfig({
+                        ...customConfig,
+                        enabledPowerUps: [],
+                      })
+                    }
+                    className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-semibold text-stone-400 hover:bg-stone-700"
+                  >
+                    None
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="jenga-scroll grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+              {ALL_POWER_UPS.map((ability) => {
+                const meta = POWER_UP_META[ability];
+                const enabled = customConfig.enabledPowerUps.includes(ability);
+                return (
+                  <button
+                    key={ability}
+                    type="button"
+                    disabled={!editable}
+                    onClick={() => toggleAbility(ability)}
+                    title={meta.highRiskWarning || meta.description}
+                    className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition ${
+                      enabled
+                        ? 'border-emerald-400/50 bg-emerald-950/40 text-stone-100'
+                        : 'border-stone-800 bg-stone-950/60 text-stone-500 opacity-65'
+                    } ${!editable ? 'cursor-default' : 'hover:brightness-110'}`}
+                  >
+                    <img
+                      src={meta.iconPath}
+                      alt={meta.name}
+                      className="h-5 w-5 shrink-0 rounded object-cover"
+                    />
+                    <span className="truncate text-[11px] font-semibold">{meta.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface LobbyProps {
   roomState: RoomState | null;
   mySocketId: string | null;
@@ -80,14 +281,16 @@ interface LobbyProps {
   onToggleMute: () => void;
   onSaveSupabaseConfig: (url: string, anonKey: string) => void;
   onSetOnlineRulesMode: (rulesMode: GameRulesMode) => void;
-  onSetOnlinePowerUpsEnabled: (enabled: boolean) => void;
+  onSetOnlinePresetMode: (presetMode: GamePresetMode) => void;
+  onSetOnlineCustomConfig: (customConfig: CustomGameConfig) => void;
   onCreateOnlineRoom: (playerName: string) => void;
   onJoinOnlineRoom: (roomId: string, playerName: string) => void;
   onStartOnlineGame: () => void;
   onStartLocalGame: (
     playerNames: string[],
     rulesMode: GameRulesMode,
-    powerUpsEnabled: boolean
+    presetMode: GamePresetMode,
+    customConfig: CustomGameConfig
   ) => void;
   onLeaveOnlineRoom: () => void;
   onClearError: () => void;
@@ -105,7 +308,8 @@ export function Lobby({
   onToggleMute,
   onSaveSupabaseConfig,
   onSetOnlineRulesMode,
-  onSetOnlinePowerUpsEnabled,
+  onSetOnlinePresetMode,
+  onSetOnlineCustomConfig,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
   onStartOnlineGame,
@@ -120,7 +324,10 @@ export function Lobby({
   const [keyDraft, setKeyDraft] = useState(supabaseConfig.anonKey);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [localRulesMode, setLocalRulesMode] = useState<GameRulesMode>('CLASSIC');
-  const [localPowerUpsEnabled, setLocalPowerUpsEnabled] = useState(true);
+  const [localPresetMode, setLocalPresetMode] = useState<GamePresetMode>('STANDARD');
+  const [localCustomConfig, setLocalCustomConfig] = useState<CustomGameConfig>(() =>
+    createDefaultCustomConfig()
+  );
   const [localPlayers, setLocalPlayers] = useState<string[]>(['Player 1', 'Player 2']);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copyFallbackHint, setCopyFallbackHint] = useState(false);
@@ -343,7 +550,7 @@ export function Lobby({
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-stone-950/65 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-amber-500/25 bg-stone-900/95 shadow-2xl shadow-black/70">
+      <div className="jenga-scroll max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-amber-500/25 bg-stone-900/95 shadow-2xl shadow-black/70">
         {/* Header */}
         <div className="border-b border-stone-800 bg-gradient-to-r from-amber-950/60 via-stone-900 to-stone-900 px-6 py-5">
           <div className="flex items-center justify-between">
@@ -626,53 +833,16 @@ export function Lobby({
                 </div>
               </div>
 
-              {(() => {
-                const onlinePowerUpsOn = roomState.powerUpsEnabled !== false;
-                return (
-                  <div className="flex items-center justify-between rounded-xl border border-stone-800 bg-stone-950/60 px-3.5 py-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <Sparkles
-                        className={`h-4 w-4 ${
-                          onlinePowerUpsOn ? 'text-amber-400' : 'text-stone-500'
-                        }`}
-                      />
-                      <div>
-                        <div className="text-xs font-bold text-stone-100">
-                          Power-Ups (12 Special Abilities)
-                        </div>
-                        <div className="text-[11px] text-stone-400">
-                          {onlinePowerUpsOn
-                            ? 'Glowing ? blocks grant special abilities'
-                            : 'Classic wooden blocks only — no ? abilities'}
-                        </div>
-                      </div>
-                    </div>
-                    {isHost ? (
-                      <button
-                        type="button"
-                        onClick={() => onSetOnlinePowerUpsEnabled(!onlinePowerUpsOn)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                          onlinePowerUpsOn
-                            ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                            : 'border-stone-700 bg-stone-800 text-stone-300 hover:bg-stone-700'
-                        }`}
-                      >
-                        {onlinePowerUpsOn ? 'ON' : 'OFF'}
-                      </button>
-                    ) : (
-                      <span
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
-                          onlinePowerUpsOn
-                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                            : 'border-stone-700 bg-stone-800 text-stone-400'
-                        }`}
-                      >
-                        {onlinePowerUpsOn ? 'ON' : 'OFF'}
-                      </span>
-                    )}
-                  </div>
-                );
-              })()}
+              <GameModePanel
+                presetMode={
+                  roomState.presetMode ??
+                  (roomState.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD')
+                }
+                customConfig={roomState.customConfig ?? createDefaultCustomConfig()}
+                editable={isHost}
+                onSelectPreset={onSetOnlinePresetMode}
+                onChangeCustomConfig={onSetOnlineCustomConfig}
+              />
 
               <div>
                 <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-stone-400">
@@ -891,36 +1061,13 @@ export function Lobby({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between rounded-xl border border-stone-800 bg-stone-950/60 px-3.5 py-2">
-                    <div className="flex items-center gap-2.5">
-                      <Sparkles
-                        className={`h-4 w-4 ${
-                          localPowerUpsEnabled ? 'text-amber-400' : 'text-stone-500'
-                        }`}
-                      />
-                      <div>
-                        <div className="text-xs font-bold text-stone-100">
-                          Power-Ups (12 Special Abilities)
-                        </div>
-                        <div className="text-[11px] text-stone-400">
-                          {localPowerUpsEnabled
-                            ? 'Mystery ? blocks enabled'
-                            : 'Disabled (Classic wooden blocks only)'}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setLocalPowerUpsEnabled((prev) => !prev)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                        localPowerUpsEnabled
-                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                          : 'border-stone-700 bg-stone-800 text-stone-300 hover:bg-stone-700'
-                      }`}
-                    >
-                      {localPowerUpsEnabled ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
+                  <GameModePanel
+                    presetMode={localPresetMode}
+                    customConfig={localCustomConfig}
+                    editable={true}
+                    onSelectPreset={setLocalPresetMode}
+                    onChangeCustomConfig={setLocalCustomConfig}
+                  />
 
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
@@ -971,7 +1118,8 @@ export function Lobby({
                       onStartLocalGame(
                         localPlayers.map((n, i) => n.trim() || `Player ${i + 1}`),
                         localRulesMode,
-                        localPowerUpsEnabled
+                        localPresetMode,
+                        localCustomConfig
                       )
                     }
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"

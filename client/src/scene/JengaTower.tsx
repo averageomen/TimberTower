@@ -55,6 +55,8 @@ interface JengaTowerProps {
   onGrabMirageBlock: () => void;
   onBlockClearedTower: () => void;
   onApplyPowerUp: (blockId: number) => void;
+  onBlinkPlaceFallback: (blockId: number) => void;
+  onKarateFlickComplete: (blockId: number) => void;
   onPlaceBlock: (
     blockId: number,
     finalTransform: { position: Vec3; quaternion: Quat },
@@ -490,6 +492,8 @@ function TowerPhysicsContent({
   onGrabMirageBlock,
   onBlockClearedTower,
   onApplyPowerUp,
+  onBlinkPlaceFallback,
+  onKarateFlickComplete,
   onPlaceBlock,
   onPhysicsSync,
   onCollapse,
@@ -529,6 +533,19 @@ function TowerPhysicsContent({
     finalQuat: THREE.Quaternion;
     releasedAt: number;
     stillSince: number | null;
+    isBlink?: boolean;
+    blinkAttempt?: number;
+    blinkCandidates?: Array<{
+      layer: number;
+      slot: number;
+      pos: Vec3;
+      quat: THREE.Quaternion;
+    }>;
+  } | null>(null);
+  const karateFlickRef = useRef<{
+    blockId: number;
+    startedAt: number;
+    completed: boolean;
   } | null>(null);
   const stashedOrientationRef = useRef<{
     blockId: number;
@@ -576,6 +593,7 @@ function TowerPhysicsContent({
     dragSessionRef.current = null;
     stashedOrientationRef.current = null;
     pendingPlacementRef.current = null;
+    karateFlickRef.current = null;
     setDragBlockId(null);
     setStashedBlockId(null);
     setOrbitEnabled(true);
@@ -820,26 +838,268 @@ function TowerPhysicsContent({
     onCollapse();
   }, [status, onCollapse]);
 
-  const performBlinkPlace = useCallback(
+  const buildBlinkCandidates = useCallback(
     (blockId: number) => {
-      const body = bodyRefs.current.get(blockId);
-      const slot = validTopSlots[0] ?? null;
-      if (!body || !slot) return;
+      // Collect live rigid-body boxes for all other tower blocks
+      const liveBoxes: Array<{
+        x: number;
+        y: number;
+        z: number;
+        hx: number;
+        hy: number;
+        hz: number;
+      }> = [];
+      let maxTopSurfaceY = 0;
 
-      const finalQuat = new THREE.Quaternion(
-        slot.quaternion[0],
-        slot.quaternion[1],
-        slot.quaternion[2],
-        slot.quaternion[3]
+      for (const b of blocks) {
+        if (b.id === blockId || b.isRemoved) continue;
+        const ob = bodyRefs.current.get(b.id);
+        if (!ob) continue;
+        const ot = ob.translation();
+        const orot = ob.rotation();
+        const oq = new THREE.Quaternion(orot.x, orot.y, orot.z, orot.w);
+        const ext = getWorldHalfExtents(oq);
+        const topY = ot.y + ext.hy;
+        if (topY > maxTopSurfaceY) maxTopSurfaceY = topY;
+        liveBoxes.push({ x: ot.x, y: ot.y, z: ot.z, hx: ext.hx, hy: ext.hy, hz: ext.hz });
+      }
+
+      const rawCandidates: Array<{
+        layer: number;
+        slot: number;
+        x: number;
+        z: number;
+        baseY: number;
+        quat: THREE.Quaternion;
+        layerPenalty: number;
+      }> = [];
+
+      // 1. All valid top slots in the current top layer (prefer center slot 1 first)
+      const orderedSlots = [...validTopSlots].sort(
+        (a, b) => Math.abs(a.slot - 1) - Math.abs(b.slot - 1)
       );
-      const dropPos: Vec3 = [slot.position[0], slot.position[1] + 0.04, slot.position[2]];
+      for (const s of orderedSlots) {
+        const q = new THREE.Quaternion(
+          s.quaternion[0],
+          s.quaternion[1],
+          s.quaternion[2],
+          s.quaternion[3]
+        );
+        rawCandidates.push({
+          layer: s.layer,
+          slot: s.slot,
+          x: s.position[0],
+          z: s.position[2],
+          baseY: s.position[1],
+          quat: q,
+          layerPenalty: 0,
+        });
+      }
+
+      // 2. Also add next layer up (rotated 90° and centered) in case the top partial layer is shifted/missing support
+      const baseLayer = orderedSlots[0]?.layer ?? Math.round(maxTopSurfaceY / BLOCK_HEIGHT);
+      const nextLayer = baseLayer + 1;
+      const nextLayerY = BLOCK_HEIGHT / 2 + nextLayer * BLOCK_HEIGHT;
+      const nextQ = buildPlacementQuaternion(nextLayer % 2, false);
+      for (const slot of [1, 0, 2]) {
+        const offset = (slot - 1) * (BLOCK_WIDTH + 0.02);
+        const isOdd = nextLayer % 2 === 1;
+        rawCandidates.push({
+          layer: nextLayer,
+          slot,
+          x: isOdd ? 0 : offset,
+          z: isOdd ? offset : 0,
+          baseY: nextLayerY,
+          quat: nextQ,
+          layerPenalty: 0.9,
+        });
+      }
+
+      // 3. Also add a live-centroid spot on the highest supporting surface (both orientations)
+      const topSupportBoxes = liveBoxes.filter(
+        (b) => b.y + b.hy >= maxTopSurfaceY - BLOCK_HEIGHT * 1.15
+      );
+      if (topSupportBoxes.length > 0) {
+        const avgX =
+          topSupportBoxes.reduce((acc, b) => acc + b.x, 0) / topSupportBoxes.length;
+        const avgZ =
+          topSupportBoxes.reduce((acc, b) => acc + b.z, 0) / topSupportBoxes.length;
+        rawCandidates.push({
+          layer: nextLayer,
+          slot: 1,
+          x: THREE.MathUtils.clamp(avgX, -2.1, 2.1),
+          z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
+          baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
+          quat: nextQ,
+          layerPenalty: 0.45,
+        });
+        rawCandidates.push({
+          layer: nextLayer,
+          slot: 1,
+          x: THREE.MathUtils.clamp(avgX, -2.1, 2.1),
+          z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
+          baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
+          quat: buildPlacementQuaternion((nextLayer + 1) % 2, false),
+          layerPenalty: 0.65,
+        });
+      }
+
+      const scored: Array<{
+        layer: number;
+        slot: number;
+        pos: Vec3;
+        quat: THREE.Quaternion;
+        score: number;
+      }> = [];
+
+      for (const cand of rawCandidates) {
+        const nearby = liveBoxes.filter((b) => b.y >= cand.baseY - BLOCK_HEIGHT * 2.2);
+        const resolved = resolveNonOverlappingPlacement(
+          cand.x,
+          cand.z,
+          cand.quat,
+          cand.baseY,
+          nearby,
+          true
+        );
+        const ext = getWorldHalfExtents(cand.quat);
+        const bottomY = resolved.y - ext.hy;
+
+        // Compute true physical support area and support centroid directly underneath resolved pose
+        let supportArea = 0;
+        let weightedX = 0;
+        let weightedZ = 0;
+        let supportCount = 0;
+        for (const b of liveBoxes) {
+          const bTop = b.y + b.hy;
+          if (Math.abs(bTop - bottomY) > 0.24) continue;
+          const ox = Math.min(resolved.x + ext.hx, b.x + b.hx) - Math.max(resolved.x - ext.hx, b.x - b.hx);
+          const oz = Math.min(resolved.z + ext.hz, b.z + b.hz) - Math.max(resolved.z - ext.hz, b.z - b.hz);
+          if (ox > 0.05 && oz > 0.05) {
+            const area = ox * oz;
+            const cx = (Math.min(resolved.x + ext.hx, b.x + b.hx) + Math.max(resolved.x - ext.hx, b.x - b.hx)) / 2;
+            const cz = (Math.min(resolved.z + ext.hz, b.z + b.hz) + Math.max(resolved.z - ext.hz, b.z - b.hz)) / 2;
+            supportArea += area;
+            weightedX += cx * area;
+            weightedZ += cz * area;
+            supportCount++;
+          }
+        }
+
+        if (supportArea < 0.75) continue;
+
+        // Ensure zero same-layer collision overlap
+        let collidesSameLayer = false;
+        for (const b of liveBoxes) {
+          if (Math.abs(b.y - resolved.y) > BLOCK_HEIGHT * 0.55) continue;
+          const ox = ext.hx + b.hx - Math.abs(resolved.x - b.x);
+          const oz = ext.hz + b.hz - Math.abs(resolved.z - b.z);
+          if (ox > 0.02 && oz > 0.02) {
+            collidesSameLayer = true;
+            break;
+          }
+        }
+        if (collidesSameLayer) continue;
+
+        const supCx = weightedX / supportArea;
+        const supCz = weightedZ / supportArea;
+        const balanceErr = Math.hypot(resolved.x - supCx, resolved.z - supCz);
+        const score =
+          supportArea * 3.5 + supportCount * 1.4 - balanceErr * 4.5 - cand.layerPenalty;
+
+        const resolvedLayer = Math.max(
+          0,
+          Math.round((resolved.y - BLOCK_HEIGHT / 2) / BLOCK_HEIGHT)
+        );
+        scored.push({
+          layer: resolvedLayer,
+          slot: cand.slot,
+          pos: [resolved.x, resolved.y - 0.02, resolved.z],
+          quat: cand.quat,
+          score,
+        });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+
+      // Deduplicate nearly identical spots so each of the 5 blink retries tries a meaningfully different pose
+      const unique: Array<{
+        layer: number;
+        slot: number;
+        pos: Vec3;
+        quat: THREE.Quaternion;
+      }> = [];
+      for (const item of scored) {
+        const dup = unique.some(
+          (u) =>
+            Math.hypot(u.pos[0] - item.pos[0], u.pos[2] - item.pos[2]) < 0.25 &&
+            Math.abs(u.pos[1] - item.pos[1]) < 0.2 &&
+            Math.abs(u.quat.dot(item.quat)) > 0.98
+        );
+        if (!dup) {
+          unique.push({
+            layer: item.layer,
+            slot: item.slot,
+            pos: item.pos,
+            quat: item.quat,
+          });
+        }
+      }
+
+      if (unique.length === 0 && orderedSlots[0]) {
+        const fallback = orderedSlots[0];
+        unique.push({
+          layer: fallback.layer,
+          slot: fallback.slot,
+          pos: [fallback.position[0], fallback.position[1] + 0.03, fallback.position[2]],
+          quat: new THREE.Quaternion(
+            fallback.quaternion[0],
+            fallback.quaternion[1],
+            fallback.quaternion[2],
+            fallback.quaternion[3]
+          ),
+        });
+      }
+
+      return unique;
+    },
+    [blocks, validTopSlots]
+  );
+
+  const performBlinkPlace = useCallback(
+    (
+      blockId: number,
+      attemptNumber = 1,
+      existingCandidates?: Array<{
+        layer: number;
+        slot: number;
+        pos: Vec3;
+        quat: THREE.Quaternion;
+      }>
+    ) => {
+      const body = bodyRefs.current.get(blockId);
+      if (!body) return;
+
+      const candidates =
+        existingCandidates && existingCandidates.length > 0
+          ? existingCandidates
+          : buildBlinkCandidates(blockId);
+      const chosen = candidates[(attemptNumber - 1) % candidates.length];
+      if (!chosen) {
+        pendingPlacementRef.current = null;
+        onBlinkPlaceFallback(blockId);
+        return;
+      }
+
+      const dropPos: Vec3 = [chosen.pos[0], chosen.pos[1] + 0.015, chosen.pos[2]];
+      const finalQuat = chosen.quat.clone();
 
       body.setTranslation({ x: dropPos[0], y: dropPos[1], z: dropPos[2] }, true);
       body.setRotation(
         { x: finalQuat.x, y: finalQuat.y, z: finalQuat.z, w: finalQuat.w },
         true
       );
-      body.setLinvel({ x: 0, y: -0.18, z: 0 }, true);
+      body.setLinvel({ x: 0, y: -0.05, z: 0 }, true);
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       body.wakeUp();
 
@@ -863,15 +1123,18 @@ function TowerPhysicsContent({
 
       pendingPlacementRef.current = {
         blockId,
-        layer: slot.layer,
-        slot: slot.slot,
+        layer: chosen.layer,
+        slot: chosen.slot,
         dropPos,
         finalQuat,
         releasedAt: performance.now(),
         stillSince: null,
+        isBlink: true,
+        blinkAttempt: attemptNumber,
+        blinkCandidates: candidates,
       };
     },
-    [validTopSlots, gl.domElement]
+    [buildBlinkCandidates, gl.domElement, onBlinkPlaceFallback]
   );
 
   // If Blink Place is activated while an extracted block is already stashed or in PLACING phase, teleport immediately
@@ -1154,6 +1417,66 @@ function TowerPhysicsContent({
       const clickedMaterial = getBlockSoundMaterial(clickedBlock);
 
       if (powerUpTargeting) {
+        if (powerUpTargeting === 'KARATE_FLICK') {
+          if (!isBlockSelectable(blocks, blockId, bottomFiveOnly)) {
+            soundEngine.playHover(false, clickedMaterial);
+            return;
+          }
+          const flickBody = bodyRefs.current.get(blockId);
+          if (!flickBody) return;
+
+          soundEngine.unlock();
+          soundEngine.stopSlide();
+          gl.domElement.style.cursor = 'auto';
+
+          // Compute outward horizontal longitudinal strike direction
+          const ft = flickBody.translation();
+          const fr = flickBody.rotation();
+          const fQuat = new THREE.Quaternion(fr.x, fr.y, fr.z, fr.w);
+          const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(fQuat).normalize();
+          const camDir = new THREE.Vector3(ft.x - camera.position.x, 0, ft.z - camera.position.z);
+          if (axis.dot(camDir) < 0) axis.negate();
+
+          // High-velocity horizontal Karate Flick strike!
+          flickBody.wakeUp();
+          flickBody.setLinvel(
+            { x: axis.x * 34, y: 0.45, z: axis.z * 34 },
+            true
+          );
+          flickBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+          // Mild shockwave shudder on immediate neighboring layers
+          const flickLayer = clickedBlock?.layer ?? 0;
+          for (const other of blocks) {
+            if (other.id === blockId || other.isRemoved) continue;
+            if (Math.abs(other.layer - flickLayer) > 1) continue;
+            const ob = bodyRefs.current.get(other.id);
+            if (!ob) continue;
+            ob.wakeUp();
+            ob.applyImpulse(
+              {
+                x: axis.x * (0.22 + Math.random() * 0.14),
+                y: 0.03,
+                z: axis.z * (0.22 + Math.random() * 0.14),
+              },
+              true
+            );
+          }
+
+          dragSessionRef.current = null;
+          stashedOrientationRef.current = null;
+          setDragBlockId(null);
+          setStashedBlockId(null);
+          setOrbitEnabled(true);
+          karateFlickRef.current = {
+            blockId,
+            startedAt: performance.now(),
+            completed: false,
+          };
+          onApplyPowerUp(blockId);
+          return;
+        }
+
         soundEngine.unlock();
         onApplyPowerUp(blockId);
         gl.domElement.style.cursor = 'auto';
@@ -1236,6 +1559,8 @@ function TowerPhysicsContent({
       gl.domElement,
       validTopSlots,
       activeBlockId,
+      bottomFiveOnly,
+      camera,
       onGrabBlock,
       onApplyPowerUp,
     ]
@@ -1266,7 +1591,10 @@ function TowerPhysicsContent({
       if (
         dragSessionRef.current?.blockId === blockId ||
         dragBlockId === blockId ||
-        stashedBlockId === blockId
+        stashedBlockId === blockId ||
+        karateFlickRef.current?.blockId === blockId ||
+        (pendingPlacementRef.current?.isBlink &&
+          pendingPlacementRef.current.blockId === blockId)
       ) {
         return;
       }
@@ -1566,23 +1894,66 @@ function TowerPhysicsContent({
       }
     }
 
+    // 1a. Complete Karate Flick once tower survives the 850ms shockwave
+    const activeFlick = karateFlickRef.current;
+    if (
+      isLocalSimulator &&
+      status === 'PLAYING' &&
+      activeFlick &&
+      !activeFlick.completed &&
+      !collapseReportedRef.current
+    ) {
+      if (performance.now() - activeFlick.startedAt >= 850) {
+        activeFlick.completed = true;
+        const flickedId = activeFlick.blockId;
+        karateFlickRef.current = null;
+        onKarateFlickComplete(flickedId);
+      }
+    }
+
     // 1b. Start settling timer only once placed block is standing still or nearly standing still
     const pending = pendingPlacementRef.current;
     if (isLocalSimulator && status === 'PLAYING' && pending) {
       const placedBody = bodyRefs.current.get(pending.blockId);
       const nowMs = performance.now();
       if (placedBody && nowMs - pending.releasedAt >= 140) {
+        const t = placedBody.translation();
+        const r = placedBody.rotation();
         const v = placedBody.linvel();
         const w = placedBody.angvel();
         const linSpeed = Math.hypot(v.x, v.y, v.z);
         const angSpeed = Math.hypot(w.x, w.y, w.z);
 
+        // Smart Blink Place stability watchdog: retry up to 5 times if the block falls/slips/tips
+        if (pending.isBlink) {
+          tempQuatA.set(r.x, r.y, r.z, r.w);
+          const localUp = tempVecA.set(0, 1, 0).applyQuaternion(tempQuatA);
+          const lateralDrift = Math.hypot(
+            t.x - pending.dropPos[0],
+            t.z - pending.dropPos[2]
+          );
+          const fellOrTipped =
+            t.y < pending.dropPos[1] - 0.42 ||
+            localUp.y < 0.78 ||
+            lateralDrift > 1.35 ||
+            nowMs - pending.releasedAt > 1450;
+
+          if (fellOrTipped) {
+            const attempt = pending.blinkAttempt ?? 1;
+            if (attempt < 5) {
+              performBlinkPlace(pending.blockId, attempt + 1, pending.blinkCandidates);
+            } else {
+              pendingPlacementRef.current = null;
+              onBlinkPlaceFallback(pending.blockId);
+            }
+            return;
+          }
+        }
+
         if (linSpeed < 0.08 && angSpeed < 0.14) {
           if (pending.stillSince === null) {
             pending.stillSince = nowMs;
           } else if (nowMs - pending.stillSince >= 160) {
-            const t = placedBody.translation();
-            const r = placedBody.rotation();
             tempQuatA.set(r.x, r.y, r.z, r.w);
             const placedExt = getWorldHalfExtents(tempQuatA);
             const placedBottomY = t.y - placedExt.hy;
@@ -1715,7 +2086,10 @@ function TowerPhysicsContent({
           block.isRemoved ||
           dragSessionRef.current?.blockId === block.id ||
           block.id === dragBlockId ||
-          block.id === stashedBlockId
+          block.id === stashedBlockId ||
+          karateFlickRef.current?.blockId === block.id ||
+          (pendingPlacementRef.current?.isBlink &&
+            pendingPlacementRef.current.blockId === block.id)
         ) {
           continue;
         }
