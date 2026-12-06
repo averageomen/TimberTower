@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { Environment, Lightformer, RoundedBox } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import { CylinderCollider, RigidBody } from '@react-three/rapier';
+import { CylinderCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { getTableWoodMaps } from '../utils/woodTexture';
 
@@ -457,6 +457,8 @@ export function EnvironmentScene({
 }) {
   const tableMaps = useMemo(() => getTableWoodMaps(), []);
   const tableVisualRef = useRef<THREE.Group>(null);
+  const tableBodyRef = useRef<RapierRigidBody | null>(null);
+  const currentBounceYRef = useRef(0);
   const keyLightY = Math.max(24, towerTopY + 18);
   const shadowExtent = Math.max(20, towerTopY + 10);
   const shadowFar = Math.max(72, towerTopY + 60);
@@ -465,14 +467,29 @@ export function EnvironmentScene({
   const fogNear = Math.max(68, towerTopY * 1.8 + 48);
   const fogFar = Math.max(175, towerTopY * 3.2 + 125);
 
-  useFrame(({ clock }) => {
-    if (!tableVisualRef.current) return;
+  useFrame(({ clock }, delta) => {
+    const dt = Math.min(delta, 0.05);
+    let targetY = 0;
     if (discoActive) {
-      // Gentle funky bassline bounce (~120 BPM)
-      const beat = Math.abs(Math.sin(clock.elapsedTime * Math.PI * 2));
-      tableVisualRef.current.position.y = beat * 0.08;
-    } else {
-      tableVisualRef.current.position.y = 0;
+      // Smooth C-infinity cosine bounce (~120 BPM) whose downward accel stays below gravity
+      // so the entire Rapier tower rides smoothly up & down on the bouncing table!
+      targetY = (0.5 - 0.5 * Math.cos(clock.elapsedTime * Math.PI * 4)) * 0.14;
+    }
+    const alpha = discoActive ? 1 - Math.exp(-24 * dt) : 1 - Math.exp(-10 * dt);
+    currentBounceYRef.current = THREE.MathUtils.lerp(currentBounceYRef.current, targetY, alpha);
+    const yOffset = Math.abs(currentBounceYRef.current) < 0.0005 ? 0 : currentBounceYRef.current;
+
+    if (tableVisualRef.current) {
+      tableVisualRef.current.position.y = yOffset;
+    }
+    if (tableBodyRef.current) {
+      try {
+        if (typeof tableBodyRef.current.isValid !== 'function' || tableBodyRef.current.isValid()) {
+          tableBodyRef.current.setNextKinematicTranslation({ x: 0, y: yOffset, z: 0 });
+        }
+      } catch {
+        // Ignore disposed body
+      }
     }
   });
 
@@ -549,8 +566,14 @@ export function EnvironmentScene({
 
       {discoActive && <DiscoBallRig towerTopY={towerTopY} />}
 
-      {/* Authoritative Physics Table Collider */}
-      <RigidBody type="fixed" name="table-surface" friction={0.8} restitution={0.05}>
+      {/* Authoritative Physics Table Collider (kinematic so Disco Fever physically bounces the tower!) */}
+      <RigidBody
+        ref={tableBodyRef}
+        type="kinematicPosition"
+        name="table-surface"
+        friction={0.8}
+        restitution={0.05}
+      >
         <CylinderCollider args={[0.45, 15]} position={[0, -0.45, 0]} />
       </RigidBody>
 
@@ -592,23 +615,23 @@ export function EnvironmentScene({
           <cylinderGeometry args={[6.2, 6.8, 0.8, 42]} />
           <meshStandardMaterial color="#24150c" roughness={0.6} />
         </mesh>
+
+        {/* Table Props (bounce in sync with the table!) */}
+        <CoffeeMugProp position={[-9.8, 0, 5.4]} />
+        <PottedSucculent position={[9.6, 0, -6.2]} />
+        <PottedSunflower position={[-9.2, 0, -6.2]} />
+        <BrassCoasterSet position={[9.4, 0, 6.1]} />
+
+        {/* Center Subtle Woven Table Mat */}
+        <mesh position={[0, 0.008, 0]} receiveShadow>
+          <cylinderGeometry args={[4.4, 4.45, 0.016, 48]} />
+          <meshStandardMaterial color="#2f2017" roughness={0.94} />
+        </mesh>
+        <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[4.22, 4.34, 48]} />
+          <meshStandardMaterial color="#b38a52" roughness={0.6} metalness={0.25} />
+        </mesh>
       </group>
-
-      {/* Table Props */}
-      <CoffeeMugProp position={[-9.8, 0, 5.4]} />
-      <PottedSucculent position={[9.6, 0, -6.2]} />
-      <PottedSunflower position={[-9.2, 0, -6.2]} />
-      <BrassCoasterSet position={[9.4, 0, 6.1]} />
-
-      {/* Center Subtle Woven Table Mat */}
-      <mesh position={[0, 0.008, 0]} receiveShadow>
-        <cylinderGeometry args={[4.4, 4.45, 0.016, 48]} />
-        <meshStandardMaterial color="#2f2017" roughness={0.94} />
-      </mesh>
-      <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[4.22, 4.34, 48]} />
-        <meshStandardMaterial color="#b38a52" roughness={0.6} metalness={0.25} />
-      </mesh>
 
       {/* Cozy Open-Top Loft Floor, Rug & Tall Walls (no ceiling so camera can zoom high above tall towers) */}
       <group>

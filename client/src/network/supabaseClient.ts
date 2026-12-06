@@ -1449,7 +1449,8 @@ class SupabaseRoomController {
           b.isRemoved !== local.blocks[i]?.isRemoved ||
           Boolean(b.isHeavy) !== Boolean(local.blocks[i]?.isHeavy) ||
           Boolean(b.isGlued) !== Boolean(local.blocks[i]?.isGlued) ||
-          Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy)
+          Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy) ||
+          Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped)
       )
     ) {
       return true;
@@ -1988,6 +1989,28 @@ class SupabaseRoomController {
       event: 'camera:hijack',
       payload,
     });
+  }
+
+  public async markBlockPooped(blockId: number): Promise<void> {
+    if (!this.roomState || (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING')) {
+      return;
+    }
+    const target = this.roomState.blocks.find((b) => b.id === blockId);
+    if (!target || target.isRemoved || target.isPooped) return;
+
+    const mark = (b: typeof target) =>
+      b.id === blockId ? { ...b, isPooped: true } : b;
+    const nextState: RoomState = {
+      ...this.roomState,
+      blocks: this.roomState.blocks.map(mark),
+      lastStableBlocks: this.roomState.lastStableBlocks.map(mark),
+    };
+    await this.commitAndBroadcastState(nextState);
+    soundEngine.playPigeonPoop(true);
+    await this.broadcastSystemChat(
+      `🕊️💩 EW! The pigeon took a slippery dump on Block #${blockId + 1} — blocks placed on it will slide!`,
+      '💩'
+    );
   }
 
   private async applyGroupEffortGrab(

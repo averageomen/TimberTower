@@ -225,6 +225,7 @@ interface GameModePanelProps {
   presetMode: GamePresetMode;
   customConfig: CustomGameConfig;
   editable: boolean;
+  isLocalMode?: boolean;
   onSelectPreset: (mode: GamePresetMode) => void;
   onChangeCustomConfig: (config: CustomGameConfig) => void;
 }
@@ -273,9 +274,17 @@ function GameModePanel({
   presetMode,
   customConfig,
   editable,
+  isLocalMode = false,
   onSelectPreset,
   onChangeCustomConfig,
 }: GameModePanelProps) {
+  const availableAbilities = isLocalMode
+    ? ALL_POWER_UPS.filter((a) => a !== 'BACKSEAT_DRIVER')
+    : ALL_POWER_UPS;
+  const visibleEnabledCount = customConfig.enabledPowerUps.filter((a) =>
+    availableAbilities.includes(a)
+  ).length;
+
   const toggleAbility = (ability: PowerUpType) => {
     if (!editable) return;
     const exists = customConfig.enabledPowerUps.includes(ability);
@@ -317,7 +326,9 @@ function GameModePanel({
               } ${!editable ? 'cursor-default' : ''}`}
             >
               <div className="font-bold">{card.title}</div>
-              <div className="text-[10px] opacity-80">{card.subtitle}</div>
+              <div className="text-[10px] opacity-80">
+                {card.id === 'STANDARD' && isLocalMode ? 'All 20 Power-Ups' : card.subtitle}
+              </div>
             </button>
           );
         })}
@@ -368,7 +379,7 @@ function GameModePanel({
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[11px]">
               <span className="font-semibold text-stone-300">
-                Active Abilities ({customConfig.enabledPowerUps.length}/{ALL_POWER_UPS.length})
+                Active Abilities ({visibleEnabledCount}/{availableAbilities.length})
               </span>
               {editable && (
                 <div className="flex items-center gap-1.5">
@@ -377,7 +388,7 @@ function GameModePanel({
                     onClick={() =>
                       onChangeCustomConfig({
                         ...customConfig,
-                        enabledPowerUps: [...ALL_POWER_UPS],
+                        enabledPowerUps: [...availableAbilities],
                       })
                     }
                     className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-stone-700"
@@ -401,7 +412,7 @@ function GameModePanel({
             </div>
 
             <div className="jenga-scroll grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
-              {ALL_POWER_UPS.map((ability) => {
+              {availableAbilities.map((ability) => {
                 const meta = POWER_UP_META[ability];
                 const enabled = customConfig.enabledPowerUps.includes(ability);
                 return (
@@ -1311,6 +1322,7 @@ export function Lobby({
                     presetMode={localPresetMode}
                     customConfig={localCustomConfig}
                     editable={true}
+                    isLocalMode={true}
                     onSelectPreset={setLocalPresetMode}
                     onChangeCustomConfig={setLocalCustomConfig}
                   />

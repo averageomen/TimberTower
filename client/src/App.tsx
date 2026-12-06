@@ -11,6 +11,7 @@ import {
 import { JengaTower } from './scene/JengaTower';
 import {
   advanceBurningBlocksOnTurn,
+  ALL_POWER_UPS,
   BlockState,
   BURN_DURATION_MS,
   BURN_MAX_TURNS,
@@ -102,11 +103,15 @@ function createLocalRoomState(
   presetMode: GamePresetMode = 'STANDARD',
   customConfig: CustomGameConfig = createDefaultCustomConfig()
 ): RoomState {
+  const localCustomConfig: CustomGameConfig = {
+    ...customConfig,
+    enabledPowerUps: customConfig.enabledPowerUps.filter((p) => p !== 'BACKSEAT_DRIVER'),
+  };
   const isGroupEffort = presetMode === 'GROUP_EFFORT';
   const powerUpsEnabled =
     presetMode === 'STANDARD' ||
     isGroupEffort ||
-    (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
+    (presetMode === 'CUSTOM' && localCustomConfig.enabledPowerUps.length > 0);
   const initialBlocks = createInitialBlocks(powerUpsEnabled);
   const players = playerNames.map((name, idx) => ({
     id: `local-${idx}`,
@@ -135,7 +140,7 @@ function createLocalRoomState(
       status: 'PLAYING',
       rulesMode: 'CLASSIC',
       presetMode: 'GROUP_EFFORT',
-      customConfig,
+      customConfig: localCustomConfig,
       powerUpsEnabled: true,
       players,
       currentTurnIndex: 0,
@@ -171,7 +176,7 @@ function createLocalRoomState(
     status: 'PLAYING',
     rulesMode,
     presetMode,
-    customConfig,
+    customConfig: localCustomConfig,
     powerUpsEnabled,
     players,
     currentTurnIndex: 0,
@@ -873,14 +878,15 @@ export default function App() {
         const powerUpsOn = localRoomState.powerUpsEnabled !== false;
         const isHotTower = localRoomState.presetMode === 'HOT_TOWER';
         const collected = powerUpsOn && Boolean(target?.hasMysteryPowerUp);
-        const customPool =
+        const localPool = (
           localRoomState.presetMode === 'GROUP_EFFORT'
             ? GROUP_EFFORT_HELPFUL_POWER_UPS
             : localRoomState.presetMode === 'CUSTOM'
-              ? localRoomState.customConfig?.enabledPowerUps
-              : undefined;
+              ? (localRoomState.customConfig?.enabledPowerUps ?? [])
+              : ALL_POWER_UPS
+        ).filter((p) => p !== 'BACKSEAT_DRIVER');
         const grantedPowerUp: PowerUpType | null = collected
-          ? pickRandomPowerUp(customPool)
+          ? pickRandomPowerUp(localPool)
           : null;
         const applyBurnCurseNow = Boolean(
           ((powerUpsOn && localRoomState.activeTurnBurningHand) || isHotTower) &&
@@ -2676,6 +2682,41 @@ export default function App() {
     [handleApplyPowerUp]
   );
 
+  const handlePigeonPoopBlock = useCallback(
+    (blockId: number) => {
+      if (mode === 'LOCAL') {
+        setLocalRoomState((prev) => {
+          if (!prev || (prev.status !== 'PLAYING' && prev.status !== 'SETTLING')) return prev;
+          const target = prev.blocks.find((b) => b.id === blockId);
+          if (!target || target.isRemoved || target.isPooped) return prev;
+          const mark = (b: BlockState) => (b.id === blockId ? { ...b, isPooped: true } : b);
+          return {
+            ...prev,
+            blocks: prev.blocks.map(mark),
+            lastStableBlocks: prev.lastStableBlocks.map(mark),
+          };
+        });
+        soundEngine.playPigeonPoop(false);
+        setChatMessages((prev) => [
+          ...prev.slice(-60),
+          {
+            id: `pigeon-poop-${Date.now()}`,
+            senderId: 'system',
+            senderName: 'Jenga Referee',
+            message: `🕊️💩 EW! The pigeon took a slippery dump on Block #${blockId + 1} — blocks placed on it will slide!`,
+            emoji: '💩',
+            system: true,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+      if (!onlineRoomState) return;
+      void supabaseMultiplayer.markBlockPooped(blockId);
+    },
+    [mode, onlineRoomState]
+  );
+
   useEffect(() => {
     if (
       !isMyTurn ||
@@ -2736,6 +2777,7 @@ export default function App() {
             onBlockClearedTower={handleBlockClearedTower}
             onApplyPowerUp={handleApplyPowerUp}
             onApplyShim={handleApplyShim}
+            onPigeonPoopBlock={handlePigeonPoopBlock}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}
             onKarateFlickComplete={handleKarateFlickComplete}
             onCoopDragStream={handleCoopDragStream}

@@ -63,10 +63,12 @@ export function PlumpPigeonMesh({
   pigeon,
   towerTopY,
   isDynamic,
+  onPigeonPoop,
 }: {
   pigeon: PigeonLandingState;
   towerTopY: number;
   isDynamic: boolean;
+  onPigeonPoop?: (x: number, z: number) => void;
 }) {
   const bodyRef = useRef<RapierRigidBody | null>(null);
   const visualGroupRef = useRef<THREE.Group>(null);
@@ -75,6 +77,9 @@ export function PlumpPigeonMesh({
   const headGroupRef = useRef<THREE.Group>(null);
   const spawnedPerfRef = useRef(performance.now());
   const landedRef = useRef(false);
+  const poopCheckDoneRef = useRef(false);
+  const poopDelaySecRef = useRef(2.2 + Math.random() * 1.4);
+  const squatUntilRef = useRef(0);
 
   const corner = CORNER_OFFSETS[pigeon.cornerIndex % CORNER_OFFSETS.length];
   const initialPos: [number, number, number] = useMemo(
@@ -98,12 +103,33 @@ export function PlumpPigeonMesh({
       headGroupRef.current.position.z = 0.42 + Math.sin(t * 9) * 0.055;
     }
     if (visualGroupRef.current) {
-      visualGroupRef.current.rotation.z = isSwooping ? 0 : Math.sin(t * 8) * 0.11;
+      const isSquatting = performance.now() < squatUntilRef.current;
+      visualGroupRef.current.rotation.z = isSwooping
+        ? 0
+        : isSquatting
+          ? Math.sin(t * 28) * 0.16
+          : Math.sin(t * 8) * 0.11;
+      visualGroupRef.current.position.y = isSquatting ? -0.1 : 0;
     }
 
     if (!body) return;
     try {
       if (typeof body.isValid === 'function' && !body.isValid()) return;
+
+      // 55% chance for the pigeon to drop a slippery splat on the top blocks while waddling!
+      if (
+        isDynamic &&
+        !isSwooping &&
+        !poopCheckDoneRef.current &&
+        ageSec >= poopDelaySecRef.current
+      ) {
+        poopCheckDoneRef.current = true;
+        if (Math.random() < 0.55) {
+          squatUntilRef.current = performance.now() + 550;
+          const posNow = body.translation();
+          onPigeonPoop?.(posNow.x, posNow.z);
+        }
+      }
 
       // Target corner -> slow waddle loop across the top layer to shift weight naturally
       const waddleAngle = (pigeon.cornerIndex * Math.PI) / 2 + Math.max(0, ageSec - 1.15) * 0.55;

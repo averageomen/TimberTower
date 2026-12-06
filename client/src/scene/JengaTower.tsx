@@ -81,6 +81,7 @@ interface JengaTowerProps {
   onBlockClearedTower: () => void;
   onApplyPowerUp: (blockId: number) => void;
   onApplyShim?: (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => void;
+  onPigeonPoopBlock?: (blockId: number) => void;
   onBlinkPlaceFallback: (blockId: number) => void;
   onKarateFlickComplete: (blockId: number) => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
@@ -553,6 +554,7 @@ function TowerPhysicsContent({
   onBlockClearedTower,
   onApplyPowerUp,
   onApplyShim,
+  onPigeonPoopBlock,
   onBlinkPlaceFallback,
   onKarateFlickComplete,
   onCoopDragStream,
@@ -2768,7 +2770,7 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1d. Disco Fever gentle groovy bassline bounce (~120 BPM)
+    // 1d. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
     if (
       discoFeverActive &&
       isLocalSimulator &&
@@ -2776,41 +2778,42 @@ function TowerPhysicsContent({
       (status === 'PLAYING' || status === 'SETTLING')
     ) {
       const dtDisco = Math.min(delta, 0.05);
-      const beatWave = Math.sin(state.clock.elapsedTime * Math.PI * 4);
-      if (beatWave > 0.72) {
-        for (const block of blocks) {
-          if (
-            block.isRemoved ||
-            block.id === dragBlockId ||
-            block.id === stashedBlockId ||
-            karateFlickRemovedIdsRef.current.has(block.id)
-          ) {
-            continue;
-          }
-          const b = getLiveBody(block.id);
-          if (!b) continue;
-          try {
-            b.wakeUp();
+      const grooveWave = Math.sin(state.clock.elapsedTime * Math.PI * 2);
+      for (const block of blocks) {
+        if (
+          block.isRemoved ||
+          block.id === dragBlockId ||
+          block.id === stashedBlockId ||
+          karateFlickRemovedIdsRef.current.has(block.id)
+        ) {
+          continue;
+        }
+        const b = getLiveBody(block.id);
+        if (!b) continue;
+        try {
+          b.wakeUp();
+          if (block.layer > 0) {
             b.applyImpulse(
               {
-                x: Math.sin(state.clock.elapsedTime * 6 + block.layer * 0.3) * 0.22 * dtDisco,
-                y: beatWave * 0.62 * dtDisco,
-                z: Math.cos(state.clock.elapsedTime * 6 + block.layer * 0.3) * 0.22 * dtDisco,
+                x: grooveWave * 0.14 * dtDisco,
+                y: 0,
+                z: Math.cos(state.clock.elapsedTime * Math.PI * 2) * 0.14 * dtDisco,
               },
               true
             );
-          } catch {
-            bodyRefs.current.delete(block.id);
           }
+        } catch {
+          bodyRefs.current.delete(block.id);
         }
       }
     }
 
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
     if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
-      // Amplify horizontal slip for blocks resting on an Ice Block
+      // Amplify horizontal slip for blocks resting on an Ice Block or Pigeon Poop splat
       for (const iceBlock of blocks) {
-        if (iceBlock.isRemoved || iceBlock.effect !== 'ICE') continue;
+        if (iceBlock.isRemoved || (iceBlock.effect !== 'ICE' && !iceBlock.isPooped)) continue;
+        const isPoopSurface = Boolean(iceBlock.isPooped);
         const iceBody = getLiveBody(iceBlock.id);
         if (!iceBody) continue;
         let iceT: { x: number; y: number; z: number };
@@ -2850,8 +2853,30 @@ function TowerPhysicsContent({
             if (ox > 0 && oz > 0) {
               const ov = otherBody.linvel();
               const speed = Math.hypot(ov.x, ov.z);
-              // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
-              if (speed > 0.14 && speed < 1.1) {
+              if (isPoopSurface) {
+                // Slick pigeon poop splat: blocks placed or resting on it visibly slide off if slightly off-balance
+                if (speed > 0.09 && speed < 1.35) {
+                  otherBody.wakeUp();
+                  otherBody.setLinvel({ x: ov.x * 1.015, y: ov.y, z: ov.z * 1.015 }, true);
+                } else if (speed <= 0.09) {
+                  const dx = otherT.x - iceT.x;
+                  const dz = otherT.z - iceT.z;
+                  const offsetDist = Math.hypot(dx, dz);
+                  if (offsetDist > 0.18) {
+                    otherBody.wakeUp();
+                    const push = 0.035;
+                    otherBody.setLinvel(
+                      {
+                        x: ov.x + (dx / offsetDist) * push,
+                        y: ov.y,
+                        z: ov.z + (dz / offsetDist) * push,
+                      },
+                      true
+                    );
+                  }
+                }
+              } else if (speed > 0.14 && speed < 1.1) {
+                // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
                 otherBody.wakeUp();
                 otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
               }
@@ -3154,6 +3179,29 @@ function TowerPhysicsContent({
           pigeon={pigeonLanding}
           towerTopY={towerTopY}
           isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
+          onPigeonPoop={(px, pz) => {
+            if (!onPigeonPoopBlock) return;
+            const { highestLayer } = getHighestOccupiedLayer(blocks);
+            const topCandidates = blocks.filter(
+              (b) => !b.isRemoved && b.layer >= Math.max(0, highestLayer - 1) && !b.isPooped
+            );
+            let bestId: number | null = null;
+            let bestDist = Infinity;
+            for (const b of topCandidates) {
+              const body = getLiveBody(b.id);
+              const bx = body ? body.translation().x : b.position[0];
+              const bz = body ? body.translation().z : b.position[2];
+              const layerBias = b.layer === highestLayer ? 0 : 1.5;
+              const d = Math.hypot(bx - px, bz - pz) + layerBias;
+              if (d < bestDist) {
+                bestDist = d;
+                bestId = b.id;
+              }
+            }
+            if (bestId !== null) {
+              onPigeonPoopBlock(bestId);
+            }
+          }}
         />
       )}
 

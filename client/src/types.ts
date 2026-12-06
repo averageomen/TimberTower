@@ -405,6 +405,7 @@ export interface BlockState {
   isGlued?: boolean;
   gluedToBlockIds?: number[];
   isBouncy?: boolean;
+  isPooped?: boolean;
 }
 
 export interface RoomState {

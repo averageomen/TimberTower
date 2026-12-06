@@ -63,6 +63,7 @@ export function JengaBlock({
   const isHeavy = Boolean(block.isHeavy);
   const isGlued = Boolean(block.isGlued);
   const isBouncy = Boolean(block.isBouncy);
+  const isPooped = Boolean(block.isPooped);
 
   const handleBodyRef = useCallback(
     (body: RapierRigidBody | null) => {
@@ -195,17 +196,17 @@ export function JengaBlock({
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
+      friction={isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
       restitution={isBouncy ? 0.78 : 0.05}
-      linearDamping={isIceBlock ? 0.16 : 0.45}
-      angularDamping={isIceBlock ? 0.25 : 0.65}
-      canSleep={!isIceBlock}
+      linearDamping={isPooped ? 0.13 : isIceBlock ? 0.16 : 0.45}
+      angularDamping={isPooped ? 0.22 : isIceBlock ? 0.25 : 0.65}
+      canSleep={!isIceBlock && !isPooped}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
-        friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
+        friction={isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
         restitution={isBouncy ? 0.78 : 0.05}
       />
 
@@ -316,6 +317,55 @@ export function JengaBlock({
           speed={0.2}
           color="#bef264"
         />
+      )}
+
+      {isPooped && (
+        <group position={[0, BLOCK_HEIGHT / 2 + 0.008, 0]}>
+          {/* Glossy off-white main pigeon splat puddle */}
+          <mesh rotation={[-Math.PI / 2, 0, 0.35]} scale={[1.15, 0.85, 1]}>
+            <circleGeometry args={[0.46, 20]} />
+            <meshStandardMaterial
+              color="#f5f5f0"
+              roughness={0.08}
+              metalness={0.12}
+              emissive="#d9f99d"
+              emissiveIntensity={0.08}
+            />
+          </mesh>
+          {/* Splat droplets */}
+          <mesh position={[0.38, 0.002, 0.34]} rotation={[-Math.PI / 2, 0, 0]}>
+            <circleGeometry args={[0.14, 14]} />
+            <meshStandardMaterial color="#f5f5f0" roughness={0.08} metalness={0.1} />
+          </mesh>
+          <mesh position={[-0.36, 0.002, -0.42]} rotation={[-Math.PI / 2, 0, 0]}>
+            <circleGeometry args={[0.17, 14]} />
+            <meshStandardMaterial color="#ecece2" roughness={0.1} metalness={0.1} />
+          </mesh>
+          <mesh position={[0.22, 0.002, -0.58]} rotation={[-Math.PI / 2, 0, 0]}>
+            <circleGeometry args={[0.11, 12]} />
+            <meshStandardMaterial color="#f5f5f0" roughness={0.08} />
+          </mesh>
+          {/* Olive-grey center blob */}
+          <mesh position={[0.04, 0.015, -0.02]} scale={[1.1, 0.35, 0.95]}>
+            <sphereGeometry args={[0.19, 14, 10]} />
+            <meshStandardMaterial color="#5c6348" roughness={0.14} metalness={0.08} />
+          </mesh>
+          <Sparkles
+            count={8}
+            scale={[1.2, 0.6, 1.8]}
+            position={[0, 0.28, 0]}
+            size={1.8}
+            speed={0.45}
+            color="#bef264"
+          />
+          {!isBeingDragged && (
+            <Html position={[0, 0.38, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+              <div className="pointer-events-none rounded-full border border-lime-300/70 bg-stone-950/90 px-1.5 py-0.5 text-[10px] font-bold text-lime-200 shadow-md">
+                💩
+              </div>
+            </Html>
+          )}
+        </group>
       )}
 
       {isBouncy && (

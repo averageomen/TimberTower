@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.25
+### Ability Polish & Improvements
+- **🪩 Disco Fever Physics & Music**: Switched the table physics collider to kinematic so the entire tower, mat, and props bounce smoothly together with the table — and replaced the Disco track with the **Fortnite Boogie Bomb** music!
+- **🕊️💩 Pigeon Poop Hazard**: The plump pigeon from **Pigeon Landing** now has a 55% chance while waddling on top to drop a glossy, slippery splat (with reverb fart meme SFX) that causes blocks placed on top of it to slide.
+- **🎮 Local Mode Cleanup**: Removed **Backseat Driver** from Local Mode drops and Custom Mode toggles so it is exclusive to Online Multiplayer.
+
 ## v1.0.24
 ### 7 New Abilities & Multi-Mirage Support
 - **📡 Loosest Block Ping** *(pre-pull only)*: Sonar-pings and highlights the single loosest, safest block in the tower with a submarine radar ping meme SFX.

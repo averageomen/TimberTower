@@ -20,7 +20,8 @@ export type GlobalSoundEvent =
   | { type: 'SUPERGLUE_BOND' }
   | { type: 'MIRAGE_TRAP' }
   | { type: 'BLINK_TELEPORT' }
-  | { type: 'BOUNCY_BOUNCE' };
+  | { type: 'BOUNCY_BOUNCE' }
+  | { type: 'PIGEON_POOP' };
 
 type SoundKey =
   | 'wood_tap'
@@ -59,6 +60,7 @@ type SoundKey =
   | 'meme_disco_fever'
   | 'meme_bouncy_castle'
   | 'meme_backseat_driver'
+  | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
   | 'emote_shock'
@@ -201,7 +203,7 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   },
   meme_disco_fever: {
     local: './sounds/meme_disco_fever.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/funkytown-low-quality.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/boogie-bomb.mp3',
   },
   meme_bouncy_castle: {
     local: './sounds/meme_bouncy_castle.mp3',
@@ -210,6 +212,10 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   meme_backseat_driver: {
     local: './sounds/meme_backseat_driver.mp3',
     remote: 'https://www.myinstants.com/media/sounds/deja-vu.mp3',
+  },
+  meme_pigeon_poop: {
+    local: './sounds/meme_pigeon_poop.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
   },
   emote_fire: {
     local: './sounds/emote_fire.mp3',
@@ -383,6 +389,9 @@ class SoundEngine {
         break;
       case 'BOUNCY_BOUNCE':
         this.playBouncyBounce(false);
+        break;
+      case 'PIGEON_POOP':
+        this.playPigeonPoop(false);
         break;
     }
   }
@@ -1134,6 +1143,14 @@ class SoundEngine {
     }
     if (this.muted) return;
     this.playBuffer('meme_bouncy_castle', 0.62, 0.95 + Math.random() * 0.2, 0, 1.2);
+  }
+
+  public playPigeonPoop(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'PIGEON_POOP' });
+    }
+    if (this.muted) return;
+    this.playBuffer('meme_pigeon_poop', 0.72, 1.0, 0, 2.2);
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {
