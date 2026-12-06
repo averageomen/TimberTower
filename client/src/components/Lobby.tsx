@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crown,
   Download,
+  ExternalLink,
+  FileText,
   Flame,
   Gamepad2,
   Link2,
@@ -37,9 +41,148 @@ import {
   checkForAppUpdate,
   getCurrentAppVersion,
   GITHUB_RELEASES_PAGE,
+  ReleasePatchNote,
   startAppSelfUpdate,
   subscribeUpdateEvents,
 } from '../utils/updater';
+
+function formatReleaseDate(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function renderInlinePatchMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const tokenRegex =
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)]+)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      nodes.push(
+        <strong key={keyIdx++} className="font-semibold text-amber-100">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={keyIdx++}
+          className="rounded bg-stone-800/90 px-1 py-0.5 font-mono text-[10px] text-amber-200"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('[')) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        nodes.push(
+          <a
+            key={keyIdx++}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-amber-300 underline decoration-amber-400/50 underline-offset-2 hover:text-amber-200"
+          >
+            {linkMatch[1]}
+          </a>
+        );
+      } else {
+        nodes.push(token);
+      }
+    } else {
+      nodes.push(
+        <a
+          key={keyIdx++}
+          href={token}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="break-all text-amber-300 underline decoration-amber-400/50 underline-offset-2 hover:text-amber-200"
+        >
+          {token}
+        </a>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function renderPatchNoteBody(body: string): ReactNode {
+  const lines = body
+    .split(/\r?\n/)
+    .map((raw) => raw.replace(/\s+$/, ''))
+    .filter((line) => line.trim().length > 0);
+
+  if (lines.length === 0) {
+    return (
+      <p className="text-[11px] italic text-stone-400">
+        No detailed changelog notes were attached to this release.
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {lines.map((rawLine, idx) => {
+        const trimmed = rawLine.trim();
+        const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+        if (headingMatch) {
+          return (
+            <div
+              key={idx}
+              className="pt-1 text-[11px] font-bold uppercase tracking-wider text-amber-300/90 first:pt-0"
+            >
+              {renderInlinePatchMarkdown(headingMatch[1])}
+            </div>
+          );
+        }
+
+        const subBulletMatch = rawLine.match(/^\s{2,}[-*•]\s+(.+)$/);
+        if (subBulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-4 text-[11px] leading-relaxed text-stone-300">
+              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-stone-500" />
+              <span>{renderInlinePatchMarkdown(subBulletMatch[1])}</span>
+            </div>
+          );
+        }
+
+        const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 text-[11.5px] leading-relaxed text-stone-200">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400/80" />
+              <span>{renderInlinePatchMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+
+        return (
+          <p key={idx} className="text-[11.5px] leading-relaxed text-stone-300">
+            {renderInlinePatchMarkdown(trimmed)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
 
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -339,6 +482,7 @@ export function Lobby({
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [showPatchNotes, setShowPatchNotes] = useState(true);
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -420,12 +564,29 @@ export function Lobby({
           latestVersion: serverRequiredUpdate.minVersion,
           downloadUrl: updateInfo?.downloadUrl ?? null,
           releaseNotes: updateInfo?.releaseNotes ?? '',
+          patchNotes: updateInfo?.patchNotes,
           releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
           canSelfUpdate: updateInfo?.canSelfUpdate ?? false,
         }
       : updateInfo;
 
   const hasUpdateAvailable = Boolean(effectiveUpdateInfo?.updateAvailable);
+
+  const resolvedPatchNotes: ReleasePatchNote[] = (() => {
+    if (!effectiveUpdateInfo) return [];
+    if (effectiveUpdateInfo.patchNotes && effectiveUpdateInfo.patchNotes.length > 0) {
+      return effectiveUpdateInfo.patchNotes;
+    }
+    return [
+      {
+        version: effectiveUpdateInfo.latestVersion,
+        title: `v${effectiveUpdateInfo.latestVersion}`,
+        publishedAt: '',
+        body: effectiveUpdateInfo.releaseNotes || '',
+        url: effectiveUpdateInfo.releasePageUrl || GITHUB_RELEASES_PAGE,
+      },
+    ];
+  })();
 
   const handleStartUpdate = async () => {
     if (!effectiveUpdateInfo) return;
@@ -625,6 +786,69 @@ export function Lobby({
                 <p className="mt-2 text-xs text-amber-200/80">
                   Update to play online with the newest features, or play offline in Local Mode.
                 </p>
+
+                {/* Patch Notes Viewer */}
+                <div className="mt-4 overflow-hidden rounded-xl border border-stone-700/80 bg-stone-950/85 text-left">
+                  <div className="flex items-center justify-between border-b border-stone-800/90 px-3.5 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowPatchNotes((prev) => !prev)}
+                      className="flex flex-1 items-center gap-2 text-left text-xs font-bold uppercase tracking-wider text-amber-200 transition hover:text-amber-100"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Patch Notes</span>
+                      {resolvedPatchNotes.length > 1 && (
+                        <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                          {resolvedPatchNotes.length} releases
+                        </span>
+                      )}
+                      {showPatchNotes ? (
+                        <ChevronUp className="ml-auto h-3.5 w-3.5 text-stone-400" />
+                      ) : (
+                        <ChevronDown className="ml-auto h-3.5 w-3.5 text-stone-400" />
+                      )}
+                    </button>
+                    <a
+                      href={effectiveUpdateInfo.releasePageUrl || GITHUB_RELEASES_PAGE}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open release notes on GitHub"
+                      className="ml-2.5 inline-flex items-center gap-1 rounded-md border border-stone-700/80 bg-stone-900 px-2 py-0.5 text-[10px] font-semibold text-stone-300 transition hover:border-amber-400/50 hover:text-amber-200"
+                    >
+                      GitHub
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  </div>
+
+                  {showPatchNotes && (
+                    <div className="jenga-scroll max-h-52 space-y-3 overflow-y-auto px-3.5 py-3">
+                      {resolvedPatchNotes.map((entry, idx) => {
+                        const dateLabel = formatReleaseDate(entry.publishedAt);
+                        return (
+                          <div
+                            key={`${entry.version}-${idx}`}
+                            className={idx > 0 ? 'border-t border-stone-800/80 pt-3' : ''}
+                          >
+                            <div className="mb-1.5 flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-emerald-300">
+                                v{entry.version}
+                                {idx === 0 && (
+                                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                                    Latest
+                                  </span>
+                                )}
+                              </span>
+                              {dateLabel && (
+                                <span className="text-[10px] text-stone-500">{dateLabel}</span>
+                              )}
+                            </div>
+                            {renderPatchNoteBody(entry.body)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {updateError && (
                   <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/70 px-3 py-2 text-xs text-red-200">

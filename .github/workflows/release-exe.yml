@@ -11,7 +11,7 @@ on:
       release_tag:
         description: 'Release tag to create/update on GitHub Releases (leave blank to upload workflow artifact only)'
         required: false
-        default: 'v1.0.20'
+        default: 'v1.0.21'
       supabase_url:
         description: 'Optional Supabase URL override (otherwise uses Repository Variable VITE_SUPABASE_URL)'
         required: false
@@ -109,6 +109,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag
         id: tag
@@ -123,6 +125,59 @@ jobs:
             TAG="v${VER}"
           fi
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release patch notes
+        shell: bash
+        run: |
+          TAG="${{ steps.tag.outputs.tag_name }}"
+          VER="${TAG#v}"
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+            const tag = process.argv[1];
+            const ver = tag.replace(/^v/i, "");
+            let notes = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const sections = md.split(/^##\s+/m).slice(1);
+              const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const headerRe = new RegExp(`^\\[?v?${escaped}\\]?(?:\\s|$)`, "i");
+              for (const section of sections) {
+                const nlIdx = section.search(/\r?\n/);
+                if (nlIdx === -1) continue;
+                const heading = section.slice(0, nlIdx).trim();
+                if (headerRe.test(heading)) {
+                  notes = section.slice(nlIdx).trim();
+                  break;
+                }
+              }
+            }
+            let prevTag = "";
+            try {
+              const tags = execSync("git tag --sort=-version:refname", { encoding: "utf8" })
+                .split(/\r?\n/)
+                .map((t) => t.trim())
+                .filter((t) => /^v\d+/i.test(t) && t !== tag);
+              prevTag = tags[0] || "";
+            } catch {}
+            if (!notes) {
+              try {
+                const range = prevTag ? `${prevTag}..HEAD` : "-n 10";
+                const raw = execSync(`git log ${range} --no-merges --pretty=format:"- %s"`, { encoding: "utf8" }).trim();
+                if (raw) {
+                  notes = `### What'\''s Changed\n${raw}`;
+                }
+              } catch {}
+            }
+            if (!notes) {
+              notes = `### What'\''s Changed\n- Release ${tag}`;
+            }
+            if (prevTag) {
+              notes += `\n\n**Full Changelog**: https://github.com/averageomen/TimberTower/compare/${prevTag}...${tag}`;
+            }
+            fs.writeFileSync("release_notes.md", notes + "\n", "utf8");
+          ' "$TAG"
+          cat release_notes.md
 
       - name: Download Windows build artifacts
         uses: actions/download-artifact@v4
@@ -141,5 +196,5 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
+          body_path: release_notes.md
           files: release-assets/**/*

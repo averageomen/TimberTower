@@ -2,6 +2,14 @@
 
 declare const __APP_VERSION__: string;
 
+interface JengaReleasePatchNote {
+  version: string;
+  title: string;
+  publishedAt: string;
+  body: string;
+  url: string;
+}
+
 interface JengaUpdaterBridge {
   getVersion: () => Promise<string>;
   checkForUpdate: () => Promise<{
@@ -10,6 +18,7 @@ interface JengaUpdaterBridge {
     latestVersion: string;
     downloadUrl: string | null;
     releaseNotes: string;
+    patchNotes?: JengaReleasePatchNote[];
     releasePageUrl: string;
   }>;
   startUpdate: (downloadUrl: string) => Promise<void>;

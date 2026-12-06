@@ -547,6 +547,7 @@ function TowerPhysicsContent({
     startedAt: number;
     completed: boolean;
   } | null>(null);
+  const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
   const stashedOrientationRef = useRef<{
     blockId: number;
     yawSteps: number;
@@ -594,6 +595,7 @@ function TowerPhysicsContent({
     stashedOrientationRef.current = null;
     pendingPlacementRef.current = null;
     karateFlickRef.current = null;
+    karateFlickRemovedIdsRef.current.clear();
     setDragBlockId(null);
     setStashedBlockId(null);
     setOrbitEnabled(true);
@@ -621,23 +623,29 @@ function TowerPhysicsContent({
     glueJointsRef.current.clear();
 
     for (const block of blocks) {
+      if (block.isRemoved) continue;
       const body = bodyRefs.current.get(block.id);
       if (!body) continue;
-      body.setTranslation(
-        { x: block.position[0], y: block.position[1], z: block.position[2] },
-        true
-      );
-      body.setRotation(
-        {
-          x: block.quaternion[0],
-          y: block.quaternion[1],
-          z: block.quaternion[2],
-          w: block.quaternion[3],
-        },
-        true
-      );
-      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      try {
+        if (typeof body.isValid === 'function' && !body.isValid()) continue;
+        body.setTranslation(
+          { x: block.position[0], y: block.position[1], z: block.position[2] },
+          true
+        );
+        body.setRotation(
+          {
+            x: block.quaternion[0],
+            y: block.quaternion[1],
+            z: block.quaternion[2],
+            w: block.quaternion[3],
+          },
+          true
+        );
+        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      } catch {
+        bodyRefs.current.delete(block.id);
+      }
     }
   }, [matchResetVersion]);
 
@@ -654,24 +662,30 @@ function TowerPhysicsContent({
   useEffect(() => {
     if (isLocalSimulator && !prevDynamicRef.current) {
       for (const block of blocks) {
+        if (block.isRemoved) continue;
         const body = bodyRefs.current.get(block.id);
         if (!body) continue;
-        const remote = remotePhysicsFrames.current.get(block.id);
-        const pos = remote
-          ? { x: remote.pos.x, y: remote.pos.y, z: remote.pos.z }
-          : { x: block.position[0], y: block.position[1], z: block.position[2] };
-        const quat = remote
-          ? { x: remote.quat.x, y: remote.quat.y, z: remote.quat.z, w: remote.quat.w }
-          : {
-              x: block.quaternion[0],
-              y: block.quaternion[1],
-              z: block.quaternion[2],
-              w: block.quaternion[3],
-            };
-        body.setTranslation(pos, true);
-        body.setRotation(quat, true);
-        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        try {
+          if (typeof body.isValid === 'function' && !body.isValid()) continue;
+          const remote = remotePhysicsFrames.current.get(block.id);
+          const pos = remote
+            ? { x: remote.pos.x, y: remote.pos.y, z: remote.pos.z }
+            : { x: block.position[0], y: block.position[1], z: block.position[2] };
+          const quat = remote
+            ? { x: remote.quat.x, y: remote.quat.y, z: remote.quat.z, w: remote.quat.w }
+            : {
+                x: block.quaternion[0],
+                y: block.quaternion[1],
+                z: block.quaternion[2],
+                w: block.quaternion[3],
+              };
+          body.setTranslation(pos, true);
+          body.setRotation(quat, true);
+          body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        } catch {
+          bodyRefs.current.delete(block.id);
+        }
       }
       spawnProtectionUntilRef.current = performance.now() + 450;
     }
@@ -700,9 +714,17 @@ function TowerPhysicsContent({
         }
         const body = bodyRefs.current.get(block.id);
         if (!body) continue;
-        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        body.wakeUp();
+        try {
+          if (typeof body.isValid === 'function' && !body.isValid()) {
+            bodyRefs.current.delete(block.id);
+            continue;
+          }
+          body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          body.wakeUp();
+        } catch {
+          bodyRefs.current.delete(block.id);
+        }
       }
     }
     prevEasyExtractRef.current = isEasyExtractAnchoring;
@@ -772,19 +794,25 @@ function TowerPhysicsContent({
         activeKeys.add(key);
         if (glueJointsRef.current.has(key)) continue;
 
-        const t1 = bodyA.translation();
-        const r1 = bodyA.rotation();
-        const t2 = bodyB.translation();
-        const r2 = bodyB.rotation();
-        p1.set(t1.x, t1.y, t1.z);
-        p2.set(t2.x, t2.y, t2.z);
-        q1.set(r1.x, r1.y, r1.z, r1.w);
-        q2.set(r2.x, r2.y, r2.z, r2.w);
-        invQ2.copy(q2).invert();
-        anchor2.copy(p1).sub(p2).applyQuaternion(invQ2);
-        frame2.copy(invQ2).multiply(q1);
-
         try {
+          if (
+            (typeof bodyA.isValid === 'function' && !bodyA.isValid()) ||
+            (typeof bodyB.isValid === 'function' && !bodyB.isValid())
+          ) {
+            continue;
+          }
+          const t1 = bodyA.translation();
+          const r1 = bodyA.rotation();
+          const t2 = bodyB.translation();
+          const r2 = bodyB.rotation();
+          p1.set(t1.x, t1.y, t1.z);
+          p2.set(t2.x, t2.y, t2.z);
+          q1.set(r1.x, r1.y, r1.z, r1.w);
+          q2.set(r2.x, r2.y, r2.z, r2.w);
+          invQ2.copy(q2).invert();
+          anchor2.copy(p1).sub(p2).applyQuaternion(invQ2);
+          frame2.copy(invQ2).multiply(q1);
+
           const jointData = rapier.JointData.fixed(
             { x: 0, y: 0, z: 0 },
             { x: 0, y: 0, z: 0, w: 1 },
@@ -794,7 +822,7 @@ function TowerPhysicsContent({
           const joint = world.createImpulseJoint(jointData, bodyA, bodyB, true);
           glueJointsRef.current.set(key, joint);
         } catch {
-          // Ignore if bodies are mid-transition
+          // Ignore if bodies are mid-transition or disposed
         }
       }
     }
@@ -818,6 +846,30 @@ function TowerPhysicsContent({
       bodyRefs.current.delete(blockId);
     }
   }, []);
+
+  const getLiveBody = useCallback((blockId: number): RapierRigidBody | null => {
+    const body = bodyRefs.current.get(blockId);
+    if (!body) return null;
+    try {
+      if (typeof body.isValid === 'function' && !body.isValid()) {
+        bodyRefs.current.delete(blockId);
+        return null;
+      }
+      return body;
+    } catch {
+      bodyRefs.current.delete(blockId);
+      return null;
+    }
+  }, []);
+
+  // Immediately purge bodyRefs entries for any block marked isRemoved (e.g. Karate Flick)
+  useEffect(() => {
+    for (const block of blocks) {
+      if (block.isRemoved) {
+        bodyRefs.current.delete(block.id);
+      }
+    }
+  }, [blocks]);
 
   const canInteractBlock = useCallback(
     (blockId: number) => {
@@ -853,15 +905,19 @@ function TowerPhysicsContent({
 
       for (const b of blocks) {
         if (b.id === blockId || b.isRemoved) continue;
-        const ob = bodyRefs.current.get(b.id);
+        const ob = getLiveBody(b.id);
         if (!ob) continue;
-        const ot = ob.translation();
-        const orot = ob.rotation();
-        const oq = new THREE.Quaternion(orot.x, orot.y, orot.z, orot.w);
-        const ext = getWorldHalfExtents(oq);
-        const topY = ot.y + ext.hy;
-        if (topY > maxTopSurfaceY) maxTopSurfaceY = topY;
-        liveBoxes.push({ x: ot.x, y: ot.y, z: ot.z, hx: ext.hx, hy: ext.hy, hz: ext.hz });
+        try {
+          const ot = ob.translation();
+          const orot = ob.rotation();
+          const oq = new THREE.Quaternion(orot.x, orot.y, orot.z, orot.w);
+          const ext = getWorldHalfExtents(oq);
+          const topY = ot.y + ext.hy;
+          if (topY > maxTopSurfaceY) maxTopSurfaceY = topY;
+          liveBoxes.push({ x: ot.x, y: ot.y, z: ot.z, hx: ext.hx, hy: ext.hy, hz: ext.hz });
+        } catch {
+          bodyRefs.current.delete(b.id);
+        }
       }
 
       const rawCandidates: Array<{
@@ -1166,27 +1222,31 @@ function TowerPhysicsContent({
     // Yank the entire tower violently upward so it explodes and collapses
     for (const block of blocks) {
       if (block.isRemoved) continue;
-      const body = bodyRefs.current.get(block.id);
+      const body = getLiveBody(block.id);
       if (!body) continue;
-      body.wakeUp();
-      const angle = Math.random() * Math.PI * 2;
-      const spread = 2.6 + Math.random() * 4.5;
-      body.setLinvel(
-        {
-          x: Math.cos(angle) * spread,
-          y: 9.5 + Math.random() * 6.5,
-          z: Math.sin(angle) * spread,
-        },
-        true
-      );
-      body.setAngvel(
-        {
-          x: (Math.random() - 0.5) * 14,
-          y: (Math.random() - 0.5) * 14,
-          z: (Math.random() - 0.5) * 14,
-        },
-        true
-      );
+      try {
+        body.wakeUp();
+        const angle = Math.random() * Math.PI * 2;
+        const spread = 2.6 + Math.random() * 4.5;
+        body.setLinvel(
+          {
+            x: Math.cos(angle) * spread,
+            y: 9.5 + Math.random() * 6.5,
+            z: Math.sin(angle) * spread,
+          },
+          true
+        );
+        body.setAngvel(
+          {
+            x: (Math.random() - 0.5) * 14,
+            y: (Math.random() - 0.5) * 14,
+            z: (Math.random() - 0.5) * 14,
+          },
+          true
+        );
+      } catch {
+        bodyRefs.current.delete(block.id);
+      }
     }
 
     onGrabMirageBlock();
@@ -1418,11 +1478,11 @@ function TowerPhysicsContent({
 
       if (powerUpTargeting) {
         if (powerUpTargeting === 'KARATE_FLICK') {
-          if (!isBlockSelectable(blocks, blockId, bottomFiveOnly)) {
+          if (activeBlockId !== null || !isBlockSelectable(blocks, blockId, bottomFiveOnly)) {
             soundEngine.playHover(false, clickedMaterial);
             return;
           }
-          const flickBody = bodyRefs.current.get(blockId);
+          const flickBody = getLiveBody(blockId);
           if (!flickBody) return;
 
           soundEngine.unlock();
@@ -1450,17 +1510,21 @@ function TowerPhysicsContent({
           for (const other of blocks) {
             if (other.id === blockId || other.isRemoved) continue;
             if (Math.abs(other.layer - flickLayer) > 1) continue;
-            const ob = bodyRefs.current.get(other.id);
+            const ob = getLiveBody(other.id);
             if (!ob) continue;
-            ob.wakeUp();
-            ob.applyImpulse(
-              {
-                x: axis.x * (0.22 + Math.random() * 0.14),
-                y: 0.03,
-                z: axis.z * (0.22 + Math.random() * 0.14),
-              },
-              true
-            );
+            try {
+              ob.wakeUp();
+              ob.applyImpulse(
+                {
+                  x: axis.x * (0.22 + Math.random() * 0.14),
+                  y: 0.03,
+                  z: axis.z * (0.22 + Math.random() * 0.14),
+                },
+                true
+              );
+            } catch {
+              bodyRefs.current.delete(other.id);
+            }
           }
 
           dragSessionRef.current = null;
@@ -1468,6 +1532,7 @@ function TowerPhysicsContent({
           setDragBlockId(null);
           setStashedBlockId(null);
           setOrbitEnabled(true);
+          karateFlickRemovedIdsRef.current.add(blockId);
           karateFlickRef.current = {
             blockId,
             startedAt: performance.now(),
@@ -1575,14 +1640,20 @@ function TowerPhysicsContent({
       // Play material-aware clack/clang based on velocity magnitude
       const targetBody = payload.target.rigidBody;
       if (targetBody && performance.now() > spawnProtectionUntilRef.current) {
-        const v = targetBody.linvel();
-        const speed = Math.hypot(v.x, v.y, v.z);
-        if (speed > 0.45) {
-          soundEngine.playImpact(
-            Math.min(1, speed / 7.5),
-            true,
-            getBlockSoundMaterial(collidedBlock)
-          );
+        try {
+          if (typeof targetBody.isValid !== 'function' || targetBody.isValid()) {
+            const v = targetBody.linvel();
+            const speed = Math.hypot(v.x, v.y, v.z);
+            if (speed > 0.45) {
+              soundEngine.playImpact(
+                Math.min(1, speed / 7.5),
+                true,
+                getBlockSoundMaterial(collidedBlock)
+              );
+            }
+          }
+        } catch {
+          // Ignore disposed body collisions
         }
       }
 
@@ -1593,6 +1664,7 @@ function TowerPhysicsContent({
         dragBlockId === blockId ||
         stashedBlockId === blockId ||
         karateFlickRef.current?.blockId === blockId ||
+        karateFlickRemovedIdsRef.current.has(blockId) ||
         (pendingPlacementRef.current?.isBlink &&
           pendingPlacementRef.current.blockId === blockId)
       ) {
@@ -1801,21 +1873,25 @@ function TowerPhysicsContent({
               const nearbyBoxes: TopBlockBox[] = [];
               for (const b of blocks) {
                 if (b.id === session.blockId || b.isRemoved) continue;
-                const otherBody = bodyRefs.current.get(b.id);
+                const otherBody = getLiveBody(b.id);
                 if (!otherBody) continue;
-                const ot = otherBody.translation();
-                if (ot.y < baseSlotY - BLOCK_HEIGHT * 1.6) continue;
-                const orot = otherBody.rotation();
-                tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
-                const ext = getWorldHalfExtents(tempQuatB);
-                nearbyBoxes.push({
-                  x: ot.x,
-                  y: ot.y,
-                  z: ot.z,
-                  hx: ext.hx,
-                  hy: ext.hy,
-                  hz: ext.hz,
-                });
+                try {
+                  const ot = otherBody.translation();
+                  if (ot.y < baseSlotY - BLOCK_HEIGHT * 1.6) continue;
+                  const orot = otherBody.rotation();
+                  tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
+                  const ext = getWorldHalfExtents(tempQuatB);
+                  nearbyBoxes.push({
+                    x: ot.x,
+                    y: ot.y,
+                    z: ot.z,
+                    hx: ext.hx,
+                    hy: ext.hy,
+                    hz: ext.hz,
+                  });
+                } catch {
+                  bodyRefs.current.delete(b.id);
+                }
               }
 
               const desiredX = THREE.MathUtils.clamp(hitPoint.x, -2.25, 2.25);
@@ -1907,6 +1983,32 @@ function TowerPhysicsContent({
         activeFlick.completed = true;
         const flickedId = activeFlick.blockId;
         karateFlickRef.current = null;
+        karateFlickRemovedIdsRef.current.add(flickedId);
+
+        // Detach any Superglue impulse joints referencing the removed block before React unmounts its RigidBody
+        for (const [key, joint] of glueJointsRef.current.entries()) {
+          const [aStr, bStr] = key.split('-');
+          if (Number(aStr) === flickedId || Number(bStr) === flickedId) {
+            try {
+              world.removeImpulseJoint(joint, true);
+            } catch {
+              // Ignore already-removed joints
+            }
+            glueJointsRef.current.delete(key);
+          }
+        }
+        // Stop the flicked body cleanly before React unmounts its RigidBody so it cannot fire mid-unmount CCD collisions
+        const flickedBody = getLiveBody(flickedId);
+        if (flickedBody) {
+          try {
+            flickedBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
+            flickedBody.setAngvel({ x: 0, y: 0, z: 0 }, false);
+          } catch {
+            // Ignore already-disposed body
+          }
+        }
+        // Detach from bodyRefs immediately so no subsequent useFrame reads a disposed WASM handle
+        bodyRefs.current.delete(flickedId);
         onKarateFlickComplete(flickedId);
       }
     }
@@ -1962,18 +2064,22 @@ function TowerPhysicsContent({
             const supportBlockIds: number[] = [];
             for (const other of blocks) {
               if (other.id === pending.blockId || other.isRemoved) continue;
-              const otherBody = bodyRefs.current.get(other.id);
+              const otherBody = getLiveBody(other.id);
               if (!otherBody) continue;
-              const ot = otherBody.translation();
-              const orot = otherBody.rotation();
-              tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
-              const otherExt = getWorldHalfExtents(tempQuatB);
-              const otherTopY = ot.y + otherExt.hy;
-              if (Math.abs(otherTopY - placedBottomY) > 0.35) continue;
-              const ox = placedExt.hx + otherExt.hx - Math.abs(t.x - ot.x);
-              const oz = placedExt.hz + otherExt.hz - Math.abs(t.z - ot.z);
-              if (ox > 0.02 && oz > 0.02) {
-                supportBlockIds.push(other.id);
+              try {
+                const ot = otherBody.translation();
+                const orot = otherBody.rotation();
+                tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
+                const otherExt = getWorldHalfExtents(tempQuatB);
+                const otherTopY = ot.y + otherExt.hy;
+                if (Math.abs(otherTopY - placedBottomY) > 0.35) continue;
+                const ox = placedExt.hx + otherExt.hx - Math.abs(t.x - ot.x);
+                const oz = placedExt.hz + otherExt.hz - Math.abs(t.z - ot.z);
+                if (ox > 0.02 && oz > 0.02) {
+                  supportBlockIds.push(other.id);
+                }
+              } catch {
+                bodyRefs.current.delete(other.id);
               }
             }
 
@@ -2011,23 +2117,28 @@ function TowerPhysicsContent({
           if (
             block.isRemoved ||
             block.id === dragBlockId ||
-            block.id === stashedBlockId
+            block.id === stashedBlockId ||
+            karateFlickRemovedIdsRef.current.has(block.id)
           ) {
             continue;
           }
-          const b = bodyRefs.current.get(block.id);
+          const b = getLiveBody(block.id);
           if (!b) continue;
-          b.wakeUp();
-          // Mild horizontal rattle (stronger slightly higher up to make the tower visibly sway & test stability)
-          const heightFactor = 0.55 + Math.min(1.1, block.layer / 18) * 0.65;
-          b.applyImpulse(
-            {
-              x: qx * 1.35 * heightFactor * dtQuake,
-              y: Math.sin(qTime * 43 + block.id) * 0.22 * envelope * dtQuake,
-              z: qz * 1.35 * heightFactor * dtQuake,
-            },
-            true
-          );
+          try {
+            b.wakeUp();
+            // Mild horizontal rattle (stronger slightly higher up to make the tower visibly sway & test stability)
+            const heightFactor = 0.55 + Math.min(1.1, block.layer / 18) * 0.65;
+            b.applyImpulse(
+              {
+                x: qx * 1.35 * heightFactor * dtQuake,
+                y: Math.sin(qTime * 43 + block.id) * 0.22 * envelope * dtQuake,
+                z: qz * 1.35 * heightFactor * dtQuake,
+              },
+              true
+            );
+          } catch {
+            bodyRefs.current.delete(block.id);
+          }
         }
       }
 
@@ -2042,10 +2153,17 @@ function TowerPhysicsContent({
       // Amplify horizontal slip for blocks resting on an Ice Block
       for (const iceBlock of blocks) {
         if (iceBlock.isRemoved || iceBlock.effect !== 'ICE') continue;
-        const iceBody = bodyRefs.current.get(iceBlock.id);
+        const iceBody = getLiveBody(iceBlock.id);
         if (!iceBody) continue;
-        const iceT = iceBody.translation();
-        const iceR = iceBody.rotation();
+        let iceT: { x: number; y: number; z: number };
+        let iceR: { x: number; y: number; z: number; w: number };
+        try {
+          iceT = iceBody.translation();
+          iceR = iceBody.rotation();
+        } catch {
+          bodyRefs.current.delete(iceBlock.id);
+          continue;
+        }
         tempQuatA.set(iceR.x, iceR.y, iceR.z, iceR.w);
         const iceExt = getWorldHalfExtents(tempQuatA);
 
@@ -2053,30 +2171,35 @@ function TowerPhysicsContent({
           if (
             other.id === iceBlock.id ||
             other.isRemoved ||
-            dragSessionRef.current?.blockId === other.id
+            dragSessionRef.current?.blockId === other.id ||
+            karateFlickRemovedIdsRef.current.has(other.id)
           ) {
             continue;
           }
-          const otherBody = bodyRefs.current.get(other.id);
+          const otherBody = getLiveBody(other.id);
           if (!otherBody) continue;
-          const otherT = otherBody.translation();
-          const otherR = otherBody.rotation();
-          tempQuatB.set(otherR.x, otherR.y, otherR.z, otherR.w);
-          const otherExt = getWorldHalfExtents(tempQuatB);
+          try {
+            const otherT = otherBody.translation();
+            const otherR = otherBody.rotation();
+            tempQuatB.set(otherR.x, otherR.y, otherR.z, otherR.w);
+            const otherExt = getWorldHalfExtents(tempQuatB);
 
-          if (Math.abs(otherT.y - (iceT.y + iceExt.hy + otherExt.hy)) >= 0.28) {
-            continue;
-          }
-          const ox = iceExt.hx + otherExt.hx - Math.abs(otherT.x - iceT.x);
-          const oz = iceExt.hz + otherExt.hz - Math.abs(otherT.z - iceT.z);
-          if (ox > 0 && oz > 0) {
-            const ov = otherBody.linvel();
-            const speed = Math.hypot(ov.x, ov.z);
-            // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
-            if (speed > 0.14 && speed < 1.1) {
-              otherBody.wakeUp();
-              otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
+            if (Math.abs(otherT.y - (iceT.y + iceExt.hy + otherExt.hy)) >= 0.28) {
+              continue;
             }
+            const ox = iceExt.hx + otherExt.hx - Math.abs(otherT.x - iceT.x);
+            const oz = iceExt.hz + otherExt.hz - Math.abs(otherT.z - iceT.z);
+            if (ox > 0 && oz > 0) {
+              const ov = otherBody.linvel();
+              const speed = Math.hypot(ov.x, ov.z);
+              // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
+              if (speed > 0.14 && speed < 1.1) {
+                otherBody.wakeUp();
+                otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
+              }
+            }
+          } catch {
+            bodyRefs.current.delete(other.id);
           }
         }
       }
@@ -2088,6 +2211,7 @@ function TowerPhysicsContent({
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
           karateFlickRef.current?.blockId === block.id ||
+          karateFlickRemovedIdsRef.current.has(block.id) ||
           (pendingPlacementRef.current?.isBlink &&
             pendingPlacementRef.current.blockId === block.id)
         ) {
@@ -2095,8 +2219,17 @@ function TowerPhysicsContent({
         }
         const body = bodyRefs.current.get(block.id);
         if (!body) continue;
-
-        const t = body.translation();
+        let t: { x: number; y: number; z: number };
+        try {
+          if (typeof body.isValid === 'function' && !body.isValid()) {
+            bodyRefs.current.delete(block.id);
+            continue;
+          }
+          t = body.translation();
+        } catch {
+          bodyRefs.current.delete(block.id);
+          continue;
+        }
         const nominalY = BLOCK_HEIGHT / 2 + block.layer * BLOCK_HEIGHT;
         const radial = Math.hypot(t.x, t.z);
         if (
@@ -2117,20 +2250,29 @@ function TowerPhysicsContent({
         lastSyncSentAtRef.current = now;
         const compact: CompactBlockTuple[] = [];
         for (const block of blocks) {
+          if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
           const body = bodyRefs.current.get(block.id);
           if (!body) continue;
-          const t = body.translation();
-          const r = body.rotation();
-          compact.push([
-            block.id,
-            Number(t.x.toFixed(4)),
-            Number(t.y.toFixed(4)),
-            Number(t.z.toFixed(4)),
-            Number(r.x.toFixed(4)),
-            Number(r.y.toFixed(4)),
-            Number(r.z.toFixed(4)),
-            Number(r.w.toFixed(4)),
-          ]);
+          try {
+            if (typeof body.isValid === 'function' && !body.isValid()) {
+              bodyRefs.current.delete(block.id);
+              continue;
+            }
+            const t = body.translation();
+            const r = body.rotation();
+            compact.push([
+              block.id,
+              Number(t.x.toFixed(4)),
+              Number(t.y.toFixed(4)),
+              Number(t.z.toFixed(4)),
+              Number(r.x.toFixed(4)),
+              Number(r.y.toFixed(4)),
+              Number(r.z.toFixed(4)),
+              Number(r.w.toFixed(4)),
+            ]);
+          } catch {
+            bodyRefs.current.delete(block.id);
+          }
         }
         if (compact.length > 0) {
           onPhysicsSync(compact);
@@ -2140,26 +2282,35 @@ function TowerPhysicsContent({
       // 4. Spectator / opponent smooth kinematic interpolation
       const interpAlpha = 1 - Math.exp(-18 * delta);
       for (const block of blocks) {
+        if (block.isRemoved) continue;
         const body = bodyRefs.current.get(block.id);
         const target = remotePhysicsFrames.current.get(block.id);
         if (!body || !target) continue;
 
-        const curT = body.translation();
-        const curR = body.rotation();
-        tempVecA.set(curT.x, curT.y, curT.z).lerp(target.pos, interpAlpha);
-        tempQuatA.set(curR.x, curR.y, curR.z, curR.w).slerp(target.quat, interpAlpha);
+        try {
+          if (typeof body.isValid === 'function' && !body.isValid()) {
+            bodyRefs.current.delete(block.id);
+            continue;
+          }
+          const curT = body.translation();
+          const curR = body.rotation();
+          tempVecA.set(curT.x, curT.y, curT.z).lerp(target.pos, interpAlpha);
+          tempQuatA.set(curR.x, curR.y, curR.z, curR.w).slerp(target.quat, interpAlpha);
 
-        body.setNextKinematicTranslation({
-          x: tempVecA.x,
-          y: tempVecA.y,
-          z: tempVecA.z,
-        });
-        body.setNextKinematicRotation({
-          x: tempQuatA.x,
-          y: tempQuatA.y,
-          z: tempQuatA.z,
-          w: tempQuatA.w,
-        });
+          body.setNextKinematicTranslation({
+            x: tempVecA.x,
+            y: tempVecA.y,
+            z: tempVecA.z,
+          });
+          body.setNextKinematicRotation({
+            x: tempQuatA.x,
+            y: tempQuatA.y,
+            z: tempQuatA.z,
+            w: tempQuatA.w,
+          });
+        } catch {
+          bodyRefs.current.delete(block.id);
+        }
       }
     }
 
@@ -2304,7 +2455,9 @@ function TowerPhysicsContent({
       {(() => {
         const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');
 
-        return blocks.map((block) => {
+        return blocks
+          .filter((block) => !block.isRemoved)
+          .map((block) => {
           const isHovered =
             isMyTurn && status === 'PLAYING' && hoveredBlockId === block.id;
           const isIllegalHover =

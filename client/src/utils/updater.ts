@@ -1,20 +1,44 @@
+export interface ReleasePatchNote {
+  version: string;
+  title: string;
+  publishedAt: string;
+  body: string;
+  url: string;
+}
+
 export interface AppUpdateInfo {
   updateAvailable: boolean;
   currentVersion: string;
   latestVersion: string;
   downloadUrl: string | null;
   releaseNotes: string;
+  patchNotes?: ReleasePatchNote[];
   releasePageUrl: string;
   canSelfUpdate: boolean;
 }
 
+interface GitHubReleasePayload {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  html_url?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: Array<{ name?: string; browser_download_url?: string }>;
+}
+
+const GITHUB_RELEASES_API =
+  'https://api.github.com/repos/averageomen/TimberTower/releases?per_page=8';
 const GITHUB_LATEST_API =
   'https://api.github.com/repos/averageomen/TimberTower/releases/latest';
+const GITHUB_COMPARE_API_PREFIX =
+  'https://api.github.com/repos/averageomen/TimberTower/compare/';
 export const GITHUB_RELEASES_PAGE =
   'https://github.com/averageomen/TimberTower/releases';
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.20';
+  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.21';
 
 export function compareSemver(a: string, b: string): number {
   const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -27,6 +51,116 @@ export function compareSemver(a: string, b: string): number {
     if (partA < partB) return -1;
   }
   return 0;
+}
+
+function isCompareLinkOnlyBody(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return true;
+  const nonEmptyLines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    nonEmptyLines.length > 0 &&
+    nonEmptyLines.every((line) =>
+      /^\*\*Full Changelog\*\*:|^Full Changelog:|^https?:\/\/github\.com\/.+\/compare\//i.test(
+        line
+      )
+    )
+  );
+}
+
+async function enrichReleaseBodyFromCompare(
+  rawBody: string,
+  tagName: string,
+  previousTagName?: string
+): Promise<string> {
+  const trimmed = rawBody.trim();
+  if (!isCompareLinkOnlyBody(trimmed)) {
+    return trimmed;
+  }
+
+  let compareRange: string | null = null;
+  const match = trimmed.match(/\/compare\/([^\s)]+)/i);
+  if (match?.[1]) {
+    compareRange = match[1];
+  } else if (previousTagName && tagName) {
+    compareRange = `${previousTagName}...${tagName}`;
+  }
+
+  if (!compareRange) return trimmed;
+
+  try {
+    const res = await fetch(`${GITHUB_COMPARE_API_PREFIX}${compareRange}`, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return trimmed;
+    const data = (await res.json()) as {
+      commits?: Array<{ commit?: { message?: string } }>;
+    };
+    const bullets: string[] = [];
+    for (const item of data.commits ?? []) {
+      const msg = String(item.commit?.message ?? '').trim();
+      if (!msg) continue;
+      const lines = msg
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const subject = lines[0];
+      if (!subject || /^merge\b/i.test(subject)) continue;
+      bullets.push(`- ${subject}`);
+      for (const extra of lines.slice(1)) {
+        if (/^[-*•]\s+/.test(extra)) {
+          bullets.push(`  - ${extra.replace(/^[-*•]\s+/, '')}`);
+        }
+      }
+    }
+    if (bullets.length > 0) {
+      return `### What's Changed\n${bullets.join('\n')}`;
+    }
+  } catch {
+    // Keep original body if compare fetch fails or times out
+  }
+
+  return trimmed;
+}
+
+async function buildPatchNotes(
+  releases: GitHubReleasePayload[],
+  currentVersion: string
+): Promise<ReleasePatchNote[]> {
+  const published = releases.filter((r) => !r.draft && !r.prerelease && r.tag_name);
+  if (published.length === 0) return [];
+
+  const newer = published.filter((r) => {
+    const ver = String(r.tag_name ?? '').replace(/^v/i, '');
+    return compareSemver(ver, currentVersion) > 0;
+  });
+
+  const selected = (newer.length > 0 ? newer : [published[0]]).slice(0, 6);
+  const results = await Promise.all(
+    selected.map(async (rel) => {
+      const idx = published.indexOf(rel);
+      const prevRel = idx >= 0 ? published[idx + 1] : undefined;
+      const tag = String(rel.tag_name ?? '');
+      const version = tag.replace(/^v/i, '');
+      const body = await enrichReleaseBodyFromCompare(
+        String(rel.body ?? ''),
+        tag,
+        prevRel?.tag_name
+      );
+      return {
+        version,
+        title: String(rel.name || tag || `v${version}`),
+        publishedAt: String(rel.published_at ?? ''),
+        body,
+        url: String(rel.html_url || GITHUB_RELEASES_PAGE),
+      };
+    })
+  );
+
+  return results;
 }
 
 export async function getCurrentAppVersion(): Promise<string> {
@@ -52,28 +186,39 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   // Fallback check when running in browser / Vite dev mode
   const currentVersion = APP_VERSION;
   try {
-    const res = await fetch(GITHUB_LATEST_API, {
+    let releases: GitHubReleasePayload[] = [];
+    const listRes = await fetch(GITHUB_RELEASES_API, {
       headers: { Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(4500),
     });
-    if (!res.ok) {
-      return {
-        updateAvailable: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        downloadUrl: null,
-        releaseNotes: '',
-        releasePageUrl: GITHUB_RELEASES_PAGE,
-        canSelfUpdate: false,
-      };
+    if (listRes.ok) {
+      const json = (await listRes.json()) as unknown;
+      if (Array.isArray(json)) {
+        releases = (json as GitHubReleasePayload[]).filter((r) => !r.draft && !r.prerelease);
+      }
     }
 
-    const release = (await res.json()) as {
-      tag_name?: string;
-      body?: string;
-      html_url?: string;
-      assets?: Array<{ name?: string; browser_download_url?: string }>;
-    };
+    if (releases.length === 0) {
+      const latestRes = await fetch(GITHUB_LATEST_API, {
+        headers: { Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!latestRes.ok) {
+        return {
+          updateAvailable: false,
+          currentVersion,
+          latestVersion: currentVersion,
+          downloadUrl: null,
+          releaseNotes: '',
+          patchNotes: [],
+          releasePageUrl: GITHUB_RELEASES_PAGE,
+          canSelfUpdate: false,
+        };
+      }
+      releases = [(await latestRes.json()) as GitHubReleasePayload];
+    }
+
+    const release = releases[0];
     const latestVersion = String(release.tag_name ?? currentVersion).replace(/^v/i, '');
     const isMacBrowser =
       typeof navigator !== 'undefined' &&
@@ -88,6 +233,9 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
         release.assets?.find((a) => /\.exe$/i.test(a.name ?? '')) ??
         null;
 
+    const patchNotes = await buildPatchNotes(releases, currentVersion);
+    const primaryBody = patchNotes[0]?.body ?? String(release.body ?? '');
+
     return {
       updateAvailable:
         compareSemver(latestVersion, currentVersion) > 0 &&
@@ -95,7 +243,8 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       currentVersion,
       latestVersion,
       downloadUrl: asset?.browser_download_url ?? null,
-      releaseNotes: release.body ?? '',
+      releaseNotes: primaryBody,
+      patchNotes,
       releasePageUrl: release.html_url ?? GITHUB_RELEASES_PAGE,
       canSelfUpdate: false,
     };
@@ -106,6 +255,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       latestVersion: currentVersion,
       downloadUrl: null,
       releaseNotes: '',
+      patchNotes: [],
       releasePageUrl: GITHUB_RELEASES_PAGE,
       canSelfUpdate: false,
     };

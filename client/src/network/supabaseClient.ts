@@ -1937,6 +1937,10 @@ class SupabaseRoomController {
     }
 
     if (powerUp === 'BLINK_PLACE') {
+      if (this.roomState.activeBlockId === null) {
+        this.callbacks?.onError('Blink Place requires a locked block first.');
+        return;
+      }
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
@@ -2076,6 +2080,10 @@ class SupabaseRoomController {
     }
 
     if (powerUp === 'EASY_EXTRACT') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Easy Extract can only be used before pulling a block.');
+        return;
+      }
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
@@ -2113,6 +2121,10 @@ class SupabaseRoomController {
     }
 
     if (powerUp === 'KARATE_FLICK') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Karate Flick can only be used before pulling a block.');
+        return;
+      }
       if (typeof blockId !== 'number') return;
       const flickTarget = this.roomState.blocks.find((b) => b.id === blockId);
       if (!flickTarget || flickTarget.isRemoved) return;

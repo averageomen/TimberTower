@@ -6,8 +6,14 @@ const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
 
+const GITHUB_RELEASES_API =
+  'https://api.github.com/repos/averageomen/TimberTower/releases?per_page=8';
 const GITHUB_RELEASE_API =
   'https://api.github.com/repos/averageomen/TimberTower/releases/latest';
+const GITHUB_COMPARE_API_PREFIX =
+  'https://api.github.com/repos/averageomen/TimberTower/compare/';
+const GITHUB_RELEASES_PAGE =
+  'https://github.com/averageomen/TimberTower/releases';
 
 let mainWindow = null;
 
@@ -136,10 +142,113 @@ function createMainWindow() {
 
 ipcMain.handle('updater:get-version', () => app.getVersion());
 
+function isCompareLinkOnlyBody(body) {
+  const trimmed = String(body || '').trim();
+  if (!trimmed) return true;
+  const nonEmptyLines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    nonEmptyLines.length > 0 &&
+    nonEmptyLines.every((line) =>
+      /^\*\*Full Changelog\*\*:|^Full Changelog:|^https?:\/\/github\.com\/.+\/compare\//i.test(
+        line
+      )
+    )
+  );
+}
+
+async function enrichReleaseBodyFromCompare(rawBody, tagName, previousTagName) {
+  const trimmed = String(rawBody || '').trim();
+  if (!isCompareLinkOnlyBody(trimmed)) {
+    return trimmed;
+  }
+
+  let compareRange = null;
+  const match = trimmed.match(/\/compare\/([^\s)]+)/i);
+  if (match && match[1]) {
+    compareRange = match[1];
+  } else if (previousTagName && tagName) {
+    compareRange = `${previousTagName}...${tagName}`;
+  }
+
+  if (!compareRange) return trimmed;
+
+  try {
+    const res = await net.fetch(`${GITHUB_COMPARE_API_PREFIX}${compareRange}`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'TimberStack-Jenga-Updater',
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return trimmed;
+    const data = await res.json();
+    const bullets = [];
+    for (const item of Array.isArray(data.commits) ? data.commits : []) {
+      const msg = String(item?.commit?.message || '').trim();
+      if (!msg) continue;
+      const lines = msg
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const subject = lines[0];
+      if (!subject || /^merge\b/i.test(subject)) continue;
+      bullets.push(`- ${subject}`);
+      for (const extra of lines.slice(1)) {
+        if (/^[-*•]\s+/.test(extra)) {
+          bullets.push(`  - ${extra.replace(/^[-*•]\s+/, '')}`);
+        }
+      }
+    }
+    if (bullets.length > 0) {
+      return `### What's Changed\n${bullets.join('\n')}`;
+    }
+  } catch {
+    // Keep original body if compare fetch fails
+  }
+
+  return trimmed;
+}
+
+async function buildPatchNotes(releases, currentVersion) {
+  const published = releases.filter((r) => r && !r.draft && !r.prerelease && r.tag_name);
+  if (published.length === 0) return [];
+
+  const newer = published.filter((r) => {
+    const ver = String(r.tag_name || '').replace(/^v/i, '');
+    return compareSemver(ver, currentVersion) > 0;
+  });
+
+  const selected = (newer.length > 0 ? newer : [published[0]]).slice(0, 6);
+  return Promise.all(
+    selected.map(async (rel) => {
+      const idx = published.indexOf(rel);
+      const prevRel = idx >= 0 ? published[idx + 1] : undefined;
+      const tag = String(rel.tag_name || '');
+      const version = tag.replace(/^v/i, '');
+      const body = await enrichReleaseBodyFromCompare(
+        rel.body || '',
+        tag,
+        prevRel?.tag_name
+      );
+      return {
+        version,
+        title: String(rel.name || tag || `v${version}`),
+        publishedAt: String(rel.published_at || ''),
+        body,
+        url: String(rel.html_url || GITHUB_RELEASES_PAGE),
+      };
+    })
+  );
+}
+
 ipcMain.handle('updater:check', async () => {
   const currentVersion = app.getVersion();
   try {
-    const response = await net.fetch(GITHUB_RELEASE_API, {
+    let releases = [];
+    const listResponse = await net.fetch(GITHUB_RELEASES_API, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': 'TimberStack-Jenga-Updater',
@@ -147,32 +256,53 @@ ipcMain.handle('updater:check', async () => {
       signal: AbortSignal.timeout(4500),
     });
 
-    if (!response.ok) {
-      return {
-        updateAvailable: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        downloadUrl: null,
-        releaseNotes: '',
-        releasePageUrl: 'https://github.com/averageomen/TimberTower/releases',
-      };
+    if (listResponse.ok) {
+      const json = await listResponse.json();
+      if (Array.isArray(json)) {
+        releases = json.filter((r) => r && !r.draft && !r.prerelease);
+      }
     }
 
-    const release = await response.json();
+    if (releases.length === 0) {
+      const response = await net.fetch(GITHUB_RELEASE_API, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'TimberStack-Jenga-Updater',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+
+      if (!response.ok) {
+        return {
+          updateAvailable: false,
+          currentVersion,
+          latestVersion: currentVersion,
+          downloadUrl: null,
+          releaseNotes: '',
+          patchNotes: [],
+          releasePageUrl: GITHUB_RELEASES_PAGE,
+        };
+      }
+
+      releases = [await response.json()];
+    }
+
+    const release = releases[0];
     const latestTag = String(release.tag_name || currentVersion);
     const latestVersion = latestTag.replace(/^v/i, '');
     const asset = selectAssetForCurrentMode(release.assets);
     const isNewer = compareSemver(latestVersion, currentVersion) > 0;
+    const patchNotes = await buildPatchNotes(releases, currentVersion);
+    const primaryNotes = patchNotes[0]?.body || String(release.body || '');
 
     return {
       updateAvailable: Boolean(isNewer && asset?.browser_download_url),
       currentVersion,
       latestVersion,
       downloadUrl: asset?.browser_download_url ?? null,
-      releaseNotes: String(release.body || ''),
-      releasePageUrl: String(
-        release.html_url || 'https://github.com/averageomen/TimberTower/releases'
-      ),
+      releaseNotes: primaryNotes,
+      patchNotes,
+      releasePageUrl: String(release.html_url || GITHUB_RELEASES_PAGE),
     };
   } catch {
     return {
@@ -181,7 +311,8 @@ ipcMain.handle('updater:check', async () => {
       latestVersion: currentVersion,
       downloadUrl: null,
       releaseNotes: '',
-      releasePageUrl: 'https://github.com/averageomen/TimberTower/releases',
+      patchNotes: [],
+      releasePageUrl: GITHUB_RELEASES_PAGE,
     };
   }
 });

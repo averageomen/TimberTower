@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Html, RoundedBox, Sparkles } from '@react-three/drei';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
 import {
@@ -57,16 +57,37 @@ export function JengaBlock({
   const isHeavy = Boolean(block.isHeavy);
   const isGlued = Boolean(block.isGlued);
 
+  const handleBodyRef = useCallback(
+    (body: RapierRigidBody | null) => {
+      localBodyRef.current = body;
+      registerBody(block.id, body);
+    },
+    [block.id, registerBody]
+  );
+
+  // Clean up body registry entry immediately when unmounted or removed from play
+  useEffect(() => {
+    if (block.isRemoved) {
+      localBodyRef.current = null;
+      registerBody(block.id, null);
+    }
+    return () => {
+      localBodyRef.current = null;
+      registerBody(block.id, null);
+    };
+  }, [block.id, block.isRemoved, registerBody]);
+
   // Dynamically update Rapier mass when a block turns into a 3x-mass Lead Block mid-turn
   useEffect(() => {
     const body = localBodyRef.current;
-    if (!body) return;
+    if (!body || block.isRemoved) return;
     try {
+      if (typeof body.isValid === 'function' && !body.isValid()) return;
       body.setAdditionalMass(isHeavy ? 2 : 0, true);
     } catch {
       // Ignore if body is being disposed
     }
-  }, [isHeavy]);
+  }, [isHeavy, block.isRemoved]);
 
   let tintColor = baseTint;
   let emissive = '#000000';
@@ -143,10 +164,7 @@ export function JengaBlock({
 
   return (
     <RigidBody
-      ref={(body) => {
-        localBodyRef.current = body;
-        registerBody(block.id, body);
-      }}
+      ref={handleBodyRef}
       name={`jenga-block-${block.id}`}
       type={isDynamic ? 'dynamic' : 'kinematicPosition'}
       position={block.position}

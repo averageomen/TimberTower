@@ -1013,8 +1013,9 @@ export default function App() {
         }
 
         if (powerUp === 'BLINK_PLACE') {
+          if (localRoomState.activeBlockId === null) return;
           setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'PLAYING') return prev;
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId === null) return prev;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -1176,8 +1177,9 @@ export default function App() {
         }
 
         if (powerUp === 'EASY_EXTRACT') {
+          if (localRoomState.activeBlockId !== null) return;
           setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'PLAYING') return prev;
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -1221,11 +1223,12 @@ export default function App() {
         }
 
         if (powerUp === 'KARATE_FLICK') {
+          if (localRoomState.activeBlockId !== null) return;
           if (typeof blockId !== 'number') return;
           const flickTarget = localRoomState.blocks.find((b) => b.id === blockId);
           if (!flickTarget || flickTarget.isRemoved) return;
           setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'PLAYING') return prev;
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -1874,10 +1877,14 @@ export default function App() {
   }, [activeRoomState, mode, mySocketId]);
 
   useEffect(() => {
-    if (!isMyTurn || activeRoomState?.status !== 'PLAYING') {
+    if (
+      !isMyTurn ||
+      activeRoomState?.status !== 'PLAYING' ||
+      (powerUpTargeting === 'KARATE_FLICK' && activeRoomState?.activeBlockId !== null)
+    ) {
       setPowerUpTargeting(null);
     }
-  }, [isMyTurn, activeRoomState?.status]);
+  }, [isMyTurn, activeRoomState?.status, activeRoomState?.activeBlockId, powerUpTargeting]);
 
   const showLobby = !activeRoomState || activeRoomState.status === 'WAITING';
 
@@ -1967,6 +1974,13 @@ export default function App() {
               activeRoomState.status !== 'PLAYING' ||
               activeRoomState.powerUpsEnabled === false ||
               !myPlayer?.powerUp
+            ) {
+              setPowerUpTargeting(null);
+              return;
+            }
+            if (
+              myPlayer.powerUp === 'KARATE_FLICK' &&
+              activeRoomState.activeBlockId !== null
             ) {
               setPowerUpTargeting(null);
               return;

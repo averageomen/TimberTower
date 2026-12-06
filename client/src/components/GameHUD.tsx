@@ -639,10 +639,14 @@ export function GameHUD({
             {myPowerUp ? (() => {
               const meta = POWER_UP_META[myPowerUp];
               const needsLockedBlock =
-                myPowerUp === 'RETURN_RECEIPT' && roomState.activeBlockId === null;
+                (myPowerUp === 'RETURN_RECEIPT' || myPowerUp === 'BLINK_PLACE') &&
+                roomState.activeBlockId === null;
+              const requiresUnpulledBlock =
+                (myPowerUp === 'KARATE_FLICK' || myPowerUp === 'EASY_EXTRACT') &&
+                roomState.activeBlockId !== null;
               const needsEmptyGap =
                 myPowerUp === 'MIRAGE_BLOCK' && findEmptyGapSlot(roomState.blocks) === null;
-              const isDisabled = needsLockedBlock || needsEmptyGap;
+              const isDisabled = needsLockedBlock || requiresUnpulledBlock || needsEmptyGap;
               const isHighRisk = Boolean(meta.highRiskWarning);
               return (
                 <div className="flex flex-col items-center gap-1.5">
@@ -682,9 +686,11 @@ export function GameHUD({
                           ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
                           : needsLockedBlock
                             ? 'Grab & lock a block first'
-                            : needsEmptyGap
-                              ? 'Wait for an empty gap in the tower'
-                              : meta.description}
+                            : requiresUnpulledBlock
+                              ? 'Use before pulling a block'
+                              : needsEmptyGap
+                                ? 'Wait for an empty gap in the tower'
+                                : meta.description}
                       </div>
                     </div>
                     {isMyTurn && roomState.status === 'PLAYING' ? (
@@ -695,9 +701,11 @@ export function GameHUD({
                         title={
                           needsLockedBlock
                             ? 'Lock a block in your hand first'
-                            : needsEmptyGap
-                              ? 'Requires at least one empty gap in the tower'
-                              : meta.highRiskWarning || `Use ${meta.name}`
+                            : requiresUnpulledBlock
+                              ? 'Can only be used before pulling a block'
+                              : needsEmptyGap
+                                ? 'Requires at least one empty gap in the tower'
+                                : meta.highRiskWarning || `Use ${meta.name}`
                         }
                         className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
                           powerUpTargeting
