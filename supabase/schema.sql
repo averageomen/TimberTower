@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.25',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.26',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.25')
+VALUES (1, '1.0.26')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -108,7 +108,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.25');
+  min_ver := COALESCE(min_ver, '1.0.26');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -217,7 +217,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.25');
+  min_ver := COALESCE(min_ver, '1.0.26');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -249,7 +249,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.25');
+  min_ver := COALESCE(min_ver, '1.0.26');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -281,13 +281,15 @@ BEGIN
   NEW.updated_at := clock_timestamp();
   NEW.status := new_status;
 
-  -- Always stamp the authoritative Postgres server time, canonical durations (Speedrun Wager = 6s, Shot Clock = 22.5s), and power-up toggle default
+  -- Always stamp the authoritative Postgres server time, canonical durations (Group Effort = 60s, Speedrun Wager = 6s, Shot Clock = 22.5s), and power-up toggle default
   NEW.state := jsonb_set(NEW.state, '{serverTimestampMs}', to_jsonb(server_ms), true);
   NEW.state := jsonb_set(
     NEW.state,
     '{turnDurationMs}',
     to_jsonb(
       CASE
+        WHEN COALESCE(NEW.state->>'presetMode', '') = 'GROUP_EFFORT'
+        THEN 60000
         WHEN COALESCE((NEW.state->>'activeTurnSpeedrunWager')::boolean, false) = true
              AND COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = true
         THEN 6000
@@ -304,28 +306,49 @@ BEGIN
     NEW.state := jsonb_set(NEW.state, '{powerUpsEnabled}', 'true'::jsonb, true);
   END IF;
 
-  -- Authoritative 3.0s SETTLING timer start
+  -- Authoritative 3.0s SETTLING timer start (preserve existing start on mid-settling updates)
   IF new_status = 'SETTLING' THEN
     IF TG_OP = 'INSERT' OR old_status IS DISTINCT FROM 'SETTLING' THEN
       NEW.state := jsonb_set(NEW.state, '{settlingStartedAt}', to_jsonb(server_ms), true);
+    ELSIF TG_OP = 'UPDATE' AND (OLD.state->'settlingStartedAt') IS NOT NULL THEN
+      NEW.state := jsonb_set(NEW.state, '{settlingStartedAt}', OLD.state->'settlingStartedAt', true);
     END IF;
   ELSE
     NEW.state := jsonb_set(NEW.state, '{settlingStartedAt}', 'null'::jsonb, true);
   END IF;
 
-  -- Authoritative PLAYING turn timer start (also re-stamps when Speedrun Wager starts mid-turn)
+  -- Authoritative PLAYING turn timer start: ONLY resets on a fresh turn / elimination restore / Speedrun Wager activation.
+  -- NEVER resets when pulling a block, using an ability, Return Receipt, or mid-round Group Effort updates.
   IF new_status = 'PLAYING' THEN
     IF TG_OP = 'INSERT'
        OR old_status IS DISTINCT FROM 'PLAYING'
        OR (NEW.state->>'currentTurnIndex') IS DISTINCT FROM (OLD.state->>'currentTurnIndex')
-       OR (NEW.state->>'blocksMovedCount') IS DISTINCT FROM (OLD.state->>'blocksMovedCount')
-       OR (NEW.state->>'towerRestoreVersion') IS DISTINCT FROM (OLD.state->>'towerRestoreVersion')
+       OR (
+         COALESCE(NEW.state->>'lastEliminatedPlayerId', '') <> ''
+         AND COALESCE(NEW.state->>'lastEliminatedPlayerId', '') <> 'null'
+         AND (NEW.state->>'towerRestoreVersion') IS DISTINCT FROM (OLD.state->>'towerRestoreVersion')
+       )
        OR (
          COALESCE((NEW.state->>'activeTurnSpeedrunWager')::boolean, false) = true
          AND COALESCE((OLD.state->>'activeTurnSpeedrunWager')::boolean, false) = false
        )
     THEN
-      NEW.state := jsonb_set(NEW.state, '{turnStartedAt}', to_jsonb(server_ms), true);
+      IF COALESCE(NEW.state->>'presetMode', '') = 'GROUP_EFFORT'
+         AND jsonb_typeof(NEW.state->'groupEffort') = 'object'
+         AND (NEW.state->'groupEffort'->>'wheelSpinStartedAt') IS NOT NULL
+         AND (NEW.state->'groupEffort'->>'wheelSpinStartedAt') <> 'null'
+      THEN
+        NEW.state := jsonb_set(
+          NEW.state,
+          '{turnStartedAt}',
+          to_jsonb(server_ms + COALESCE((NEW.state->'groupEffort'->>'wheelSpinDurationMs')::BIGINT, 3800)),
+          true
+        );
+      ELSE
+        NEW.state := jsonb_set(NEW.state, '{turnStartedAt}', to_jsonb(server_ms), true);
+      END IF;
+    ELSIF TG_OP = 'UPDATE' AND (OLD.state->'turnStartedAt') IS NOT NULL THEN
+      NEW.state := jsonb_set(NEW.state, '{turnStartedAt}', OLD.state->'turnStartedAt', true);
     END IF;
   END IF;
 
@@ -345,7 +368,7 @@ BEGIN
     NEW.state := jsonb_set(NEW.state, '{lastEliminatedAt}', to_jsonb(server_ms), true);
   END IF;
 
-  -- Authoritative 10s Burning Hand / Hot Tower countdown timer start
+  -- Authoritative 10s Burning Hand / Hot Tower countdown timer start (NEVER resets when another ability is used)
   IF COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = false
      AND COALESCE(NEW.state->>'presetMode', '') <> 'HOT_TOWER'
   THEN
@@ -356,6 +379,8 @@ BEGIN
        OR (NEW.state->'burningBlock'->>'blockId') IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.state->'burningBlock'->>'blockId' ELSE NULL END)
     THEN
       NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', to_jsonb(server_ms), true);
+    ELSIF TG_OP = 'UPDATE' AND (OLD.state->'burningBlock'->'startedAt') IS NOT NULL THEN
+      NEW.state := jsonb_set(NEW.state, '{burningBlock,startedAt}', OLD.state->'burningBlock'->'startedAt', true);
     END IF;
   END IF;
 

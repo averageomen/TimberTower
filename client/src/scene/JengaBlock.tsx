@@ -15,9 +15,12 @@ interface JengaBlockProps {
   block: BlockState;
   isDynamic: boolean;
   isAnchoredByEasyExtract?: boolean;
-  isLockedOutByTremor?: boolean;
+  isLockedOutByZone?: boolean;
   lockedOutTooltip?: string | null;
   isLoosestPinged?: boolean;
+  isPieceOnHandWaiting?: boolean;
+  iceSelectIndex?: number;
+  isOiledTopLayer?: boolean;
   isHovered: boolean;
   isRemoteHovered: boolean;
   isIllegalHover: boolean;
@@ -36,9 +39,12 @@ export function JengaBlock({
   block,
   isDynamic,
   isAnchoredByEasyExtract = false,
-  isLockedOutByTremor = false,
+  isLockedOutByZone = false,
   lockedOutTooltip = null,
   isLoosestPinged = false,
+  isPieceOnHandWaiting = false,
+  iceSelectIndex = 0,
+  isOiledTopLayer = false,
   isHovered,
   isRemoteHovered,
   isIllegalHover,
@@ -105,14 +111,22 @@ export function JengaBlock({
     tintColor = '#fca5a5';
     emissive = '#dc2626';
     emissiveIntensity = 0.45;
+  } else if (iceSelectIndex > 0) {
+    tintColor = '#a5f3fc';
+    emissive = '#06b6d4';
+    emissiveIntensity = 0.72;
   } else if (isTargetingPowerUp && isHovered) {
     tintColor = '#ddd6fe';
     emissive = '#8b5cf6';
     emissiveIntensity = 0.6;
-  } else if (isLockedOutByTremor) {
+  } else if (isLockedOutByZone) {
     tintColor = '#3a3029';
     emissive = '#0a0705';
     emissiveIntensity = 0;
+  } else if (isPieceOnHandWaiting) {
+    tintColor = '#fde68a';
+    emissive = '#f59e0b';
+    emissiveIntensity = 0.58;
   } else if (isLoosestPinged) {
     tintColor = '#6ee7b7';
     emissive = '#10b981';
@@ -196,17 +210,17 @@ export function JengaBlock({
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
+      friction={isOiledTopLayer ? 0.045 : isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
       restitution={isBouncy ? 0.78 : 0.05}
-      linearDamping={isPooped ? 0.13 : isIceBlock ? 0.16 : 0.45}
-      angularDamping={isPooped ? 0.22 : isIceBlock ? 0.25 : 0.65}
-      canSleep={!isIceBlock && !isPooped}
+      linearDamping={isOiledTopLayer ? 0.11 : isPooped ? 0.13 : isIceBlock ? 0.16 : 0.45}
+      angularDamping={isOiledTopLayer ? 0.18 : isPooped ? 0.22 : isIceBlock ? 0.25 : 0.65}
+      canSleep={!isIceBlock && !isPooped && !isOiledTopLayer}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
-        friction={isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
+        friction={isOiledTopLayer ? 0.045 : isPooped ? 0.06 : isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
         restitution={isBouncy ? 0.78 : 0.05}
       />
 
@@ -236,7 +250,7 @@ export function JengaBlock({
           bumpScale={0.012}
           roughnessMap={maps.roughnessMap}
           roughness={
-            isLockedOutByTremor
+            isLockedOutByZone
               ? 0.88
               : isIceBlock
                 ? 0.08
@@ -404,6 +418,40 @@ export function JengaBlock({
         </>
       )}
 
+      {iceSelectIndex > 0 && (
+        <>
+          <Sparkles
+            count={16}
+            scale={[1.9, 0.9, 4.9]}
+            size={2.8}
+            speed={0.65}
+            color="#67e8f9"
+          />
+          <Html position={[0, 0.56, 0]} center distanceFactor={14} zIndexRange={[18, 0]}>
+            <div className="pointer-events-none whitespace-nowrap rounded-full border border-cyan-300 bg-cyan-950/95 px-2 py-0.5 text-[10px] font-black tracking-wide text-cyan-200 shadow-lg">
+              ❄️ {iceSelectIndex}/3
+            </div>
+          </Html>
+        </>
+      )}
+
+      {isPieceOnHandWaiting && (
+        <>
+          <Sparkles
+            count={18}
+            scale={[2.0, 0.95, 5.0]}
+            size={3.0}
+            speed={0.75}
+            color="#fde047"
+          />
+          <Html position={[0, 0.58, 0]} center distanceFactor={14} zIndexRange={[18, 0]}>
+            <div className="pointer-events-none animate-bounce whitespace-nowrap rounded-full border border-amber-300 bg-amber-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-amber-200 shadow-lg">
+              🖐️ CLICK &amp; PLACE!
+            </div>
+          </Html>
+        </>
+      )}
+
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
@@ -411,9 +459,7 @@ export function JengaBlock({
               ? 'Superglued in place'
               : lockedOutTooltip
                 ? lockedOutTooltip
-                : isLockedOutByTremor
-                  ? '🌋 Tremor Bluff: Bottom 5 layers only'
-                  : 'Cannot pull from top layer'}
+                : 'Cannot pull from top layer'}
           </div>
         </Html>
       )}

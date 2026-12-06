@@ -1,5 +1,16 @@
 # Timber Stack Changelog
 
+## v1.0.26
+### New Abilities, Ability Reworks & Timer Fixes
+- **🖐️ New Ability — Piece on Hand** *(own turn, pre-pull only)*: Conjures an extra wooden block floating in mid-air already in the pulled/placing state (with Zelda Item Get meme SFX) — click & drag it directly onto the top of the tower without pulling from the stack!
+- **🛢️ New Ability — Baby Oil** *(opponent's turn only)*: Drops a 3D Baby Oil bottle from the sky that tilts upside down and squirts a glistening, ultra-slippery oil puddle onto the top layer for **2 full rounds**, making blocks placed on top slide!
+- **🧊 Ice Block Buff**: Players activating **Ice Block** can now select **3 blocks** on the tower (with live `❄️ 1/3`, `❄️ 2/3` selection indicators and toggle-to-deselect) before freezing all 3 simultaneously.
+- **🪩 Disco Fever Rework**: Can now also be activated during an **opponent's turn** (just like Pigeon Landing).
+- **🕊️💩 Pigeon Landing Rework**: Guaranteed **100% chance** to drop 1 slippery splat on the top blocks, plus a **25% chance** to drop a 2nd splat while waddling around.
+- **⏱️ Turn Timer & 🔥 Burning Hand Timer Fixes**: Fixed Online Postgres trigger & update flow so neither the turn timer nor the 10-second Burning Hand countdown resets when pulling a block out or activating an ability.
+- **😱 Updated Shocked Emote SFX**: Replaced the `😱` emote sound with *"What the hell, oh my gawd, no way!"*.
+- **Removed Abilities**: Removed **Tremor Bluff** and **Backseat Driver** from the game.
+
 ## v1.0.25
 ### Ability Polish & Improvements
 - **🪩 Disco Fever Physics & Music**: Switched the table physics collider to kinematic so the entire tower, mat, and props bounce smoothly together with the table — and replaced the Disco track with the **Fortnite Boogie Bomb** music!

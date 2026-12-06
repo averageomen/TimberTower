@@ -13,6 +13,7 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { BlockSoundMaterial, soundEngine } from '../audio/soundEngine';
 import {
+  BabyOilPuddleState,
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
   BLOCK_WIDTH,
@@ -30,16 +31,14 @@ import {
   PlacementSlot,
   PowerUpType,
   Quat,
-  RemoteCameraHijackPayload,
   RemoteCoopDragPayload,
   RoomStatus,
   ShimWedgeState,
-  TREMOR_QUAKE_DURATION_MS,
   Vec3,
   ZoneCallTarget,
 } from '../types';
 import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
-import { PlumpPigeonMesh, ShimWedgeMesh } from './AbilityProps3D';
+import { BabyOilEffect3D, PlumpPigeonMesh, ShimWedgeMesh } from './AbilityProps3D';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 
@@ -53,26 +52,25 @@ interface JengaTowerProps {
   groupEffort?: GroupEffortState | null;
   wheelSpinActive?: boolean;
   activeBlockId: number | null;
+  pieceOnHandBlockId?: number | null;
   powerUpTargeting: PowerUpType | null;
+  selectedIceBlockIds?: readonly number[];
   burningBlockId: number | null;
   easyExtractActive: boolean;
   blinkPlaceArmed: boolean;
   smokeScreenActive: boolean;
-  bottomFiveOnly: boolean;
   activeZoneCall?: ZoneCallTarget | null;
   loosestPingBlockId?: number | null;
   shimWedges?: readonly ShimWedgeState[];
   pigeonLanding?: PigeonLandingState | null;
   discoFeverActive?: boolean;
-  backseatDriverMode?: 'DRIVER' | 'VICTIM' | null;
-  tremorQuakeNonce: number;
+  babyOilPuddle?: BabyOilPuddleState | null;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
   remotePhysicsFrames: React.MutableRefObject<Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>>;
   remoteCoopDragsRef?: React.MutableRefObject<Map<string, RemoteCoopDragPayload>>;
   pendingCoopReleasesRef?: React.MutableRefObject<CoopPlaceRequestPayload[]>;
-  remoteCameraHijackRef?: React.MutableRefObject<RemoteCameraHijackPayload | null>;
   matchResetVersion: number;
   cameraResetTrigger: number;
   onHoverBlock: (blockId: number | null) => void;
@@ -86,7 +84,6 @@ interface JengaTowerProps {
   onKarateFlickComplete: (blockId: number) => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
-  onCameraHijackStream?: (payload: RemoteCameraHijackPayload) => void;
   onCoopPlayerPlaced?: (
     playerId: string,
     blockId: number,
@@ -526,26 +523,25 @@ function TowerPhysicsContent({
   groupEffort = null,
   wheelSpinActive = false,
   activeBlockId,
+  pieceOnHandBlockId = null,
   powerUpTargeting,
+  selectedIceBlockIds = [],
   burningBlockId,
   easyExtractActive,
   blinkPlaceArmed,
   smokeScreenActive,
-  bottomFiveOnly,
   activeZoneCall = null,
   loosestPingBlockId = null,
   shimWedges = [],
   pigeonLanding = null,
   discoFeverActive = false,
-  backseatDriverMode = null,
-  tremorQuakeNonce,
+  babyOilPuddle = null,
   mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
   remotePhysicsFrames,
   remoteCoopDragsRef,
   pendingCoopReleasesRef,
-  remoteCameraHijackRef,
   matchResetVersion,
   cameraResetTrigger,
   onHoverBlock,
@@ -559,7 +555,6 @@ function TowerPhysicsContent({
   onKarateFlickComplete,
   onCoopDragStream,
   onCoopPlaceRequest,
-  onCameraHijackStream,
   onCoopPlayerPlaced,
   onPlaceBlock,
   onPhysicsSync,
@@ -578,8 +573,6 @@ function TowerPhysicsContent({
   const [blinkFlashPos, setBlinkFlashPos] = useState<Vec3 | null>(null);
   const blinkFlashTimeoutRef = useRef<number | null>(null);
   const mirageCollapseTimeoutRef = useRef<number | null>(null);
-  const quakeUntilRef = useRef<number>(0);
-  const prevTremorNonceRef = useRef<number>(tremorQuakeNonce);
 
   const [orbitEnabled, setOrbitEnabled] = useState(true);
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
@@ -616,7 +609,6 @@ function TowerPhysicsContent({
   } | null>(null);
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
   const lastCoopDragSentAtRef = useRef<number>(0);
-  const lastCameraHijackSentAtRef = useRef<number>(0);
   const bouncyBounceCooldownRef = useRef<Map<number, number>>(new Map());
   const pendingCoopPlacementsRef = useRef<
     Map<
@@ -699,12 +691,16 @@ function TowerPhysicsContent({
   const towerTopY = useMemo(() => {
     let maxLayer = 17;
     for (const b of blocks) {
-      if (!b.isRemoved && b.layer > maxLayer) {
+      if (
+        !b.isRemoved &&
+        b.id !== pieceOnHandBlockId &&
+        b.layer > maxLayer
+      ) {
         maxLayer = b.layer;
       }
     }
     return (maxLayer + 1) * BLOCK_HEIGHT;
-  }, [blocks]);
+  }, [blocks, pieceOnHandBlockId]);
 
   useEffect(() => {
     collapseReportedRef.current = false;
@@ -724,7 +720,6 @@ function TowerPhysicsContent({
     setEasyExtractClearedLocally(false);
     setMirageYankStartedAt(null);
     setBlinkFlashPos(null);
-    quakeUntilRef.current = 0;
     if (blinkFlashTimeoutRef.current !== null) {
       window.clearTimeout(blinkFlashTimeoutRef.current);
       blinkFlashTimeoutRef.current = null;
@@ -852,13 +847,51 @@ function TowerPhysicsContent({
     prevEasyExtractRef.current = isEasyExtractAnchoring;
   }, [isEasyExtractAnchoring, isLocalSimulator, blocks, dragBlockId, activeBlockId]);
 
-  // Trigger mild earthquake when Tremor Bluff is activated
+  // Auto-stash a newly conjured "Piece on Hand" extra piece in mid-air ready to drag & place immediately
   useEffect(() => {
-    if (tremorQuakeNonce > prevTremorNonceRef.current) {
-      quakeUntilRef.current = performance.now() + TREMOR_QUAKE_DURATION_MS;
+    if (pieceOnHandBlockId === null || status !== 'PLAYING' || !isMyTurn) return;
+    if (
+      dragSessionRef.current?.blockId === pieceOnHandBlockId ||
+      pendingPlacementRef.current?.blockId === pieceOnHandBlockId ||
+      stashedBlockId === pieceOnHandBlockId
+    ) {
+      return;
     }
-    prevTremorNonceRef.current = tremorQuakeNonce;
-  }, [tremorQuakeNonce]);
+    const spawned = blocks.find((b) => b.id === pieceOnHandBlockId && !b.isRemoved);
+    if (!spawned) return;
+    spawnProtectionUntilRef.current = Math.max(
+      spawnProtectionUntilRef.current,
+      performance.now() + 300
+    );
+    stashedOrientationRef.current = {
+      blockId: pieceOnHandBlockId,
+      yawSteps: spawned.layer % 2,
+      isOnSide: false,
+      hasCustomRotation: false,
+      holdPos: new THREE.Vector3(
+        spawned.position[0],
+        spawned.position[1],
+        spawned.position[2]
+      ),
+      holdQuat: new THREE.Quaternion(
+        spawned.quaternion[0],
+        spawned.quaternion[1],
+        spawned.quaternion[2],
+        spawned.quaternion[3]
+      ),
+    };
+    setStashedBlockId(pieceOnHandBlockId);
+  }, [pieceOnHandBlockId, status, isMyTurn, blocks, stashedBlockId]);
+
+  // Ensure stashed block state clears cleanly whenever turn resets / times out / transitions out of PLAYING
+  useEffect(() => {
+    if (status !== 'PLAYING' || activeBlockId === null) {
+      if (stashedBlockId !== null) {
+        stashedOrientationRef.current = null;
+        setStashedBlockId(null);
+      }
+    }
+  }, [status, activeBlockId, stashedBlockId]);
 
   useEffect(() => {
     if (mirageBlocks.length === 0) {
@@ -999,9 +1032,9 @@ function TowerPhysicsContent({
       if (pendingPlacementRef.current !== null) return false;
       if (groupEffortLockedByOthers.has(blockId)) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
-      return isBlockSelectable(blocks, blockId, bottomFiveOnly, activeZoneCall);
+      return isBlockSelectable(blocks, blockId, activeZoneCall);
     },
-    [canActLocally, groupEffortLockedByOthers, activeBlockId, blocks, bottomFiveOnly, activeZoneCall]
+    [canActLocally, groupEffortLockedByOthers, activeBlockId, blocks, activeZoneCall]
   );
 
   const triggerCollapseOnce = useCallback(() => {
@@ -1725,7 +1758,7 @@ function TowerPhysicsContent({
         if (powerUpTargeting === 'KARATE_FLICK') {
           if (
             activeBlockId !== null ||
-            !isBlockSelectable(blocks, blockId, bottomFiveOnly, activeZoneCall)
+            !isBlockSelectable(blocks, blockId, activeZoneCall)
           ) {
             soundEngine.playHover(false, clickedMaterial);
             return;
@@ -1873,7 +1906,7 @@ function TowerPhysicsContent({
       gl.domElement,
       validTopSlots,
       activeBlockId,
-      bottomFiveOnly,
+      activeZoneCall,
       camera,
       onGrabBlock,
       onApplyPowerUp,
@@ -1954,6 +1987,7 @@ function TowerPhysicsContent({
         dragSessionRef.current?.blockId === blockId ||
         dragBlockId === blockId ||
         stashedBlockId === blockId ||
+        pieceOnHandBlockId === blockId ||
         karateFlickRef.current?.blockId === blockId ||
         karateFlickRemovedIdsRef.current.has(blockId) ||
         (pendingPlacementRef.current?.isBlink &&
@@ -1972,7 +2006,14 @@ function TowerPhysicsContent({
         triggerCollapseOnce();
       }
     },
-    [isLocalSimulator, dragBlockId, stashedBlockId, blocks, triggerCollapseOnce]
+    [
+      isLocalSimulator,
+      dragBlockId,
+      stashedBlockId,
+      pieceOnHandBlockId,
+      blocks,
+      triggerCollapseOnce,
+    ]
   );
 
   useFrame((state, delta) => {
@@ -2704,73 +2745,7 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1c. Tremor Bluff real seismic tower shake + subtle camera rattle
-    const nowPerf = performance.now();
-    if (nowPerf < quakeUntilRef.current && (status === 'PLAYING' || status === 'SETTLING')) {
-      const remaining = quakeUntilRef.current - nowPerf;
-      const progress = 1 - remaining / TREMOR_QUAKE_DURATION_MS;
-      const envelope = Math.sin(progress * Math.PI);
-      const qTime = state.clock.elapsedTime;
-
-      if (isLocalSimulator && !isEasyExtractAnchoring) {
-        const dtQuake = Math.min(delta, 0.05);
-        for (const block of blocks) {
-          if (
-            block.isRemoved ||
-            block.id === dragBlockId ||
-            block.id === stashedBlockId ||
-            karateFlickRemovedIdsRef.current.has(block.id)
-          ) {
-            continue;
-          }
-          const b = getLiveBody(block.id);
-          if (!b) continue;
-          try {
-            b.wakeUp();
-            // Lower-frequency seismic shear waves ripple up the tower so friction is actually overcome
-            // and the blocks visibly sway, shift, and clack while sturdy towers still survive.
-            const layerPhase = block.layer * 0.22 + (block.id % 3) * 0.14;
-            const qx =
-              (Math.sin(qTime * 11.5 + layerPhase) * 0.72 +
-                Math.cos(qTime * 17.3 - layerPhase) * 0.28) *
-              envelope;
-            const qz =
-              (Math.cos(qTime * 9.8 + layerPhase) * 0.72 +
-                Math.sin(qTime * 15.7 + layerPhase) * 0.28) *
-              envelope;
-            const heightFactor =
-              block.layer === 0
-                ? 0.25
-                : 0.7 + Math.min(1.4, block.layer / 12) * 0.9;
-            b.applyImpulse(
-              {
-                x: qx * 5.4 * heightFactor * dtQuake,
-                y: Math.sin(qTime * 22 + block.id) * 0.85 * envelope * dtQuake,
-                z: qz * 5.4 * heightFactor * dtQuake,
-              },
-              true
-            );
-            b.applyTorqueImpulse(
-              {
-                x: qz * 0.32 * heightFactor * dtQuake,
-                y: Math.sin(qTime * 14 + block.id) * 0.22 * envelope * dtQuake,
-                z: -qx * 0.32 * heightFactor * dtQuake,
-              },
-              true
-            );
-          } catch {
-            bodyRefs.current.delete(block.id);
-          }
-        }
-      }
-
-      if (controlsRef.current) {
-        camera.position.x += Math.sin(qTime * 36) * 0.032 * envelope;
-        camera.position.y += Math.cos(qTime * 42) * 0.02 * envelope;
-      }
-    }
-
-    // 1d. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
+    // 1c. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
     if (
       discoFeverActive &&
       isLocalSimulator &&
@@ -2784,6 +2759,7 @@ function TowerPhysicsContent({
           block.isRemoved ||
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
+          block.id === pieceOnHandBlockId ||
           karateFlickRemovedIdsRef.current.has(block.id)
         ) {
           continue;
@@ -2810,6 +2786,53 @@ function TowerPhysicsContent({
 
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
     if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
+      // Amplify horizontal slip for blocks resting on the Baby Oil top-layer puddle!
+      if (babyOilPuddle) {
+        const { highestLayer: oiledLayer } = getHighestOccupiedLayer(blocks, pieceOnHandBlockId);
+        const oiledSurfaceY = (oiledLayer + 1) * BLOCK_HEIGHT;
+        for (const other of blocks) {
+          if (
+            other.isRemoved ||
+            dragSessionRef.current?.blockId === other.id ||
+            other.id === dragBlockId ||
+            other.id === stashedBlockId ||
+            other.id === pieceOnHandBlockId ||
+            karateFlickRemovedIdsRef.current.has(other.id)
+          ) {
+            continue;
+          }
+          const otherBody = getLiveBody(other.id);
+          if (!otherBody) continue;
+          try {
+            const otherT = otherBody.translation();
+            // Affects newly placed blocks landing on the oiled top layer OR top-layer blocks sitting in the oil
+            if (otherT.y < oiledSurfaceY - BLOCK_HEIGHT * 0.65) continue;
+            const ov = otherBody.linvel();
+            const speed = Math.hypot(ov.x, ov.z);
+            if (speed > 0.06 && speed < 1.45) {
+              otherBody.wakeUp();
+              otherBody.setLinvel({ x: ov.x * 1.022, y: ov.y, z: ov.z * 1.022 }, true);
+            } else if (speed <= 0.06 && otherT.y > oiledSurfaceY + 0.05) {
+              const offsetDist = Math.hypot(otherT.x, otherT.z);
+              if (offsetDist > 0.14) {
+                otherBody.wakeUp();
+                const push = 0.042;
+                otherBody.setLinvel(
+                  {
+                    x: ov.x + (otherT.x / offsetDist) * push,
+                    y: ov.y,
+                    z: ov.z + (otherT.z / offsetDist) * push,
+                  },
+                  true
+                );
+              }
+            }
+          } catch {
+            bodyRefs.current.delete(other.id);
+          }
+        }
+      }
+
       // Amplify horizontal slip for blocks resting on an Ice Block or Pigeon Poop splat
       for (const iceBlock of blocks) {
         if (iceBlock.isRemoved || (iceBlock.effect !== 'ICE' && !iceBlock.isPooped)) continue;
@@ -2912,6 +2935,7 @@ function TowerPhysicsContent({
           dragSessionRef.current?.blockId === block.id ||
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
+          block.id === pieceOnHandBlockId ||
           heldByRemoteCoop ||
           karateFlickRef.current?.blockId === block.id ||
           karateFlickRemovedIdsRef.current.has(block.id) ||
@@ -3106,42 +3130,6 @@ function TowerPhysicsContent({
       camera.position.x = THREE.MathUtils.clamp(camera.position.x, -43, 43);
       camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.6, maxCamY);
       camera.position.z = THREE.MathUtils.clamp(camera.position.z, -43, 43);
-
-      // 6. Backseat Driver camera hijack streaming (driver -> opponent victim)
-      if (backseatDriverMode === 'DRIVER' && myPlayerId && onCameraHijackStream) {
-        const nowMs = performance.now();
-        if (nowMs - lastCameraHijackSentAtRef.current >= 40) {
-          lastCameraHijackSentAtRef.current = nowMs;
-          onCameraHijackStream({
-            driverPlayerId: myPlayerId,
-            camPos: [
-              Number(camera.position.x.toFixed(3)),
-              Number(camera.position.y.toFixed(3)),
-              Number(camera.position.z.toFixed(3)),
-            ],
-            target: [
-              Number(controls.target.x.toFixed(3)),
-              Number(controls.target.y.toFixed(3)),
-              Number(controls.target.z.toFixed(3)),
-            ],
-            updatedAt: nowMs,
-          });
-        }
-      } else if (backseatDriverMode === 'VICTIM' && remoteCameraHijackRef?.current) {
-        const hijack = remoteCameraHijackRef.current;
-        if (performance.now() - hijack.updatedAt < 2500) {
-          const alpha = 1 - Math.exp(-14 * dt);
-          camera.position.lerp(
-            tempVecA.set(hijack.camPos[0], hijack.camPos[1], hijack.camPos[2]),
-            alpha
-          );
-          controls.target.lerp(
-            tempVecB.set(hijack.target[0], hijack.target[1], hijack.target[2]),
-            alpha
-          );
-          controls.update();
-        }
-      }
     }
   });
 
@@ -3205,6 +3193,14 @@ function TowerPhysicsContent({
         />
       )}
 
+      {babyOilPuddle && (status === 'PLAYING' || status === 'SETTLING') && (
+        <BabyOilEffect3D
+          key={`${matchResetVersion}-babyoil-${babyOilPuddle.id}`}
+          puddle={babyOilPuddle}
+          towerTopY={towerTopY}
+        />
+      )}
+
       {smokeScreenActive && (status === 'PLAYING' || status === 'SETTLING') && (
         <SmokeScreenCloud towerTopY={towerTopY} />
       )}
@@ -3242,11 +3238,6 @@ function TowerPhysicsContent({
         const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
         const maxLegalLayer =
           countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
-        const hasSelectableBottomFive =
-          bottomFiveOnly &&
-          blocks.some(
-            (b) => !b.isRemoved && !b.isGlued && b.layer <= 4 && b.layer <= maxLegalLayer
-          );
         const zoneRange = activeZoneCall
           ? getZoneCallLayerRange(blocks, activeZoneCall)
           : null;
@@ -3288,15 +3279,6 @@ function TowerPhysicsContent({
             block.id !== activeBlockId &&
             !groupEffortLockedByOthers.has(block.id);
 
-          const isLockedByTremor =
-            bottomFiveOnly &&
-            hasSelectableBottomFive &&
-            status === 'PLAYING' &&
-            block.layer > 4 &&
-            block.id !== activeBlockId &&
-            block.id !== dragBlockId &&
-            block.id !== stashedBlockId;
-
           const isLockedByZone =
             Boolean(zoneRange) &&
             hasSelectableInZone &&
@@ -3306,12 +3288,14 @@ function TowerPhysicsContent({
             block.id !== dragBlockId &&
             block.id !== stashedBlockId;
 
-          const isLockedOutVisual = isLockedByTremor || isLockedByZone;
-          const lockedOutTooltip = isLockedByTremor
-            ? '🌋 Tremor Bluff: Bottom 5 layers only'
-            : isLockedByZone && zoneLabel
+          const lockedOutTooltip =
+            isLockedByZone && zoneLabel
               ? `🎯 Zone Call: Pull from ${zoneLabel} third only`
               : null;
+
+          const iceSelPos =
+            powerUpTargeting === 'ICE_BLOCK' ? selectedIceBlockIds.indexOf(block.id) + 1 : 0;
+          const isOiledHere = Boolean(babyOilPuddle) && block.layer >= highestLayer;
 
           return (
             <JengaBlock
@@ -3319,9 +3303,16 @@ function TowerPhysicsContent({
               block={block}
               isDynamic={isLocalSimulator && !isAnchoredHere}
               isAnchoredByEasyExtract={isAnchoredHere}
-              isLockedOutByTremor={isLockedOutVisual}
+              isLockedOutByZone={isLockedByZone}
               lockedOutTooltip={lockedOutTooltip}
               isLoosestPinged={loosestPingBlockId === block.id}
+              isPieceOnHandWaiting={
+                pieceOnHandBlockId === block.id &&
+                dragBlockId !== block.id &&
+                status === 'PLAYING'
+              }
+              iceSelectIndex={iceSelPos}
+              isOiledTopLayer={isOiledHere}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}

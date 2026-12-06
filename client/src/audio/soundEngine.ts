@@ -50,7 +50,6 @@ type SoundKey =
   | 'meme_mirage_trap'
   | 'meme_blink_place'
   | 'meme_smoke_screen'
-  | 'meme_tremor_bluff'
   | 'meme_karate_flick'
   | 'meme_speedrun_wager'
   | 'meme_loosest_ping'
@@ -59,7 +58,8 @@ type SoundKey =
   | 'meme_pigeon_landing'
   | 'meme_disco_fever'
   | 'meme_bouncy_castle'
-  | 'meme_backseat_driver'
+  | 'meme_piece_on_hand'
+  | 'meme_baby_oil'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -173,10 +173,6 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_smoke_screen.mp3',
     remote: 'https://www.myinstants.com/media/sounds/snoop-dogg-smoke-weed-everyday.mp3',
   },
-  meme_tremor_bluff: {
-    local: './sounds/meme_tremor_bluff.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/oh-no-our-table-its-broken.mp3',
-  },
   meme_karate_flick: {
     local: './sounds/meme_karate_flick.mp3',
     remote: 'https://www.myinstants.com/media/sounds/hiyah.mp3',
@@ -209,9 +205,13 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_bouncy_castle.mp3',
     remote: 'https://www.myinstants.com/media/sounds/cartoon-boing_7vRWDlc.mp3',
   },
-  meme_backseat_driver: {
-    local: './sounds/meme_backseat_driver.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/deja-vu.mp3',
+  meme_piece_on_hand: {
+    local: './sounds/meme_piece_on_hand.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/zelda-oot-item-get.mp3',
+  },
+  meme_baby_oil: {
+    local: './sounds/meme_baby_oil.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/baby-oil.mp3',
   },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
@@ -227,7 +227,7 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   },
   emote_shock: {
     local: './sounds/emote_shock.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/huh-cat-meme.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/wthomg-pt-2.mp3',
   },
   emote_wood: {
     local: './sounds/emote_wood.mp3',
@@ -255,7 +255,6 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   MIRAGE_BLOCK: { key: 'meme_mirage_spawn', volume: 0.56, maxDur: 2.6 },
   BLINK_PLACE: { key: 'meme_blink_place', volume: 0.64, maxDur: 1.5 },
   SMOKE_SCREEN: { key: 'meme_smoke_screen', volume: 0.56, maxDur: 2.8 },
-  TREMOR_BLUFF: { key: 'meme_tremor_bluff', volume: 0.62, maxDur: 3.4 },
   KARATE_FLICK: { key: 'meme_karate_flick', volume: 0.64, maxDur: 2.2 },
   SPEEDRUN_WAGER: { key: 'meme_speedrun_wager', volume: 0.62, maxDur: 3.2 },
   LOOSEST_PING: { key: 'meme_loosest_ping', volume: 0.85, maxDur: 3.4 },
@@ -264,7 +263,8 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   PIGEON_LANDING: { key: 'meme_pigeon_landing', volume: 0.72, maxDur: 2.8 },
   DISCO_FEVER: { key: 'meme_disco_fever', volume: 0.0, maxDur: 0.05 }, // Handled by 10s looping disco music track
   BOUNCY_CASTLE: { key: 'meme_bouncy_castle', volume: 0.68, maxDur: 1.6 },
-  BACKSEAT_DRIVER: { key: 'meme_backseat_driver', volume: 0.58, maxDur: 3.6 },
+  PIECE_ON_HAND: { key: 'meme_piece_on_hand', volume: 0.68, maxDur: 2.8 },
+  BABY_OIL: { key: 'meme_baby_oil', volume: 0.66, maxDur: 3.6 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {

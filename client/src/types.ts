@@ -101,18 +101,12 @@ export interface DiscoFeverState {
   triggeredBy: string;
 }
 
-export interface BackseatDriverState {
-  driverPlayerId: string;
-  driverName: string;
-  startedAt: number;
-  durationMs: number;
-}
-
-export interface RemoteCameraHijackPayload {
-  driverPlayerId: string;
-  camPos: Vec3;
-  target: Vec3;
-  updatedAt: number;
+export interface BabyOilPuddleState {
+  id: number;
+  spawnedAt: number;
+  triggeredBy: string;
+  turnsRemaining: number;
+  roundsTotal: number;
 }
 
 export type PowerUpType =
@@ -127,7 +121,6 @@ export type PowerUpType =
   | 'MIRAGE_BLOCK'
   | 'BLINK_PLACE'
   | 'SMOKE_SCREEN'
-  | 'TREMOR_BLUFF'
   | 'KARATE_FLICK'
   | 'SPEEDRUN_WAGER'
   | 'LOOSEST_PING'
@@ -136,7 +129,8 @@ export type PowerUpType =
   | 'PIGEON_LANDING'
   | 'DISCO_FEVER'
   | 'BOUNCY_CASTLE'
-  | 'BACKSEAT_DRIVER';
+  | 'PIECE_ON_HAND'
+  | 'BABY_OIL';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -151,7 +145,6 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'MIRAGE_BLOCK',
   'BLINK_PLACE',
   'SMOKE_SCREEN',
-  'TREMOR_BLUFF',
   'KARATE_FLICK',
   'SPEEDRUN_WAGER',
   'LOOSEST_PING',
@@ -160,7 +153,8 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'PIGEON_LANDING',
   'DISCO_FEVER',
   'BOUNCY_CASTLE',
-  'BACKSEAT_DRIVER',
+  'PIECE_ON_HAND',
+  'BABY_OIL',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -198,8 +192,8 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Ice Block',
     emoji: '🧊',
     iconPath: './icons/ice_block.png',
-    description: 'Make a block slippery',
-    targetPrompt: 'Click any block on tower',
+    description: 'Select 3 blocks to freeze slippery',
+    targetPrompt: 'Click 3 blocks on the tower to freeze them',
     requiresTarget: true,
   },
   BURNING_HAND: {
@@ -272,15 +266,6 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     description: 'Fog bottom half on next player’s turn',
     requiresTarget: false,
   },
-  TREMOR_BLUFF: {
-    name: 'Tremor Bluff',
-    emoji: '🌋',
-    iconPath: './icons/tremor_bluff.png',
-    description: 'Quake YOUR turn; survive to force opponent to bottom 5 layers',
-    requiresTarget: false,
-    highRiskWarning:
-      'HIGH-RISK GAMBIT: Shakes the tower on YOUR turn! Survive to force the next player to pull only from the bottom 5 layers.',
-  },
   KARATE_FLICK: {
     name: 'Karate Flick',
     emoji: '🥋',
@@ -331,7 +316,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Disco Fever',
     emoji: '🪩',
     iconPath: './icons/disco_fever.png',
-    description: 'Drop a disco ball & bounce the table to funky beats for 10s!',
+    description: 'Drop a disco ball & bounce the table for 10s (your or opponent turn!)',
     requiresTarget: false,
   },
   BOUNCY_CASTLE: {
@@ -341,11 +326,18 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     description: 'Turn your placed block into a mini trampoline (use after locking block)',
     requiresTarget: false,
   },
-  BACKSEAT_DRIVER: {
-    name: 'Backseat Driver',
-    emoji: '🎮',
-    iconPath: './icons/backseat_driver.png',
-    description: "Hijack your opponent's camera angle during their turn!",
+  PIECE_ON_HAND: {
+    name: 'Piece on Hand',
+    emoji: '🖐️',
+    iconPath: './icons/piece_on_hand.png',
+    description: 'Spawn an extra ready-to-place block in mid-air (use before pulling)',
+    requiresTarget: false,
+  },
+  BABY_OIL: {
+    name: 'Baby Oil',
+    emoji: '🛢️',
+    iconPath: './icons/baby_oil.png',
+    description: "Squirt a slick oil puddle onto the top layer for 2 rounds (opponent's turn only!)",
     requiresTarget: false,
   },
 };
@@ -436,26 +428,24 @@ export interface RoomState {
   activeTurnShotClock?: boolean;
   activeTurnSpeedrunWager?: boolean;
   activeTurnSmokeScreen?: boolean;
-  activeTurnBottomFiveOnly?: boolean;
   activeTurnZoneCall?: ZoneCallTarget | null;
+  pieceOnHandBlockId?: number | null;
   superglueArmed?: boolean;
   bouncyCastleArmed?: boolean;
   easyExtractActive?: boolean;
   blinkPlaceArmed?: boolean;
-  tremorQuakeNonce?: number;
   mirageBlock?: MirageBlockState | null;
   mirageBlocks?: readonly MirageBlockState[];
   shimWedges?: readonly ShimWedgeState[];
   pigeonLanding?: PigeonLandingState | null;
   discoFever?: DiscoFeverState | null;
-  backseatDriver?: BackseatDriverState | null;
+  babyOilPuddle?: BabyOilPuddleState | null;
   nextTurnLeadBlock?: boolean;
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
   nextTurnShotClock?: boolean;
   nextTurnSpeedrunWager?: boolean;
   nextTurnSmokeScreen?: boolean;
-  nextTurnBottomFiveOnly?: boolean;
   nextTurnZoneCall?: ZoneCallTarget | null;
   groupEffort?: GroupEffortState | null;
   winnerId: string | null;
@@ -497,10 +487,10 @@ export const SPEEDRUN_WAGER_DURATION_MS = 6_000;
 export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
-export const TREMOR_QUAKE_DURATION_MS = 2_400;
 export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
-export const BACKSEAT_DRIVER_DURATION_MS = 9_000;
+export const ICE_BLOCK_MAX_TARGETS = 3;
+export const BABY_OIL_ROUNDS = 2;
 
 const EVEN_QUAT: Quat = [0, 0, 0, 1];
 const ODD_QUAT: Quat = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
@@ -792,7 +782,6 @@ export function getZoneCallLayerRange(
 export function isBlockSelectable(
   blocks: BlockState[],
   blockId: number,
-  bottomFiveOnly = false,
   zoneCall: ZoneCallTarget | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
@@ -805,15 +794,6 @@ export function isBlockSelectable(
     countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
   if (target.layer > maxLegalLayer) {
     return false;
-  }
-
-  if (bottomFiveOnly) {
-    const hasSelectableBottomFive = blocks.some(
-      (b) => !b.isRemoved && !b.isGlued && b.layer <= 4 && b.layer <= maxLegalLayer
-    );
-    if (hasSelectableBottomFive) {
-      return target.layer <= 4;
-    }
   }
 
   if (zoneCall) {
@@ -836,7 +816,6 @@ export function isBlockSelectable(
 
 export function findLoosestSafestBlock(
   blocks: BlockState[],
-  bottomFiveOnly = false,
   zoneCall: ZoneCallTarget | null = null
 ): BlockState | null {
   const layerCounts = new Map<number, number>();
@@ -851,7 +830,7 @@ export function findLoosestSafestBlock(
   let bestScore = -Infinity;
 
   for (const b of blocks) {
-    if (!isBlockSelectable(blocks, b.id, bottomFiveOnly, zoneCall)) continue;
+    if (!isBlockSelectable(blocks, b.id, zoneCall)) continue;
     const count = layerCounts.get(b.layer) ?? 1;
     let score = 0;
 

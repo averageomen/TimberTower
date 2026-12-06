@@ -8,7 +8,8 @@ import {
 } from '../utils/updater';
 import {
   advanceBurningBlocksOnTurn,
-  BACKSEAT_DRIVER_DURATION_MS,
+  BABY_OIL_ROUNDS,
+  BlockState,
   BURN_DURATION_MS,
   BURN_MAX_TURNS,
   ChatMessage,
@@ -30,6 +31,7 @@ import {
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
   GROUP_EFFORT_WHEEL_DURATION_MS,
+  ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
   maybeSpawnMysteryBlock,
@@ -38,7 +40,6 @@ import {
   POWER_UP_META,
   PowerUpType,
   Quat,
-  RemoteCameraHijackPayload,
   RemoteCoopDragPayload,
   rollGroupEffortRound,
   RoomState,
@@ -60,8 +61,8 @@ const CLEAR_TURN_ABILITIES = {
   activeTurnShotClock: false,
   activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
-  activeTurnBottomFiveOnly: false,
   activeTurnZoneCall: null,
+  pieceOnHandBlockId: null,
   superglueArmed: false,
   bouncyCastleArmed: false,
   easyExtractActive: false,
@@ -71,14 +72,13 @@ const CLEAR_TURN_ABILITIES = {
   shimWedges: [],
   pigeonLanding: null,
   discoFever: null,
-  backseatDriver: null,
+  babyOilPuddle: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
   nextTurnSpeedrunWager: false,
   nextTurnSmokeScreen: false,
-  nextTurnBottomFiveOnly: false,
   nextTurnZoneCall: null,
 } as const;
 
@@ -136,7 +136,6 @@ export interface SupabaseRoomCallbacks {
   onBlockGrabbed: (payload: { blockId: number; playerId: string; committed: boolean }) => void;
   onCoopDrag?: (payload: RemoteCoopDragPayload) => void;
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
-  onCameraHijack?: (payload: RemoteCameraHijackPayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onError: (message: string) => void;
@@ -817,8 +816,14 @@ class SupabaseRoomController {
     const applyShotClockNext =
       !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
     const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
-    const applyBottomFiveNext = powerUpsOn && Boolean(this.roomState.nextTurnBottomFiveOnly);
     const applyZoneCallNext = powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null;
+
+    const prevOil = this.roomState.babyOilPuddle ?? null;
+    const nextBabyOil =
+      prevOil && prevOil.turnsRemaining > 1
+        ? { ...prevOil, turnsRemaining: prevOil.turnsRemaining - 1 }
+        : null;
+    const babyOilDried = Boolean(prevOil && !nextBabyOil);
 
     const nextState: RoomState = {
       ...this.roomState,
@@ -838,21 +843,20 @@ class SupabaseRoomController {
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
-      activeTurnBottomFiveOnly: applyBottomFiveNext,
       activeTurnZoneCall: applyZoneCallNext,
+      pieceOnHandBlockId: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
       pigeonLanding: null,
-      backseatDriver: null,
+      babyOilPuddle: nextBabyOil,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
       nextTurnSmokeScreen: false,
-      nextTurnBottomFiveOnly: false,
       nextTurnZoneCall: null,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
@@ -865,6 +869,9 @@ class SupabaseRoomController {
         `💨 ${burnStep.extinguishedCount} burning block${burnStep.extinguishedCount > 1 ? 's' : ''} burned out!`,
         '💨'
       );
+    }
+    if (babyOilDried) {
+      await this.broadcastSystemChat('🧹 The Baby Oil puddle dried up!', '🧹');
     }
     const nextPlayer = nextState.players[nextTurnIndex];
     const nextName = nextPlayer?.name ?? 'Next player';
@@ -902,12 +909,6 @@ class SupabaseRoomController {
       await this.broadcastSystemChat(
         `🌫️ Smoke Screen blankets the bottom half of the tower for ${nextName}'s turn!`,
         '🌫️'
-      );
-    }
-    if (applyBottomFiveNext) {
-      await this.broadcastSystemChat(
-        `🌋 Tremor Bluff paid off! ${nextName} is forced to pull from the bottom 5 layers!`,
-        '🌋'
       );
     }
   }
@@ -1073,18 +1074,33 @@ class SupabaseRoomController {
       }
     }
 
+    const isGroupEffortWheelDelay =
+      normalized.presetMode === 'GROUP_EFFORT' &&
+      Boolean(normalized.groupEffort?.wheelSpinStartedAt) &&
+      normalized.turnStartedAt <=
+        (normalized.groupEffort?.wheelSpinStartedAt ?? 0) +
+          (normalized.groupEffort?.wheelSpinDurationMs ?? GROUP_EFFORT_WHEEL_DURATION_MS) +
+          500;
+
     const isFreshTurn =
       normalized.status === 'PLAYING' &&
       (!prev ||
         prev.status !== 'PLAYING' ||
         prev.currentTurnIndex !== normalized.currentTurnIndex ||
-        prev.blocksMovedCount !== normalized.blocksMovedCount ||
-        prev.towerRestoreVersion !== normalized.towerRestoreVersion ||
-        Boolean(prev.activeTurnSpeedrunWager) !== Boolean(normalized.activeTurnSpeedrunWager));
+        (prev.towerRestoreVersion !== normalized.towerRestoreVersion &&
+          Boolean(normalized.lastEliminatedPlayerId)) ||
+        (!prev.activeTurnSpeedrunWager && Boolean(normalized.activeTurnSpeedrunWager)));
+
     if (normalized.status === 'PLAYING') {
-      if (isFreshTurn && Math.abs(serverNow - normalized.turnStartedAt) > 900) {
-        normalized.turnStartedAt = serverNow;
-      } else if (normalized.turnStartedAt > serverNow) {
+      if (isFreshTurn) {
+        if (!isGroupEffortWheelDelay && Math.abs(serverNow - normalized.turnStartedAt) > 900) {
+          normalized.turnStartedAt = serverNow;
+        }
+      } else if (prev?.status === 'PLAYING' && normalized.turnStartedAt > prev.turnStartedAt) {
+        // Never allow mid-turn block grabs, ability uses, or Return Receipt to reset the turn timer
+        normalized.turnStartedAt = prev.turnStartedAt;
+      }
+      if (!isGroupEffortWheelDelay && normalized.turnStartedAt > serverNow) {
         normalized.turnStartedAt = serverNow;
       }
     }
@@ -1093,15 +1109,26 @@ class SupabaseRoomController {
       const isFreshBurn =
         !prev?.burningBlock ||
         prev.burningBlock.blockId !== normalized.burningBlock.blockId;
-      if (isFreshBurn && Math.abs(serverNow - normalized.burningBlock.startedAt) > 600) {
+      if (isFreshBurn) {
+        if (Math.abs(serverNow - normalized.burningBlock.startedAt) > 600) {
+          normalized.burningBlock = {
+            ...normalized.burningBlock,
+            startedAt: serverNow,
+          };
+        } else if (normalized.burningBlock.startedAt > serverNow) {
+          normalized.burningBlock = {
+            ...normalized.burningBlock,
+            startedAt: serverNow,
+          };
+        }
+      } else if (
+        prev?.burningBlock &&
+        normalized.burningBlock.startedAt > prev.burningBlock.startedAt
+      ) {
+        // Never allow mid-turn ability activations or state updates to reset Burning Hand back to 10s
         normalized.burningBlock = {
           ...normalized.burningBlock,
-          startedAt: serverNow,
-        };
-      } else if (normalized.burningBlock.startedAt > serverNow) {
-        normalized.burningBlock = {
-          ...normalized.burningBlock,
-          startedAt: serverNow,
+          startedAt: prev.burningBlock.startedAt,
         };
       }
     }
@@ -1120,23 +1147,39 @@ class SupabaseRoomController {
     this.syncCoordinatorTimers(normalized);
   }
 
-  private async persistState(state: RoomState, throwOnError = false): Promise<RoomState> {
+  private async persistState(
+    state: RoomState,
+    throwOnError = false,
+    isCreate = false
+  ): Promise<RoomState> {
     if (!this.client) return state;
     const t0 = Date.now();
-    const { data, error } = await this.client
-      .from('jenga_rooms')
-      .upsert(
-        {
-          room_id: state.roomId,
-          status: state.status,
-          state,
-          writer_client_version: this.clientVersion,
-          updated_at: new Date(this.getServerNow()).toISOString(),
-        },
-        { onConflict: 'room_id' }
-      )
-      .select('state, updated_at')
-      .single();
+    // Use INSERT only on room creation and UPDATE for all room mutations so Postgres BEFORE INSERT
+    // triggers never run on existing rooms (ON CONFLICT DO UPDATE fires BEFORE INSERT first!).
+    const query = isCreate
+      ? this.client
+          .from('jenga_rooms')
+          .insert({
+            room_id: state.roomId,
+            status: state.status,
+            state,
+            writer_client_version: this.clientVersion,
+            updated_at: new Date(this.getServerNow()).toISOString(),
+          })
+          .select('state, updated_at')
+          .single()
+      : this.client
+          .from('jenga_rooms')
+          .update({
+            status: state.status,
+            state,
+            writer_client_version: this.clientVersion,
+            updated_at: new Date(this.getServerNow()).toISOString(),
+          })
+          .eq('room_id', state.roomId)
+          .select('state, updated_at')
+          .single();
+    const { data, error } = await query;
     const t1 = Date.now();
 
     if (error) {
@@ -1251,8 +1294,12 @@ class SupabaseRoomController {
             for (const tuple of compact) {
               if (!Array.isArray(tuple) || tuple.length < 8) continue;
               const [id, x, y, z, qx, qy, qz, qw] = tuple;
-              const block = this.roomState.blocks[id];
-              if (block && block.id === id) {
+              const direct = this.roomState.blocks[id];
+              const block =
+                direct && direct.id === id
+                  ? direct
+                  : this.roomState.blocks.find((b) => b.id === id);
+              if (block) {
                 block.position = [x, y, z];
                 block.quaternion = [qx, qy, qz, qw];
               }
@@ -1322,11 +1369,6 @@ class SupabaseRoomController {
         if (payload && this.isCoordinator()) {
           const p = payload as { playerId?: string | null; reasonText?: string };
           void this.reportCollapse(p.playerId ?? null, p.reasonText);
-        }
-      })
-      .on('broadcast', { event: 'camera:hijack' }, ({ payload }) => {
-        if (payload) {
-          this.callbacks?.onCameraHijack?.(payload as RemoteCameraHijackPayload);
         }
       })
       .on(
@@ -1411,11 +1453,10 @@ class SupabaseRoomController {
     if (Boolean(incoming.activeTurnShotClock) !== Boolean(local.activeTurnShotClock)) return true;
     if (Boolean(incoming.activeTurnSpeedrunWager) !== Boolean(local.activeTurnSpeedrunWager)) return true;
     if (Boolean(incoming.activeTurnSmokeScreen) !== Boolean(local.activeTurnSmokeScreen)) return true;
-    if (Boolean(incoming.activeTurnBottomFiveOnly) !== Boolean(local.activeTurnBottomFiveOnly)) return true;
+    if ((incoming.pieceOnHandBlockId ?? null) !== (local.pieceOnHandBlockId ?? null)) return true;
     if (Boolean(incoming.superglueArmed) !== Boolean(local.superglueArmed)) return true;
     if (Boolean(incoming.easyExtractActive) !== Boolean(local.easyExtractActive)) return true;
     if (Boolean(incoming.blinkPlaceArmed) !== Boolean(local.blinkPlaceArmed)) return true;
-    if ((incoming.tremorQuakeNonce ?? 0) !== (local.tremorQuakeNonce ?? 0)) return true;
     if (
       getActiveMirageBlocks(incoming)
         .map((m) => m.id)
@@ -1432,14 +1473,20 @@ class SupabaseRoomController {
     if (Boolean(incoming.nextTurnShotClock) !== Boolean(local.nextTurnShotClock)) return true;
     if (Boolean(incoming.nextTurnSpeedrunWager) !== Boolean(local.nextTurnSpeedrunWager)) return true;
     if (Boolean(incoming.nextTurnSmokeScreen) !== Boolean(local.nextTurnSmokeScreen)) return true;
-    if (Boolean(incoming.nextTurnBottomFiveOnly) !== Boolean(local.nextTurnBottomFiveOnly)) return true;
     if ((incoming.activeTurnZoneCall ?? null) !== (local.activeTurnZoneCall ?? null)) return true;
     if ((incoming.nextTurnZoneCall ?? null) !== (local.nextTurnZoneCall ?? null)) return true;
     if (Boolean(incoming.bouncyCastleArmed) !== Boolean(local.bouncyCastleArmed)) return true;
     if ((incoming.shimWedges?.length ?? 0) !== (local.shimWedges?.length ?? 0)) return true;
     if ((incoming.pigeonLanding?.id ?? null) !== (local.pigeonLanding?.id ?? null)) return true;
     if ((incoming.discoFever?.startedAt ?? null) !== (local.discoFever?.startedAt ?? null)) return true;
-    if ((incoming.backseatDriver?.startedAt ?? null) !== (local.backseatDriver?.startedAt ?? null)) return true;
+    if ((incoming.babyOilPuddle?.id ?? null) !== (local.babyOilPuddle?.id ?? null)) return true;
+    if (
+      (incoming.babyOilPuddle?.turnsRemaining ?? 0) !==
+      (local.babyOilPuddle?.turnsRemaining ?? 0)
+    ) {
+      return true;
+    }
+    if (incoming.blocks.length !== local.blocks.length) return true;
     if (
       incoming.blocks.some(
         (b, i) =>
@@ -1642,7 +1689,7 @@ class SupabaseRoomController {
     };
 
     try {
-      const authoritativeState = await this.persistState(initialState, true);
+      const authoritativeState = await this.persistState(initialState, true, true);
       await this.subscribeToRoomChannel(roomId);
       this.applyLocalRoomState(authoritativeState);
     } catch (error) {
@@ -1893,7 +1940,6 @@ class SupabaseRoomController {
         loserId: null,
         gameOverReason: null,
         burningBlock: null,
-        tremorQuakeNonce: 0,
         mirageBlock: null,
         mirageBlocks: rolled.mirageBlocks,
         groupEffort: rolled.groupEffort,
@@ -1930,7 +1976,6 @@ class SupabaseRoomController {
       loserId: null,
       gameOverReason: null,
       burningBlock: null,
-      tremorQuakeNonce: 0,
       groupEffort: null,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
@@ -1982,15 +2027,6 @@ class SupabaseRoomController {
     });
   }
 
-  public sendCameraHijack(payload: RemoteCameraHijackPayload): void {
-    if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
-    void this.channel.send({
-      type: 'broadcast',
-      event: 'camera:hijack',
-      payload,
-    });
-  }
-
   public async markBlockPooped(blockId: number): Promise<void> {
     if (!this.roomState || (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING')) {
       return;
@@ -2030,7 +2066,7 @@ class SupabaseRoomController {
     );
     if (lockedByOther) return;
     if (ps.activeBlockId !== null && ps.activeBlockId !== blockId) return;
-    if (!isBlockSelectable(this.roomState.blocks, blockId, false)) return;
+    if (!isBlockSelectable(this.roomState.blocks, blockId)) return;
     if (!committed) return;
 
     const player = this.roomState.players.find((p) => p.id === playerId);
@@ -2402,7 +2438,7 @@ class SupabaseRoomController {
         this.callbacks?.onError('Single-block rule: finish moving your committed block first.');
         return;
       }
-      if (!isBlockSelectable(this.roomState.blocks, blockId, false)) {
+      if (!isBlockSelectable(this.roomState.blocks, blockId)) {
         this.callbacks?.onError('Illegal move: cannot pull from the top layer or incomplete top layer.');
         return;
       }
@@ -2427,6 +2463,16 @@ class SupabaseRoomController {
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (active?.id !== this.clientId) return;
 
+    // A block conjured via "Piece on Hand" is already pulled & committed in hand; allow immediate dragging/placing
+    if (this.roomState.pieceOnHandBlockId === blockId) {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'block:grabbed',
+        payload: { blockId, playerId: this.clientId, committed: true },
+      });
+      return;
+    }
+
     if (this.roomState.activeBlockId !== null && this.roomState.activeBlockId !== blockId) {
       this.callbacks?.onError('Single-block rule: finish moving your committed block first.');
       return;
@@ -2436,16 +2482,13 @@ class SupabaseRoomController {
       !isBlockSelectable(
         this.roomState.blocks,
         blockId,
-        Boolean(this.roomState.activeTurnBottomFiveOnly),
         this.roomState.activeTurnZoneCall ?? null
       )
     ) {
       this.callbacks?.onError(
-        this.roomState.activeTurnBottomFiveOnly
-          ? 'Tremor Bluff: You must pull from the bottom 5 layers!'
-          : this.roomState.activeTurnZoneCall
-            ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
-            : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
+        this.roomState.activeTurnZoneCall
+          ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
+          : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
       );
       return;
     }
@@ -2641,7 +2684,11 @@ class SupabaseRoomController {
 
   public async usePowerUp(
     blockId?: number,
-    options?: { zoneCall?: ZoneCallTarget; shimWedge?: Omit<ShimWedgeState, 'id'> }
+    options?: {
+      zoneCall?: ZoneCallTarget;
+      shimWedge?: Omit<ShimWedgeState, 'id'>;
+      iceBlockIds?: number[];
+    }
   ): Promise<void> {
     if (
       !this.roomState ||
@@ -2673,34 +2720,7 @@ class SupabaseRoomController {
     const powerUp = me.powerUp;
     const isMyTurn = active?.id === this.clientId;
 
-    // Off-turn & opponent-turn abilities
-    if (powerUp === 'BACKSEAT_DRIVER') {
-      if (isMyTurn) {
-        this.callbacks?.onError("Backseat Driver can only be used on an opponent's turn!");
-        return;
-      }
-      const nextPlayers = this.roomState.players.map((p, idx) =>
-        idx === meIdx ? { ...p, powerUp: null } : p
-      );
-      const nextState: RoomState = {
-        ...this.roomState,
-        players: nextPlayers,
-        backseatDriver: {
-          driverPlayerId: me.id,
-          driverName: me.name,
-          startedAt: this.getServerNow(),
-          durationMs: BACKSEAT_DRIVER_DURATION_MS,
-        },
-      };
-      await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('BACKSEAT_DRIVER', true);
-      await this.broadcastSystemChat(
-        `🎮 BACKSEAT DRIVER! ${me.name} hijacked ${active?.name ?? 'opponent'}'s camera angle!`,
-        '🎮'
-      );
-      return;
-    }
-
+    // Any-turn abilities (usable on your own turn OR an opponent's turn!)
     if (powerUp === 'PIGEON_LANDING') {
       const nextPlayers = this.roomState.players.map((p, idx) =>
         idx === meIdx ? { ...p, powerUp: null } : p
@@ -2722,6 +2742,63 @@ class SupabaseRoomController {
       await this.broadcastSystemChat(
         `🕊️ PIGEON LANDING! ${me.name} summoned a plump pigeon onto the top of the tower!`,
         '🕊️'
+      );
+      return;
+    }
+
+    if (powerUp === 'DISCO_FEVER') {
+      const nextPlayers = this.roomState.players.map((p, idx) =>
+        idx === meIdx ? { ...p, powerUp: null } : p
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        discoFever: {
+          startedAt: this.getServerNow(),
+          durationMs: DISCO_FEVER_DURATION_MS,
+          triggeredBy: me.name,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `🪩 DISCO FEVER! ${me.name} dropped the disco ball — groove through the bounce for 10s!`,
+        '🪩'
+      );
+      return;
+    }
+
+    if (powerUp === 'BABY_OIL') {
+      if (isMyTurn) {
+        this.callbacks?.onError("Baby Oil can only be used on an opponent's turn!");
+        return;
+      }
+      const nextPlayers = this.roomState.players.map((p, idx) =>
+        idx === meIdx ? { ...p, powerUp: null } : p
+      );
+      const aliveCount = Math.max(
+        1,
+        this.roomState.players.filter((p) => !p.eliminated && p.connected).length
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        babyOilPuddle: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          spawnedAt: this.getServerNow(),
+          triggeredBy: me.name,
+          turnsRemaining: aliveCount * BABY_OIL_ROUNDS,
+          roundsTotal: BABY_OIL_ROUNDS,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('BABY_OIL', true);
+      await this.broadcastSystemChat(
+        `🛢️ BABY OIL! ${me.name} squirted a slippery oil puddle onto the top layer for ${BABY_OIL_ROUNDS} rounds!`,
+        '🛢️'
       );
       return;
     }
@@ -2797,22 +2874,43 @@ class SupabaseRoomController {
       return;
     }
 
-    if (powerUp === 'DISCO_FEVER') {
+    if (powerUp === 'PIECE_ON_HAND') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Piece on Hand can only be used before pulling a block.');
+        return;
+      }
+      const topSlot = getValidTopPlacements(this.roomState.blocks)[0];
+      const newBlockId =
+        this.roomState.blocks.reduce((max, b) => Math.max(max, b.id), -1) + 1;
+      const spawnedPos: Vec3 = [5.85, topSlot.position[1] + 0.85, 0];
+      const newBlock: BlockState = {
+        id: newBlockId,
+        layer: topSlot.layer,
+        slot: topSlot.slot,
+        position: spawnedPos,
+        quaternion: [...topSlot.quaternion],
+        isRemoved: false,
+        hasMysteryPowerUp: false,
+        effect: null,
+        burnTurnsRemaining: null,
+        isHeavy: false,
+        isGlued: false,
+        gluedToBlockIds: [],
+      };
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
-        discoFever: {
-          startedAt: this.getServerNow(),
-          durationMs: DISCO_FEVER_DURATION_MS,
-          triggeredBy: me.name,
-        },
+        activeBlockId: newBlockId,
+        pieceOnHandBlockId: newBlockId,
+        blocks: [...this.roomState.blocks, newBlock],
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('PIECE_ON_HAND', true);
       await this.broadcastSystemChat(
-        `🪩 DISCO FEVER! ${me.name} dropped the disco ball — groove through the bounce for 10s!`,
-        '🪩'
+        `🖐️ PIECE ON HAND! ${me.name} conjured an extra piece straight into mid-air — ready to place!`,
+        '🖐️'
       );
       return;
     }
@@ -2946,24 +3044,6 @@ class SupabaseRoomController {
       return;
     }
 
-    if (powerUp === 'TREMOR_BLUFF') {
-      const nextState: RoomState = {
-        ...this.roomState,
-        players: nextPlayers,
-        tremorQuakeNonce: (this.roomState.tremorQuakeNonce ?? 0) + 1,
-        nextTurnBottomFiveOnly: true,
-        lastEliminatedPlayerId: null,
-        lastEliminatedAt: null,
-      };
-      await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('TREMOR_BLUFF', true);
-      await this.broadcastSystemChat(
-        `🌋 HIGH-RISK GAMBIT! ${active.name} triggered Tremor Bluff! Survive the quake to force the next player to the bottom 5 layers!`,
-        '🌋'
-      );
-      return;
-    }
-
     if (powerUp === 'RETURN_RECEIPT') {
       if (this.roomState.activeBlockId === null) {
         this.callbacks?.onError('Return Receipt requires a locked block in your hand first.');
@@ -2980,6 +3060,7 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         activeBlockId: null,
+        pieceOnHandBlockId: null,
         burningBlock:
           this.roomState.burningBlock?.blockId === returnedBlockId
             ? null
@@ -3120,13 +3201,24 @@ class SupabaseRoomController {
       return;
     }
 
-    // Targeted ability: ICE_BLOCK
-    if (typeof blockId !== 'number') return;
-    const targetBlock = this.roomState.blocks.find((b) => b.id === blockId);
-    if (!targetBlock || targetBlock.isRemoved) return;
+    // Targeted ability: ICE_BLOCK (freezes up to 3 selected blocks!)
+    const rawIds =
+      options?.iceBlockIds && options.iceBlockIds.length > 0
+        ? options.iceBlockIds
+        : typeof blockId === 'number'
+          ? [blockId]
+          : [];
+    const validTargetIds = Array.from(new Set(rawIds))
+      .slice(0, ICE_BLOCK_MAX_TARGETS)
+      .filter((id) => {
+        const b = this.roomState?.blocks.find((blk) => blk.id === id);
+        return Boolean(b && !b.isRemoved);
+      });
+    if (validTargetIds.length === 0) return;
+    const targetIdSet = new Set(validTargetIds);
 
     const nextBlocks = this.roomState.blocks.map((b) =>
-      b.id === blockId
+      targetIdSet.has(b.id)
         ? {
             ...b,
             effect: 'ICE' as const,
@@ -3136,7 +3228,7 @@ class SupabaseRoomController {
         : b
     );
     const nextStableBlocks = this.roomState.lastStableBlocks.map((b) =>
-      b.id === blockId
+      targetIdSet.has(b.id)
         ? {
             ...b,
             effect: 'ICE' as const,
@@ -3157,8 +3249,9 @@ class SupabaseRoomController {
 
     await this.commitAndBroadcastState(nextState);
     soundEngine.playAbility('ICE_BLOCK', true);
+    const frozenLabels = validTargetIds.map((id) => `#${id + 1}`).join(', ');
     await this.broadcastSystemChat(
-      `🧊 ${active.name} froze Block #${blockId + 1} with Ice Block!`,
+      `🧊 ${active.name} froze ${validTargetIds.length} block${validTargetIds.length > 1 ? 's' : ''} (${frozenLabels}) with Ice Block!`,
       '🧊'
     );
   }
@@ -3177,8 +3270,12 @@ class SupabaseRoomController {
     for (const tuple of compactBlocks) {
       if (!Array.isArray(tuple) || tuple.length < 8) continue;
       const [id, x, y, z, qx, qy, qz, qw] = tuple;
-      const block = this.roomState.blocks[id];
-      if (block && block.id === id) {
+      const direct = this.roomState.blocks[id];
+      const block =
+        direct && direct.id === id
+          ? direct
+          : this.roomState.blocks.find((b) => b.id === id);
+      if (block) {
         block.position = [x, y, z];
         block.quaternion = [qx, qy, qz, qw];
       }
@@ -3264,12 +3361,12 @@ class SupabaseRoomController {
       status: 'SETTLING',
       settlingStartedAt: this.getServerNow(),
       activeBlockId: null,
+      pieceOnHandBlockId: null,
       burningBlock: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
-      backseatDriver: null,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
       blocksMovedCount: this.roomState.blocksMovedCount + 1,
@@ -3352,7 +3449,12 @@ class SupabaseRoomController {
     const applyShotClockNext =
       !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
     const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
-    const applyBottomFiveNext = powerUpsOn && Boolean(this.roomState.nextTurnBottomFiveOnly);
+    const applyZoneCallNext = powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null;
+    const prevOil = this.roomState.babyOilPuddle ?? null;
+    const nextBabyOil =
+      prevOil && prevOil.turnsRemaining > 1
+        ? { ...prevOil, turnsRemaining: prevOil.turnsRemaining - 1 }
+        : null;
 
     const nextState: RoomState = {
       ...this.roomState,
@@ -3366,6 +3468,7 @@ class SupabaseRoomController {
           : TURN_DURATION_MS,
       currentTurnIndex: nextTurnIndex,
       activeBlockId: null,
+      pieceOnHandBlockId: null,
       burningBlock: null,
       pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
       activeTurnLeadBlock: applyLeadNext,
@@ -3373,17 +3476,20 @@ class SupabaseRoomController {
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
-      activeTurnBottomFiveOnly: applyBottomFiveNext,
+      activeTurnZoneCall: applyZoneCallNext,
       superglueArmed: false,
+      bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
+      pigeonLanding: null,
+      babyOilPuddle: nextBabyOil,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
       nextTurnSmokeScreen: false,
-      nextTurnBottomFiveOnly: false,
+      nextTurnZoneCall: null,
       blocks: cloneBlocks(restored),
       lastStableBlocks: cloneBlocks(restored),
       towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
@@ -3488,7 +3594,6 @@ class SupabaseRoomController {
         settlingStartedAt: null,
         activeBlockId: null,
         burningBlock: null,
-        tremorQuakeNonce: 0,
         mirageBlock: null,
         mirageBlocks: rolled.mirageBlocks,
         groupEffort: rolled.groupEffort,
@@ -3531,7 +3636,6 @@ class SupabaseRoomController {
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
-      tremorQuakeNonce: 0,
       groupEffort: null,
       blocksMovedCount: 0,
       players: resetPlayers,

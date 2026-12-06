@@ -279,7 +279,7 @@ function GameModePanel({
   onChangeCustomConfig,
 }: GameModePanelProps) {
   const availableAbilities = isLocalMode
-    ? ALL_POWER_UPS.filter((a) => a !== 'BACKSEAT_DRIVER')
+    ? ALL_POWER_UPS.filter((a) => a !== 'BABY_OIL')
     : ALL_POWER_UPS;
   const visibleEnabledCount = customConfig.enabledPowerUps.filter((a) =>
     availableAbilities.includes(a)
