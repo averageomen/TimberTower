@@ -19,6 +19,8 @@ interface JengaBlockProps {
   lockedOutTooltip?: string | null;
   isLoosestPinged?: boolean;
   isPieceOnHandWaiting?: boolean;
+  isRaptureRising?: boolean;
+  isRaptureReady?: boolean;
   iceSelectIndex?: number;
   isOiledTopLayer?: boolean;
   isHovered: boolean;
@@ -43,6 +45,8 @@ export function JengaBlock({
   lockedOutTooltip = null,
   isLoosestPinged = false,
   isPieceOnHandWaiting = false,
+  isRaptureRising = false,
+  isRaptureReady = false,
   iceSelectIndex = 0,
   isOiledTopLayer = false,
   isHovered,
@@ -70,6 +74,8 @@ export function JengaBlock({
   const isGlued = Boolean(block.isGlued);
   const isBouncy = Boolean(block.isBouncy);
   const isPooped = Boolean(block.isPooped);
+  const heavenlyTurns = block.heavenlyTurnsRemaining ?? 0;
+  const isHeavenly = heavenlyTurns > 0;
 
   const handleBodyRef = useCallback(
     (body: RapierRigidBody | null) => {
@@ -123,10 +129,14 @@ export function JengaBlock({
     tintColor = '#3a3029';
     emissive = '#0a0705';
     emissiveIntensity = 0;
-  } else if (isPieceOnHandWaiting) {
-    tintColor = '#fde68a';
-    emissive = '#f59e0b';
-    emissiveIntensity = 0.58;
+  } else if (isPieceOnHandWaiting || isRaptureReady || isRaptureRising) {
+    tintColor = '#fef9c3';
+    emissive = '#facc15';
+    emissiveIntensity = 0.72;
+  } else if (isHeavenly) {
+    tintColor = '#fef9c3';
+    emissive = '#eab308';
+    emissiveIntensity = 0.48;
   } else if (isLoosestPinged) {
     tintColor = '#6ee7b7';
     emissive = '#10b981';
@@ -190,6 +200,11 @@ export function JengaBlock({
       mat.color.set('#6ee7b7');
       mat.emissive.set('#10b981');
       mat.emissiveIntensity = 0.45 + 0.75 * pulse;
+    } else if (isHeavenly || isRaptureRising || isRaptureReady) {
+      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * 2.2);
+      mat.color.set('#fef9c3');
+      mat.emissive.set('#facc15');
+      mat.emissiveIntensity = (isRaptureRising || isRaptureReady ? 0.55 : 0.35) + 0.32 * pulse;
     } else {
       mat.color.set(tintColor);
       mat.emissive.set(emissive);
@@ -205,7 +220,7 @@ export function JengaBlock({
     <RigidBody
       ref={handleBodyRef}
       name={`jenga-block-${block.id}`}
-      type={isDynamic ? 'dynamic' : 'kinematicPosition'}
+      type={isDynamic && !isRaptureRising ? 'dynamic' : 'kinematicPosition'}
       position={block.position}
       quaternion={block.quaternion}
       colliders={false}
@@ -214,12 +229,13 @@ export function JengaBlock({
       restitution={isBouncy ? 0.78 : 0.05}
       linearDamping={isIceBlock ? 0.16 : isOiledTopLayer ? 0.26 : isPooped ? 0.28 : 0.45}
       angularDamping={isIceBlock ? 0.25 : isOiledTopLayer ? 0.36 : isPooped ? 0.4 : 0.65}
-      canSleep={!isIceBlock}
+      canSleep={!isIceBlock && !isRaptureRising}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
+        sensor={isRaptureRising}
         friction={isIceBlock ? 0.09 : isOiledTopLayer ? 0.17 : isPooped ? 0.2 : isGlued ? 1.4 : 0.65}
         restitution={isBouncy ? 0.78 : 0.05}
       />
@@ -435,7 +451,28 @@ export function JengaBlock({
         </>
       )}
 
-      {isPieceOnHandWaiting && (
+      {isHeavenly && !isRaptureRising && !isRaptureReady && !isBeingDragged && (
+        <>
+          <mesh position={[0, 0.56, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[0.72, 0.045, 10, 28]} />
+            <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+          </mesh>
+          <Sparkles
+            count={14}
+            scale={[1.9, 0.9, 4.9]}
+            size={2.5}
+            speed={0.45}
+            color="#fef08a"
+          />
+          <Html position={[0, 0.46, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+            <div className="pointer-events-none whitespace-nowrap rounded-full border border-yellow-300/90 bg-amber-950/90 px-1.5 py-0.5 text-[10px] font-black text-yellow-200 shadow-md">
+              😇 {heavenlyTurns}
+            </div>
+          </Html>
+        </>
+      )}
+
+      {(isPieceOnHandWaiting || isRaptureReady) && (
         <>
           <Sparkles
             count={18}
@@ -446,7 +483,7 @@ export function JengaBlock({
           />
           <Html position={[0, 0.58, 0]} center distanceFactor={14} zIndexRange={[18, 0]}>
             <div className="pointer-events-none animate-bounce whitespace-nowrap rounded-full border border-amber-300 bg-amber-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-amber-200 shadow-lg">
-              🖐️ CLICK &amp; PLACE!
+              {isRaptureReady ? '✨ CLICK & PLACE!' : '🖐️ CLICK & PLACE!'}
             </div>
           </Html>
         </>
@@ -455,11 +492,13 @@ export function JengaBlock({
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
-            {isGlued
-              ? 'Superglued in place'
-              : lockedOutTooltip
-                ? lockedOutTooltip
-                : 'Cannot pull from top layer'}
+            {isHeavenly
+              ? '😇 Protected by the Heavens!'
+              : isGlued
+                ? 'Superglued in place'
+                : lockedOutTooltip
+                  ? lockedOutTooltip
+                  : 'Cannot pull from top layer'}
           </div>
         </Html>
       )}

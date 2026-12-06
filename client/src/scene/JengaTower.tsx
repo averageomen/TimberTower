@@ -21,6 +21,7 @@ import {
   BlockState,
   CompactBlockTuple,
   CoopPlaceRequestPayload,
+  DivineAscensionEffect,
   getHighestOccupiedLayer,
   getValidTopPlacements,
   getZoneCallLayerRange,
@@ -31,14 +32,24 @@ import {
   PlacementSlot,
   PowerUpType,
   Quat,
+  RAPTURE_RISE_DURATION_MS,
+  RaptureState,
   RemoteCoopDragPayload,
   RoomStatus,
   ShimWedgeState,
+  SmiteEffectState,
   Vec3,
   ZoneCallTarget,
 } from '../types';
 import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
-import { BabyOilEffect3D, PlumpPigeonMesh, ShimWedgeMesh } from './AbilityProps3D';
+import {
+  BabyOilEffect3D,
+  DivineAscension3D,
+  PlumpPigeonMesh,
+  RaptureBeam3D,
+  ShimWedgeMesh,
+  SmiteLightning3D,
+} from './AbilityProps3D';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 
@@ -65,6 +76,10 @@ interface JengaTowerProps {
   pigeonLanding?: PigeonLandingState | null;
   discoFeverActive?: boolean;
   babyOilPuddle?: BabyOilPuddleState | null;
+  raptureState?: RaptureState | null;
+  divineInterventionArmed?: boolean;
+  divineAscension?: DivineAscensionEffect | null;
+  smiteEffect?: SmiteEffectState | null;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
@@ -80,6 +95,11 @@ interface JengaTowerProps {
   onApplyPowerUp: (blockId: number) => void;
   onApplyShim?: (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => void;
   onPigeonPoopBlock?: (blockId: number) => void;
+  onHeavenlyDisallow?: (blockId: number) => void;
+  onDivineInterventionTrigger?: (
+    blockId: number,
+    transform: { position: Vec3; quaternion: Quat }
+  ) => void;
   onBlinkPlaceFallback: (blockId: number) => void;
   onKarateFlickComplete: (blockId: number) => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
@@ -536,6 +556,10 @@ function TowerPhysicsContent({
   pigeonLanding = null,
   discoFeverActive = false,
   babyOilPuddle = null,
+  raptureState = null,
+  divineInterventionArmed = false,
+  divineAscension = null,
+  smiteEffect = null,
   mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
@@ -551,6 +575,8 @@ function TowerPhysicsContent({
   onApplyPowerUp,
   onApplyShim,
   onPigeonPoopBlock,
+  onHeavenlyDisallow,
+  onDivineInterventionTrigger,
   onBlinkPlaceFallback,
   onKarateFlickComplete,
   onCoopDragStream,
@@ -578,6 +604,9 @@ function TowerPhysicsContent({
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
   const [dragBlockId, setDragBlockId] = useState<number | null>(null);
   const [stashedBlockId, setStashedBlockId] = useState<number | null>(null);
+  const [raptureReadyId, setRaptureReadyId] = useState<number | null>(null);
+  const raptureStartPerfRef = useRef<number>(0);
+  const prevRaptureIdRef = useRef<number | null>(null);
 
   const dragSessionRef = useRef<DragSession | null>(null);
   const raycasterRef = useRef(new THREE.Raycaster());
@@ -718,6 +747,7 @@ function TowerPhysicsContent({
       if (
         !b.isRemoved &&
         b.id !== pieceOnHandBlockId &&
+        b.id !== raptureState?.blockId &&
         !groupEffortPieceOnHandIds.has(b.id) &&
         b.layer > maxLayer
       ) {
@@ -725,7 +755,7 @@ function TowerPhysicsContent({
       }
     }
     return (maxLayer + 1) * BLOCK_HEIGHT;
-  }, [blocks, pieceOnHandBlockId, groupEffortPieceOnHandIds]);
+  }, [blocks, pieceOnHandBlockId, raptureState?.blockId, groupEffortPieceOnHandIds]);
 
   useEffect(() => {
     collapseReportedRef.current = false;
@@ -746,6 +776,8 @@ function TowerPhysicsContent({
     karateFlickRemovedIdsRef.current.clear();
     setDragBlockId(null);
     setStashedBlockId(null);
+    setRaptureReadyId(null);
+    prevRaptureIdRef.current = null;
     setOrbitEnabled(true);
     setEasyExtractClearedLocally(false);
     setMirageYankStartedAt(null);
@@ -913,6 +945,24 @@ function TowerPhysicsContent({
     setStashedBlockId(pieceOnHandBlockId);
   }, [pieceOnHandBlockId, status, isMyTurn, blocks, stashedBlockId]);
 
+  // Track newly triggered "The Rapture" levitation start so the block rises smoothly through the solid wood
+  useEffect(() => {
+    if (!raptureState) {
+      prevRaptureIdRef.current = null;
+      setRaptureReadyId(null);
+      return;
+    }
+    if (raptureState.id !== prevRaptureIdRef.current) {
+      prevRaptureIdRef.current = raptureState.id;
+      raptureStartPerfRef.current = performance.now();
+      setRaptureReadyId(null);
+      spawnProtectionUntilRef.current = Math.max(
+        spawnProtectionUntilRef.current,
+        performance.now() + RAPTURE_RISE_DURATION_MS + 450
+      );
+    }
+  }, [raptureState]);
+
   // Ensure stashed block state clears cleanly whenever turn resets / times out / transitions out of PLAYING
   useEffect(() => {
     if (status !== 'PLAYING' || activeBlockId === null) {
@@ -1075,9 +1125,64 @@ function TowerPhysicsContent({
     if (status !== 'PLAYING' && status !== 'SETTLING') return;
     collapseReportedRef.current = true;
     pendingPlacementRef.current = null;
+    if (placementWatchdogRef.current !== null) {
+      window.clearTimeout(placementWatchdogRef.current);
+      placementWatchdogRef.current = null;
+    }
     soundEngine.playCollapse();
     onCollapse();
   }, [status, onCollapse]);
+
+  const triggerCollapseOrDivine = useCallback(
+    (fallenBlockId?: number) => {
+      if (collapseReportedRef.current) return;
+      if (status !== 'PLAYING' && status !== 'SETTLING') return;
+      if (
+        divineInterventionArmed &&
+        onDivineInterventionTrigger &&
+        status === 'PLAYING' &&
+        typeof fallenBlockId === 'number'
+      ) {
+        collapseReportedRef.current = true;
+        pendingPlacementRef.current = null;
+        if (placementWatchdogRef.current !== null) {
+          window.clearTimeout(placementWatchdogRef.current);
+          placementWatchdogRef.current = null;
+        }
+        dragSessionRef.current = null;
+        stashedOrientationRef.current = null;
+        setDragBlockId(null);
+        setStashedBlockId(null);
+        setOrbitEnabled(true);
+        soundEngine.stopSlide();
+        const body = getLiveBody(fallenBlockId);
+        const fallback = blocks.find((b) => b.id === fallenBlockId);
+        let pos: Vec3 = fallback ? [...fallback.position] : [0, 0.5, 0];
+        let quat: Quat = fallback ? [...fallback.quaternion] : [0, 0, 0, 1];
+        if (body) {
+          try {
+            const t = body.translation();
+            const r = body.rotation();
+            pos = [t.x, Math.max(0.25, t.y), t.z];
+            quat = [r.x, r.y, r.z, r.w];
+          } catch {
+            // Use fallback
+          }
+        }
+        onDivineInterventionTrigger(fallenBlockId, { position: pos, quaternion: quat });
+        return;
+      }
+      triggerCollapseOnce();
+    },
+    [
+      status,
+      divineInterventionArmed,
+      onDivineInterventionTrigger,
+      getLiveBody,
+      blocks,
+      triggerCollapseOnce,
+    ]
+  );
 
   const buildBlinkCandidates = useCallback(
     (blockId: number) => {
@@ -1542,6 +1647,8 @@ function TowerPhysicsContent({
     dragSessionRef.current = null;
     setDragBlockId(null);
     setStashedBlockId(null);
+    setRaptureReadyId(null);
+    prevRaptureIdRef.current = null;
     setOrbitEnabled(true);
     gl.domElement.style.cursor = 'auto';
 
@@ -1796,7 +1903,8 @@ function TowerPhysicsContent({
   const handlePointerOver = useCallback(
     (blockId: number, _e: ThreeEvent<PointerEvent>) => {
       if (dragSessionRef.current) return;
-      if (!isMyTurn || status !== 'PLAYING') return;
+      const isOffTurnSmite = powerUpTargeting === 'SMITE' && status === 'PLAYING';
+      if ((!isMyTurn && !isOffTurnSmite) || status !== 'PLAYING') return;
 
       setHoveredBlockId(blockId);
       const hoveredBlock = blocks.find((b) => b.id === blockId);
@@ -1804,7 +1912,7 @@ function TowerPhysicsContent({
       if (powerUpTargeting) {
         gl.domElement.style.cursor = 'crosshair';
         soundEngine.playHover(true, hoverMaterial);
-        onHoverBlock(blockId);
+        if (isMyTurn) onHoverBlock(blockId);
         return;
       }
 
@@ -1829,12 +1937,41 @@ function TowerPhysicsContent({
   const handlePointerDown = useCallback(
     (blockId: number, e: ThreeEvent<PointerEvent>) => {
       if (e.button !== 0) return;
-      if (!canActLocally) return;
+      const isOffTurnSmite = powerUpTargeting === 'SMITE' && status === 'PLAYING';
+      if (!canActLocally && !isOffTurnSmite) return;
 
       const clickedBlock = blocks.find((b) => b.id === blockId);
       const clickedMaterial = getBlockSoundMaterial(clickedBlock);
+      const isProtectedHeavenly =
+        (clickedBlock?.heavenlyTurnsRemaining ?? 0) > 0 &&
+        raptureState?.blockId !== blockId;
 
       if (powerUpTargeting) {
+        if (isProtectedHeavenly) {
+          soundEngine.unlock();
+          onHeavenlyDisallow?.(blockId);
+          return;
+        }
+        if (powerUpTargeting === 'SMITE') {
+          if (!clickedBlock || clickedBlock.isRemoved) return;
+          soundEngine.unlock();
+          gl.domElement.style.cursor = 'auto';
+          // Safely detach Superglue joints & body handle before React unmounts the vaporized block
+          for (const [key, joint] of glueJointsRef.current.entries()) {
+            const [aStr, bStr] = key.split('-');
+            if (Number(aStr) === blockId || Number(bStr) === blockId) {
+              try {
+                world.removeImpulseJoint(joint, true);
+              } catch {
+                // Ignore
+              }
+              glueJointsRef.current.delete(key);
+            }
+          }
+          bodyRefs.current.delete(blockId);
+          onApplyPowerUp(blockId);
+          return;
+        }
         if (powerUpTargeting === 'SHIM') {
           if (activeBlockId !== null || !clickedBlock || clickedBlock.isRemoved) {
             soundEngine.playHover(false, clickedMaterial);
@@ -1971,6 +2108,12 @@ function TowerPhysicsContent({
         return;
       }
 
+      if (isProtectedHeavenly) {
+        soundEngine.unlock();
+        onHeavenlyDisallow?.(blockId);
+        return;
+      }
+
       const isResumingStashed = stashedBlockId === blockId;
       if (!isResumingStashed && !canInteractBlock(blockId)) {
         soundEngine.playHover(false, clickedMaterial);
@@ -2049,9 +2192,12 @@ function TowerPhysicsContent({
       validTopSlots,
       activeBlockId,
       activeZoneCall,
+      raptureState?.blockId,
+      world,
       camera,
       onGrabBlock,
       onApplyPowerUp,
+      onHeavenlyDisallow,
     ]
   );
 
@@ -2130,6 +2276,7 @@ function TowerPhysicsContent({
         dragBlockId === blockId ||
         stashedBlockId === blockId ||
         pieceOnHandBlockId === blockId ||
+        raptureState?.blockId === blockId ||
         groupEffortPieceOnHandIds.has(blockId) ||
         karateFlickRef.current?.blockId === blockId ||
         karateFlickRemovedIdsRef.current.has(blockId) ||
@@ -2146,7 +2293,7 @@ function TowerPhysicsContent({
       const hitTable = otherName === 'table-surface';
 
       if (hitFloor || (hitTable && block.layer > 0)) {
-        triggerCollapseOnce();
+        triggerCollapseOrDivine(blockId);
       }
     },
     [
@@ -2154,13 +2301,79 @@ function TowerPhysicsContent({
       dragBlockId,
       stashedBlockId,
       pieceOnHandBlockId,
+      raptureState?.blockId,
       groupEffortPieceOnHandIds,
       blocks,
-      triggerCollapseOnce,
+      triggerCollapseOrDivine,
     ]
   );
 
   useFrame((state, delta) => {
+    // 0. The Rapture: smoothly levitate the chosen block straight up through the solid wood until level with the top layer
+    if (
+      raptureState &&
+      status === 'PLAYING' &&
+      raptureReadyId !== raptureState.id
+    ) {
+      const rapBody = getLiveBody(raptureState.blockId);
+      const elapsed = performance.now() - raptureStartPerfRef.current;
+      const frac = Math.min(1, Math.max(0, elapsed / RAPTURE_RISE_DURATION_MS));
+      const ease = frac < 0.5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
+      const px = THREE.MathUtils.lerp(
+        raptureState.originPos[0],
+        raptureState.targetHoldPos[0],
+        ease
+      );
+      const py = THREE.MathUtils.lerp(
+        raptureState.originPos[1],
+        raptureState.targetHoldPos[1],
+        ease
+      );
+      const pz = THREE.MathUtils.lerp(
+        raptureState.originPos[2],
+        raptureState.targetHoldPos[2],
+        ease
+      );
+      tempQuatA.set(
+        raptureState.targetQuat[0],
+        raptureState.targetQuat[1],
+        raptureState.targetQuat[2],
+        raptureState.targetQuat[3]
+      );
+      if (rapBody) {
+        try {
+          rapBody.setNextKinematicTranslation({ x: px, y: py, z: pz });
+          rapBody.setNextKinematicRotation({
+            x: tempQuatA.x,
+            y: tempQuatA.y,
+            z: tempQuatA.z,
+            w: tempQuatA.w,
+          });
+        } catch {
+          // Ignore disposed handle
+        }
+      }
+      if (frac >= 1) {
+        setRaptureReadyId(raptureState.id);
+        if (isMyTurn) {
+          const topSlot = validTopSlots[0];
+          stashedOrientationRef.current = {
+            blockId: raptureState.blockId,
+            yawSteps: topSlot ? topSlot.layer % 2 : 0,
+            isOnSide: false,
+            hasCustomRotation: false,
+            holdPos: new THREE.Vector3(
+              raptureState.targetHoldPos[0],
+              raptureState.targetHoldPos[1],
+              raptureState.targetHoldPos[2]
+            ),
+            holdQuat: tempQuatA.clone(),
+          };
+          setStashedBlockId(raptureState.blockId);
+        }
+      }
+    }
+
     // 1. Handle active player drag & kinematic/dynamic spring projection
     const session = dragSessionRef.current;
     const canDragNow = isLocalSimulator || (isGroupEffort && canActLocally);
@@ -3169,6 +3382,7 @@ function TowerPhysicsContent({
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
           block.id === pieceOnHandBlockId ||
+          block.id === raptureState?.blockId ||
           groupEffortPieceOnHandIds.has(block.id) ||
           heldByRemoteCoop ||
           karateFlickRef.current?.blockId === block.id ||
@@ -3198,7 +3412,7 @@ function TowerPhysicsContent({
           (block.layer > 0 && t.y < BLOCK_HEIGHT * 0.68) ||
           (radial > 2.8 && t.y < nominalY - 1.6)
         ) {
-          triggerCollapseOnce();
+          triggerCollapseOrDivine(block.id);
           break;
         }
       }
@@ -3405,7 +3619,11 @@ function TowerPhysicsContent({
             if (!onPigeonPoopBlock) return;
             const { highestLayer } = getHighestOccupiedLayer(blocks);
             const topCandidates = blocks.filter(
-              (b) => !b.isRemoved && b.layer >= Math.max(0, highestLayer - 1) && !b.isPooped
+              (b) =>
+                !b.isRemoved &&
+                b.layer >= Math.max(0, highestLayer - 1) &&
+                !b.isPooped &&
+                !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
             );
             let bestId: number | null = null;
             let bestDist = Infinity;
@@ -3431,6 +3649,29 @@ function TowerPhysicsContent({
         <BabyOilEffect3D
           key={`${matchResetVersion}-babyoil-${babyOilPuddle.id}`}
           puddle={babyOilPuddle}
+          towerTopY={towerTopY}
+        />
+      )}
+
+      {raptureState && status === 'PLAYING' && (
+        <RaptureBeam3D
+          key={`${matchResetVersion}-rapture-${raptureState.id}`}
+          rapture={raptureState}
+          towerTopY={towerTopY}
+        />
+      )}
+
+      {divineAscension && (status === 'PLAYING' || status === 'SETTLING') && (
+        <DivineAscension3D
+          key={`ascend-${divineAscension.id}`}
+          ascension={divineAscension}
+        />
+      )}
+
+      {smiteEffect && (status === 'PLAYING' || status === 'SETTLING') && (
+        <SmiteLightning3D
+          key={`smite-${smiteEffect.id}`}
+          smite={smiteEffect}
           towerTopY={towerTopY}
         />
       )}
@@ -3468,7 +3709,11 @@ function TowerPhysicsContent({
       )}
 
       {(() => {
-        const isTargeting = Boolean(powerUpTargeting && isMyTurn && status === 'PLAYING');
+        const isTargeting = Boolean(
+          powerUpTargeting &&
+            status === 'PLAYING' &&
+            (isMyTurn || powerUpTargeting === 'SMITE')
+        );
         const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
         const maxLegalLayer =
           countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
@@ -3499,7 +3744,9 @@ function TowerPhysicsContent({
           .filter((block) => !block.isRemoved)
           .map((block) => {
           const isHovered =
-            isMyTurn && status === 'PLAYING' && hoveredBlockId === block.id;
+            status === 'PLAYING' &&
+            (isMyTurn || powerUpTargeting === 'SMITE') &&
+            hoveredBlockId === block.id;
           const isIllegalHover =
             !isTargeting &&
             isHovered &&
@@ -3531,6 +3778,20 @@ function TowerPhysicsContent({
             powerUpTargeting === 'ICE_BLOCK' ? selectedIceBlockIds.indexOf(block.id) + 1 : 0;
           const isOiledHere = Boolean(babyOilPuddle) && block.layer >= highestLayer;
 
+          const isRaptureRisingHere = Boolean(
+            raptureState &&
+              raptureState.blockId === block.id &&
+              raptureReadyId !== raptureState.id &&
+              status === 'PLAYING'
+          );
+          const isRaptureReadyHere = Boolean(
+            raptureState &&
+              raptureState.blockId === block.id &&
+              raptureReadyId === raptureState.id &&
+              dragBlockId !== block.id &&
+              status === 'PLAYING'
+          );
+
           return (
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
@@ -3545,6 +3806,8 @@ function TowerPhysicsContent({
                 dragBlockId !== block.id &&
                 status === 'PLAYING'
               }
+              isRaptureRising={isRaptureRisingHere}
+              isRaptureReady={isRaptureReadyHere}
               iceSelectIndex={iceSelPos}
               isOiledTopLayer={isOiledHere}
               isHovered={isLegalHover}

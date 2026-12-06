@@ -20,6 +20,7 @@ import { DebuffWheelModal } from './DebuffWheelModal';
 import { copyToClipboard } from './Lobby';
 import {
   ChatMessage,
+  DramaticBannerState,
   findEmptyGapSlot,
   GameMode,
   getActiveBlockingAbilityLabel,
@@ -49,6 +50,7 @@ interface GameHUDProps {
   powerUpTargeting: PowerUpType | null;
   selectedIceBlockIds: readonly number[];
   loosestPingActive?: boolean;
+  dramaticBanner?: DramaticBannerState | null;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
   onToggleMute: () => void;
@@ -72,6 +74,7 @@ export function GameHUD({
   powerUpTargeting,
   selectedIceBlockIds,
   loosestPingActive = false,
+  dramaticBanner = null,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
   onToggleMute,
@@ -482,25 +485,27 @@ export function GameHUD({
 
             {roomState.status === 'PLAYING' && (
               <div className="mt-1.5 text-[11px] text-stone-400">
-                {((isGroupEffort
-                  ? myGroupState?.pieceOnHandBlockId
-                  : roomState.pieceOnHandBlockId) !== null &&
-                  (isGroupEffort
-                    ? myGroupState?.pieceOnHandBlockId
-                    : roomState.pieceOnHandBlockId) !== undefined &&
-                  isMyTurn)
-                  ? '🖐️ Extra piece floating in mid-air — click & drag it onto the tower! (R: Rotate • F: Flip)'
-                  : myActiveBlockId !== null
-                    ? `Block #${myActiveBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
-                    : isGroupEffort
-                      ? myGroupState?.completedRound
-                        ? 'Teammates are still stacking their blocks...'
-                        : 'Pull & stack a block together — if anyone fails, everyone loses!'
-                      : isMyTurn
-                        ? roomState.activeTurnZoneCall
-                          ? `🎯 Zone Call: Pull ONLY from the ${roomState.activeTurnZoneCall.toLowerCase()} third!`
-                          : 'Pull any block below the top layer'
-                        : 'Watch your opponent move'}
+                {roomState.raptureState && isMyTurn
+                  ? '✨ Heavenly beam levitating your block to the top — click & place it once it arrives! (Protected 10 turns)'
+                  : ((isGroupEffort
+                      ? myGroupState?.pieceOnHandBlockId
+                      : roomState.pieceOnHandBlockId) !== null &&
+                      (isGroupEffort
+                        ? myGroupState?.pieceOnHandBlockId
+                        : roomState.pieceOnHandBlockId) !== undefined &&
+                      isMyTurn)
+                    ? '🖐️ Extra piece floating in mid-air — click & drag it onto the tower! (R: Rotate • F: Flip)'
+                    : myActiveBlockId !== null
+                      ? `Block #${myActiveBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
+                      : isGroupEffort
+                        ? myGroupState?.completedRound
+                          ? 'Teammates are still stacking their blocks...'
+                          : 'Pull & stack a block together — if anyone fails, everyone loses!'
+                        : isMyTurn
+                          ? roomState.activeTurnZoneCall
+                            ? `🎯 Zone Call: Pull ONLY from the ${roomState.activeTurnZoneCall.toLowerCase()} third!`
+                            : 'Pull any block below the top layer'
+                          : 'Watch your opponent move'}
               </div>
             )}
 
@@ -549,6 +554,8 @@ export function GameHUD({
                 roomState.bouncyCastleArmed ||
                 roomState.pigeonLanding ||
                 roomState.babyOilPuddle ||
+                roomState.raptureState ||
+                roomState.divineIntervention ||
                 roomState.easyExtractActive ||
                 roomState.blinkPlaceArmed ||
                 roomState.nextTurnLeadBlock ||
@@ -565,6 +572,16 @@ export function GameHUD({
                         🖐️ Piece on Hand Ready!
                       </span>
                     )}
+                  {roomState.raptureState && (
+                    <span className="animate-pulse rounded-lg border border-amber-300/90 bg-amber-950/90 px-2 py-0.5 text-[10px] font-bold text-amber-100 shadow shadow-amber-400/30">
+                      ✨ The Rapture Active!
+                    </span>
+                  )}
+                  {roomState.divineIntervention && (
+                    <span className="animate-pulse rounded-lg border border-sky-300/90 bg-sky-950/90 px-2 py-0.5 text-[10px] font-bold text-amber-100 shadow shadow-sky-400/30">
+                      😇 Divine Intervention Armed
+                    </span>
+                  )}
                   {pullsRemaining > 1 && (
                     <span className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/75 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
                       ✌️ Double Pull ({pullsRemaining} blocks left)
@@ -751,6 +768,45 @@ export function GameHUD({
         </div>
       )}
 
+      {/* Center Overlay: Dramatic Heavenly / Divine / Smite Banner */}
+      {dramaticBanner && roomState.status !== 'GAME_OVER' && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center px-6">
+          <div
+            className={`max-w-2xl animate-bounce rounded-3xl border-2 px-8 py-6 text-center shadow-2xl backdrop-blur-md ${
+              dramaticBanner.tone === 'HEAVENLY'
+                ? 'border-amber-300/95 bg-gradient-to-b from-amber-950/95 via-yellow-950/90 to-stone-950/95 shadow-amber-400/40'
+                : dramaticBanner.tone === 'DIVINE'
+                  ? 'border-sky-300/95 bg-gradient-to-b from-sky-950/95 via-indigo-950/90 to-amber-950/95 shadow-sky-300/40'
+                  : 'border-cyan-300/95 bg-gradient-to-b from-cyan-950/95 via-slate-950/95 to-indigo-950/95 shadow-cyan-400/40'
+            }`}
+          >
+            <div
+              className={`text-xs font-extrabold uppercase tracking-[0.28em] ${
+                dramaticBanner.tone === 'HEAVENLY'
+                  ? 'text-amber-300'
+                  : dramaticBanner.tone === 'DIVINE'
+                    ? 'text-sky-200'
+                    : 'text-cyan-300'
+              }`}
+            >
+              {dramaticBanner.tone === 'HEAVENLY'
+                ? '✨ Heavenly Decree ✨'
+                : dramaticBanner.tone === 'DIVINE'
+                  ? '😇 Divine Intervention 😇'
+                  : '⚡ Smite Reversal ⚡'}
+            </div>
+            <div className="mt-2 text-3xl font-black tracking-tight text-white drop-shadow-[0_3px_14px_rgba(253,224,71,0.55)] sm:text-4xl">
+              {dramaticBanner.title}
+            </div>
+            {dramaticBanner.subtitle && (
+              <div className="mt-2 text-sm font-semibold text-amber-100/90">
+                {dramaticBanner.subtitle}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Center Overlay: Elimination Blast Alert */}
       {eliminationBanner &&
         roomState.status !== 'GAME_OVER' &&
@@ -843,7 +899,9 @@ export function GameHUD({
                   myPowerUp === 'SPEEDRUN_WAGER' ||
                   myPowerUp === 'LOOSEST_PING' ||
                   myPowerUp === 'SHIM' ||
-                  myPowerUp === 'PIECE_ON_HAND') &&
+                  myPowerUp === 'PIECE_ON_HAND' ||
+                  myPowerUp === 'THE_RAPTURE' ||
+                  (myPowerUp === 'DIVINE_INTERVENTION' && isMyTurn)) &&
                 myActiveBlockId !== null;
               const needsEmptyGap =
                 myPowerUp === 'MIRAGE_BLOCK' &&
@@ -853,7 +911,10 @@ export function GameHUD({
                 (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
               const isOpponentTurnOnly = myPowerUp === 'BABY_OIL';
               const isAnyTurnAbility =
-                myPowerUp === 'PIGEON_LANDING' || myPowerUp === 'DISCO_FEVER';
+                myPowerUp === 'PIGEON_LANDING' ||
+                myPowerUp === 'DISCO_FEVER' ||
+                myPowerUp === 'DIVINE_INTERVENTION' ||
+                myPowerUp === 'SMITE';
               const canActivateNow =
                 roomState.status === 'PLAYING' &&
                 (isOpponentTurnOnly
@@ -872,7 +933,9 @@ export function GameHUD({
                 ICE_BLOCK_MAX_TARGETS,
                 Math.max(
                   1,
-                  roomState.blocks.filter((b) => !b.isRemoved && b.effect !== 'ICE').length
+                  roomState.blocks.filter(
+                    (b) => !b.isRemoved && b.effect !== 'ICE' && (b.heavenlyTurnsRemaining ?? 0) <= 0
+                  ).length
                 )
               );
               return (

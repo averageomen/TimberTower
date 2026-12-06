@@ -22,6 +22,7 @@ import {
   CustomGameConfig,
   DEFAULT_POWER_UP_SPAWN_RATE,
   DISCO_FEVER_DURATION_MS,
+  DramaticBannerState,
   findEmptyGapSlot,
   findLoosestSafestBlock,
   GamePresetMode,
@@ -33,6 +34,7 @@ import {
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
   GROUP_EFFORT_WHEEL_DURATION_MS,
+  HEAVENLY_BLOCK_TURNS,
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
@@ -50,6 +52,7 @@ import {
   SETTLING_DURATION_MS,
   ShimWedgeState,
   SHOT_CLOCK_TURN_DURATION_MS,
+  SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
@@ -77,6 +80,11 @@ const CLEAR_TURN_ABILITIES = {
   discoFever: null,
   babyOilPuddle: null,
   loosestPing: null,
+  raptureState: null,
+  divineIntervention: null,
+  divineAscension: null,
+  smiteEffect: null,
+  dramaticBanner: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
@@ -142,6 +150,7 @@ export interface SupabaseRoomCallbacks {
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
+  onDramaticBanner?: (banner: DramaticBannerState) => void;
   onError: (message: string) => void;
   onUpdateRequired?: (info: { minVersion: string; currentVersion: string }) => void;
 }
@@ -899,6 +908,9 @@ class SupabaseRoomController {
       blinkPlaceArmed: false,
       pigeonLanding: null,
       babyOilPuddle: nextBabyOil,
+      raptureState: null,
+      divineIntervention: null,
+      smiteEffect: null,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
@@ -1385,6 +1397,11 @@ class SupabaseRoomController {
           this.callbacks?.onSoundEvent(payload as GlobalSoundEvent);
         }
       })
+      .on('broadcast', { event: 'banner:show' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onDramaticBanner?.(payload as DramaticBannerState);
+        }
+      })
       .on('broadcast', { event: 'coop:drag' }, ({ payload }) => {
         if (payload && this.isCoordinator()) {
           this.callbacks?.onCoopDrag?.(payload as RemoteCoopDragPayload);
@@ -1537,6 +1554,24 @@ class SupabaseRoomController {
     if ((incoming.loosestPing?.startedAt ?? null) !== (local.loosestPing?.startedAt ?? null)) {
       return true;
     }
+    if ((incoming.raptureState?.id ?? null) !== (local.raptureState?.id ?? null)) {
+      return true;
+    }
+    if (
+      (incoming.divineIntervention?.armedByPlayerId ?? null) !==
+      (local.divineIntervention?.armedByPlayerId ?? null)
+    ) {
+      return true;
+    }
+    if ((incoming.divineAscension?.id ?? null) !== (local.divineAscension?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.smiteEffect?.id ?? null) !== (local.smiteEffect?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.dramaticBanner?.id ?? null) !== (local.dramaticBanner?.id ?? null)) {
+      return true;
+    }
     if (incoming.blocks.length !== local.blocks.length) return true;
     if (
       incoming.blocks.some(
@@ -1550,7 +1585,8 @@ class SupabaseRoomController {
           Boolean(b.isHeavy) !== Boolean(local.blocks[i]?.isHeavy) ||
           Boolean(b.isGlued) !== Boolean(local.blocks[i]?.isGlued) ||
           Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy) ||
-          Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped)
+          Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped) ||
+          (b.heavenlyTurnsRemaining ?? 0) !== (local.blocks[i]?.heavenlyTurnsRemaining ?? 0)
       )
     ) {
       return true;
@@ -2587,6 +2623,16 @@ class SupabaseRoomController {
     });
   }
 
+  public broadcastDramaticBanner(banner: DramaticBannerState): void {
+    this.callbacks?.onDramaticBanner?.(banner);
+    if (!this.channel || !this.roomState) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'banner:show',
+      payload: banner,
+    });
+  }
+
   public grabBlock(blockId: number, committed: boolean): void {
     if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
 
@@ -2647,6 +2693,30 @@ class SupabaseRoomController {
         type: 'broadcast',
         event: 'block:grabbed',
         payload: { blockId, playerId: this.clientId, committed: true },
+      });
+      return;
+    }
+
+    // A block levitated via "The Rapture" is already committed for the activating player to place on top
+    if (this.roomState.raptureState?.blockId === blockId) {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'block:grabbed',
+        payload: { blockId, playerId: this.clientId, committed: true },
+      });
+      return;
+    }
+
+    const clickedBlock = this.roomState.blocks.find((b) => b.id === blockId);
+    if ((clickedBlock?.heavenlyTurnsRemaining ?? 0) > 0) {
+      soundEngine.playHeavenlyDisallow(true);
+      this.broadcastDramaticBanner({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        title: 'The heavens disallow this',
+        subtitle: `Block #${blockId + 1} is protected by heavenly light (${clickedBlock?.heavenlyTurnsRemaining ?? 1} turns left)!`,
+        tone: 'HEAVENLY',
+        createdAt: this.getServerNow(),
+        durationMs: 2800,
       });
       return;
     }
@@ -2992,11 +3062,174 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'DIVINE_INTERVENTION') {
+      if (isMyTurn && this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError(
+          'Divine Intervention can only be activated before pulling a block on your turn.'
+        );
+        return;
+      }
+      const nextPlayers = this.roomState.players.map((p, idx) =>
+        idx === meIdx ? { ...p, powerUp: null } : p
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        divineIntervention: {
+          armedByPlayerId: me.id,
+          armedByName: me.name,
+          activatedOnOpponentTurn: !isMyTurn,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('DIVINE_INTERVENTION', true);
+      await this.broadcastSystemChat(
+        isMyTurn
+          ? `😇 DIVINE INTERVENTION! ${me.name} blessed this turn — any fallen block will ascend to heaven & be replaced!`
+          : `😇 DIVINE INTERVENTION! ${me.name} watches over ${active?.name ?? 'this turn'} from above!`,
+        '😇'
+      );
+      return;
+    }
+
+    if (powerUp === 'SMITE') {
+      if (typeof blockId !== 'number') return;
+      const smiteTarget = this.roomState.blocks.find((b) => b.id === blockId);
+      if (!smiteTarget || smiteTarget.isRemoved) return;
+      if ((smiteTarget.heavenlyTurnsRemaining ?? 0) > 0) {
+        soundEngine.playHeavenlyDisallow(true);
+        this.broadcastDramaticBanner({
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          title: 'The heavens disallow this',
+          subtitle: `Block #${blockId + 1} is protected by heavenly light (${smiteTarget.heavenlyTurnsRemaining} turns left)!`,
+          tone: 'HEAVENLY',
+          createdAt: this.getServerNow(),
+          durationMs: 2800,
+        });
+        return;
+      }
+      const serverNow = this.getServerNow();
+      const nextPlayers = this.roomState.players.map((p, idx) =>
+        idx === meIdx ? { ...p, powerUp: null } : p
+      );
+      const nextBlocks = this.roomState.blocks.map((b) =>
+        b.id === blockId
+          ? {
+              ...b,
+              isRemoved: true,
+              effect: null,
+              burnTurnsRemaining: null,
+              hasMysteryPowerUp: false,
+            }
+          : b
+      );
+      const smitedWasActive = this.roomState.activeBlockId === blockId;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        blocks: nextBlocks,
+        activeBlockId: smitedWasActive ? null : this.roomState.activeBlockId,
+        pieceOnHandBlockId:
+          this.roomState.pieceOnHandBlockId === blockId
+            ? null
+            : this.roomState.pieceOnHandBlockId ?? null,
+        raptureState:
+          this.roomState.raptureState?.blockId === blockId
+            ? null
+            : this.roomState.raptureState ?? null,
+        burningBlock:
+          this.roomState.burningBlock?.blockId === blockId
+            ? null
+            : this.roomState.burningBlock ?? null,
+        smiteEffect: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          blockId,
+          position: [...smiteTarget.position],
+          triggeredAt: serverNow,
+          activatedOnOpponentTurn: !isMyTurn,
+          protectionExpiresAt: serverNow + SMITE_PROTECTION_DURATION_MS,
+          triggeredByName: me.name,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('SMITE', true);
+      await this.broadcastSystemChat(
+        `⚡ SMITE! ${me.name} called down lightning and vaporized Block #${blockId + 1} into ash!`,
+        '⚡'
+      );
+      return;
+    }
+
     if (!isMyTurn) return;
 
     const nextPlayers = this.roomState.players.map((p, idx) =>
       idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: null } : p
     );
+
+    if (powerUp === 'THE_RAPTURE') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('The Rapture can only be used before pulling a block.');
+        return;
+      }
+      const candidates = this.roomState.blocks.filter((b) =>
+        isBlockSelectable(
+          this.roomState!.blocks,
+          b.id,
+          this.roomState!.activeTurnZoneCall ?? null
+        )
+      );
+      if (candidates.length === 0) {
+        this.callbacks?.onError('No eligible block available for The Rapture!');
+        return;
+      }
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      const topSlot = getValidTopPlacements(this.roomState.blocks, chosen.id)[0];
+      const serverNow = this.getServerNow();
+      const targetHoldPos: Vec3 = [
+        chosen.position[0],
+        topSlot.position[1] + 0.9,
+        chosen.position[2],
+      ];
+      const nextBlocks = this.roomState.blocks.map((b) =>
+        b.id === chosen.id
+          ? {
+              ...b,
+              heavenlyTurnsRemaining: HEAVENLY_BLOCK_TURNS + 1,
+              effect: null,
+              burnTurnsRemaining: null,
+              hasMysteryPowerUp: false,
+            }
+          : b
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        activeBlockId: chosen.id,
+        blocks: nextBlocks,
+        raptureState: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          blockId: chosen.id,
+          ownerId: active.id,
+          startedAt: serverNow,
+          originPos: [...chosen.position],
+          targetHoldPos,
+          targetQuat: [...topSlot.quaternion],
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('THE_RAPTURE', true);
+      await this.broadcastSystemChat(
+        `✨ THE RAPTURE! A beam of heavenly light lifted Block #${chosen.id + 1} straight to the top — protected for ${HEAVENLY_BLOCK_TURNS} turns!`,
+        '✨'
+      );
+      return;
+    }
 
     if (powerUp === 'LOOSEST_PING') {
       if (this.roomState.activeBlockId !== null) {
@@ -3374,6 +3607,18 @@ class SupabaseRoomController {
       if (typeof blockId !== 'number') return;
       const flickTarget = this.roomState.blocks.find((b) => b.id === blockId);
       if (!flickTarget || flickTarget.isRemoved) return;
+      if ((flickTarget.heavenlyTurnsRemaining ?? 0) > 0) {
+        soundEngine.playHeavenlyDisallow(true);
+        this.broadcastDramaticBanner({
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          title: 'The heavens disallow this',
+          subtitle: `Block #${blockId + 1} is protected by heavenly light (${flickTarget.heavenlyTurnsRemaining} turns left)!`,
+          tone: 'HEAVENLY',
+          createdAt: this.getServerNow(),
+          durationMs: 2800,
+        });
+        return;
+      }
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
@@ -3401,7 +3646,7 @@ class SupabaseRoomController {
       .slice(0, ICE_BLOCK_MAX_TARGETS)
       .filter((id) => {
         const b = this.roomState?.blocks.find((blk) => blk.id === id);
-        return Boolean(b && !b.isRemoved);
+        return Boolean(b && !b.isRemoved && (b.heavenlyTurnsRemaining ?? 0) <= 0);
       });
     if (validTargetIds.length === 0) return;
     const targetIdSet = new Set(validTargetIds);
@@ -3551,6 +3796,7 @@ class SupabaseRoomController {
       settlingStartedAt: this.getServerNow(),
       activeBlockId: null,
       pieceOnHandBlockId: null,
+      raptureState: null,
       burningBlock: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
@@ -3672,6 +3918,9 @@ class SupabaseRoomController {
       blinkPlaceArmed: false,
       pigeonLanding: null,
       babyOilPuddle: nextBabyOil,
+      raptureState: null,
+      divineIntervention: null,
+      smiteEffect: null,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
@@ -3690,6 +3939,106 @@ class SupabaseRoomController {
     await this.broadcastSystemChat(
       `⚡ Blink Place couldn't fit Block #${blockId + 1} after 5 tries — returned to original spot & skipped to next turn!`,
       '⚡'
+    );
+  }
+
+  public async triggerDivineIntervention(
+    fallenBlockId: number,
+    transform: { position: Vec3; quaternion: Quat }
+  ): Promise<void> {
+    if (!this.roomState || !this.roomState.divineIntervention) return;
+    if (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING') return;
+    if (Date.now() - this.lastRestoreOrCollapseAt < 1200) return;
+
+    this.lastRestoreOrCollapseAt = Date.now();
+    const serverNow = this.getServerNow();
+    const di = this.roomState.divineIntervention;
+
+    const baseStable = sanitizeStableBlocks(
+      this.roomState.lastStableBlocks.length > 0
+        ? this.roomState.lastStableBlocks
+        : this.roomState.blocks,
+      this.roomState.lastStableBlocks
+    );
+    const afterAscension = baseStable.map((b) =>
+      b.id === fallenBlockId
+        ? {
+            ...b,
+            isRemoved: true,
+            effect: null,
+            burnTurnsRemaining: null,
+            hasMysteryPowerUp: false,
+          }
+        : b
+    );
+    const gapSlot = findEmptyGapSlot(afterAscension, getActiveMirageBlocks(this.roomState));
+    const spawnSlot = gapSlot ?? getValidTopPlacements(afterAscension)[0];
+    const newBlockId =
+      afterAscension.reduce((max, b) => Math.max(max, b.id), -1) + 1;
+    const replacementBlock: BlockState = {
+      id: newBlockId,
+      layer: spawnSlot.layer,
+      slot: spawnSlot.slot,
+      position: [...spawnSlot.position],
+      quaternion: [...spawnSlot.quaternion],
+      isRemoved: false,
+      hasMysteryPowerUp: false,
+      effect: null,
+      burnTurnsRemaining: null,
+      isHeavy: false,
+      isGlued: false,
+      gluedToBlockIds: [],
+      isBouncy: false,
+      isPooped: false,
+      heavenlyTurnsRemaining: null,
+    };
+    const nextBlocks = [...afterAscension, replacementBlock];
+
+    const bannerTitle = di.activatedOnOpponentTurn
+      ? "Another player didn't let this happen on their watch"
+      : 'Divine Intervention!';
+    const bannerSubtitle = di.activatedOnOpponentTurn
+      ? `${di.armedByName} saved the fallen block — it ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`
+      : `The fallen block ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`;
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      status: 'PLAYING',
+      settlingStartedAt: null,
+      activeBlockId: null,
+      pieceOnHandBlockId: null,
+      raptureState: null,
+      burningBlock: null,
+      divineIntervention: null,
+      smiteEffect: null,
+      divineAscension: {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        position: [...transform.position],
+        quaternion: [...transform.quaternion],
+        spawnedAt: serverNow,
+      },
+      dramaticBanner: {
+        id: Date.now() + Math.floor(Math.random() * 1000) + 1,
+        title: bannerTitle,
+        subtitle: bannerSubtitle,
+        tone: 'DIVINE',
+        createdAt: serverNow,
+        durationMs: 3800,
+      },
+      blocks: cloneBlocks(nextBlocks),
+      lastStableBlocks: cloneBlocks(nextBlocks),
+      towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+      lastEliminatedPlayerId: null,
+      lastEliminatedAt: null,
+    };
+
+    await this.commitAndBroadcastState(nextState);
+    soundEngine.playAbility('DIVINE_INTERVENTION', true);
+    await this.broadcastSystemChat(
+      di.activatedOnOpponentTurn
+        ? `😇 "Another player didn't let this happen on their watch" — ${di.armedByName}'s Divine Intervention ascended the fallen block & spawned a replacement in Row #${spawnSlot.layer + 1}!`
+        : `😇 DIVINE INTERVENTION! The fallen block ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`,
+      '😇'
     );
   }
 
@@ -3721,6 +4070,52 @@ class SupabaseRoomController {
         overrideReasonText ||
           `💥 TIMBER! The tower collapsed in Round ${this.roomState.groupEffort.roundNumber} — Group Effort over!`,
         '💥'
+      );
+      return;
+    }
+
+    // If an opponent-turn Smite caused the tower to fall, restore the tower to before the fall!
+    if (
+      this.roomState.smiteEffect?.activatedOnOpponentTurn &&
+      this.getServerNow() <= this.roomState.smiteEffect.protectionExpiresAt
+    ) {
+      this.lastRestoreOrCollapseAt = Date.now();
+      const serverNow = this.getServerNow();
+      const smiteBy = this.roomState.smiteEffect.triggeredByName;
+      const restored = sanitizeStableBlocks(
+        this.roomState.lastStableBlocks.length > 0
+          ? this.roomState.lastStableBlocks
+          : this.roomState.blocks,
+        this.roomState.lastStableBlocks
+      );
+      const restoredState: RoomState = {
+        ...this.roomState,
+        status: 'PLAYING',
+        settlingStartedAt: null,
+        activeBlockId: null,
+        pieceOnHandBlockId: null,
+        raptureState: null,
+        burningBlock: null,
+        smiteEffect: null,
+        blocks: cloneBlocks(restored),
+        lastStableBlocks: cloneBlocks(restored),
+        towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+        dramaticBanner: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          title: 'This shall not happen',
+          subtitle: `Tower restored to before ${smiteBy}'s opponent-turn Smite caused the fall!`,
+          tone: 'SMITE',
+          createdAt: serverNow,
+          durationMs: 3600,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(restoredState);
+      soundEngine.playHeavenlyDisallow(true);
+      await this.broadcastSystemChat(
+        `⚡ "This shall not happen" — Tower restored after ${smiteBy}'s opponent-turn Smite toppled it!`,
+        '⚡'
       );
       return;
     }

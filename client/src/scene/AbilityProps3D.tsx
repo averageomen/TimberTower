@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Html, Sparkles } from '@react-three/drei';
+import { Html, RoundedBox, Sparkles } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
-import { BabyOilPuddleState, PigeonLandingState, ShimWedgeState } from '../types';
+import {
+  BabyOilPuddleState,
+  BLOCK_HEIGHT,
+  BLOCK_LENGTH,
+  BLOCK_WIDTH,
+  DivineAscensionEffect,
+  PigeonLandingState,
+  Quat,
+  RaptureState,
+  ShimWedgeState,
+  SmiteEffectState,
+  Vec3,
+} from '../types';
 
 export function ShimWedgeMesh({ wedge }: { wedge: ShimWedgeState }) {
   const wedgeGeo = useMemo(() => {
@@ -582,6 +594,330 @@ export function BabyOilEffect3D({
             🛢️ BABY OIL SLICK!
           </div>
         </Html>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * The Rapture 3D Heavenly Light Beam:
+ * Shines a tall column of radiant golden-white light straight down from the ceiling onto the raptured block.
+ */
+export function RaptureBeam3D({
+  rapture,
+  towerTopY,
+}: {
+  rapture: RaptureState;
+  towerTopY: number;
+}) {
+  const outerRef = useRef<THREE.Mesh>(null);
+  const innerRef = useRef<THREE.Mesh>(null);
+  const haloRef = useRef<THREE.Mesh>(null);
+  const beamHeight = towerTopY + 34;
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const pulse = 1 + Math.sin(t * 5.2) * 0.08;
+    if (outerRef.current) {
+      outerRef.current.scale.set(pulse, 1, pulse);
+      outerRef.current.rotation.y = t * 0.45;
+    }
+    if (innerRef.current) {
+      innerRef.current.scale.set(0.92 + Math.sin(t * 8.1) * 0.1, 1, 0.92 + Math.sin(t * 8.1) * 0.1);
+    }
+    if (haloRef.current) {
+      haloRef.current.rotation.z = t * 1.1;
+    }
+  });
+
+  return (
+    <group position={[rapture.originPos[0], 0, rapture.originPos[2]]}>
+      {/* Wide golden heavenly light cone */}
+      <mesh ref={outerRef} position={[0, beamHeight / 2, 0]} raycast={() => null}>
+        <cylinderGeometry args={[1.35, 2.55, beamHeight, 24, 1, true]} />
+        <meshBasicMaterial
+          color="#fef08a"
+          transparent
+          opacity={0.22}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Bright radiant white-gold core */}
+      <mesh ref={innerRef} position={[0, beamHeight / 2, 0]} raycast={() => null}>
+        <cylinderGeometry args={[0.55, 1.15, beamHeight, 20, 1, true]} />
+        <meshBasicMaterial
+          color="#fffbeb"
+          transparent
+          opacity={0.34}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Radiant overhead halo ring */}
+      <mesh
+        ref={haloRef}
+        position={[0, rapture.targetHoldPos[1] + 1.05, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[1.65, 0.09, 12, 36]} />
+        <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+      </mesh>
+      <pointLight
+        position={[0, rapture.targetHoldPos[1] + 1.2, 0]}
+        color="#fef08a"
+        intensity={26}
+        distance={16}
+      />
+      <Sparkles
+        count={36}
+        scale={[3.2, Math.max(12, towerTopY + 4), 3.2]}
+        position={[0, towerTopY * 0.6 + 2, 0]}
+        size={3.4}
+        speed={1.25}
+        color="#fef08a"
+      />
+    </group>
+  );
+}
+
+/**
+ * Divine Intervention 3D Ascension:
+ * Places a glowing golden halo over the falling block and slowly levitates & fades it into heaven.
+ */
+export function DivineAscension3D({
+  ascension,
+}: {
+  ascension: DivineAscensionEffect;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const blockMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const haloMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const beamMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const spawnedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(ascension.id);
+
+  useEffect(() => {
+    if (ascension.id !== prevIdRef.current) {
+      prevIdRef.current = ascension.id;
+      spawnedPerfRef.current = performance.now();
+    }
+  }, [ascension.id]);
+
+  useFrame(({ clock }) => {
+    const ageSec = (performance.now() - spawnedPerfRef.current) / 1000;
+    const duration = 2.8;
+    const frac = Math.min(1, ageSec / duration);
+    if (groupRef.current) {
+      groupRef.current.visible = frac < 1;
+      const liftY = Math.pow(frac, 1.25) * 9.5;
+      groupRef.current.position.set(
+        ascension.position[0],
+        ascension.position[1] + liftY,
+        ascension.position[2]
+      );
+      groupRef.current.rotation.y = Math.sin(clock.elapsedTime * 2.2) * 0.25;
+    }
+    const alpha = Math.max(0, 1 - Math.pow(frac, 1.45));
+    if (blockMatRef.current) {
+      blockMatRef.current.opacity = alpha * 0.92;
+    }
+    if (haloMatRef.current) {
+      haloMatRef.current.opacity = alpha;
+    }
+    if (beamMatRef.current) {
+      beamMatRef.current.opacity = alpha * 0.26;
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={ascension.position}>
+      {/* Soft heavenly shaft around ascending block */}
+      <mesh position={[0, 5.5, 0]} raycast={() => null}>
+        <cylinderGeometry args={[0.9, 1.75, 14, 18, 1, true]} />
+        <meshBasicMaterial
+          ref={beamMatRef}
+          color="#fef08a"
+          transparent
+          opacity={0.26}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Glowing Golden Halo above the ascending block */}
+      <mesh position={[0, 0.82, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+        <torusGeometry args={[1.05, 0.085, 12, 32]} />
+        <meshBasicMaterial
+          ref={haloMatRef}
+          color="#fde047"
+          transparent
+          opacity={1}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Ascending translucent golden block */}
+      <group quaternion={ascension.quaternion}>
+        <RoundedBox args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]} radius={0.04} smoothness={2} raycast={() => null}>
+          <meshStandardMaterial
+            ref={blockMatRef}
+            color="#fef9c3"
+            emissive="#facc15"
+            emissiveIntensity={0.85}
+            transparent
+            opacity={0.92}
+            roughness={0.2}
+          />
+        </RoundedBox>
+      </group>
+      <Sparkles count={22} scale={[3.2, 2.2, 3.2]} size={3.2} speed={0.8} color="#fef08a" />
+    </group>
+  );
+}
+
+/**
+ * Smite 3D Pinpoint Lightning Strike + Puff of Ash:
+ * Fires a jagged miniature lightning bolt onto the targeted block and vaporizes it into an expanding ash cloud.
+ */
+export function SmiteLightning3D({
+  smite,
+  towerTopY,
+}: {
+  smite: SmiteEffectState;
+  towerTopY: number;
+}) {
+  const boltGroupRef = useRef<THREE.Group>(null);
+  const ashGroupRef = useRef<THREE.Group>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
+  const spawnedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(smite.id);
+
+  useEffect(() => {
+    if (smite.id !== prevIdRef.current) {
+      prevIdRef.current = smite.id;
+      spawnedPerfRef.current = performance.now();
+    }
+  }, [smite.id]);
+
+  // Pre-build jagged lightning segments from sky down to impact point
+  const boltSegments = useMemo(() => {
+    const startY = Math.max(towerTopY + 14, smite.position[1] + 16);
+    const steps = 10;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const jitter = i === 0 || i === steps ? 0 : (1 - Math.abs(f - 0.5)) * 0.95;
+      const jx = i === 0 || i === steps ? 0 : Math.sin(i * 4.3 + smite.id) * jitter;
+      const jz = i === 0 || i === steps ? 0 : Math.cos(i * 5.7 + smite.id) * jitter;
+      pts.push(
+        new THREE.Vector3(
+          smite.position[0] + jx,
+          THREE.MathUtils.lerp(startY, smite.position[1], f),
+          smite.position[2] + jz
+        )
+      );
+    }
+    const segs: Array<{ pos: Vec3; quat: Quat; len: number }> = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      const dir = b.clone().sub(a);
+      const len = dir.length();
+      const q = new THREE.Quaternion().setFromUnitVectors(up, dir.normalize());
+      segs.push({
+        pos: [mid.x, mid.y, mid.z],
+        quat: [q.x, q.y, q.z, q.w],
+        len,
+      });
+    }
+    return segs;
+  }, [smite.id, smite.position, towerTopY]);
+
+  const ashPuffs = useMemo(
+    () =>
+      Array.from({ length: 16 }, (_, i) => {
+        const angle = (i / 16) * Math.PI * 2;
+        const speed = 0.65 + (i % 4) * 0.35;
+        return {
+          vx: Math.cos(angle) * speed,
+          vy: 0.35 + (i % 3) * 0.32,
+          vz: Math.sin(angle) * speed,
+          size: 0.24 + (i % 4) * 0.1,
+          isEmber: i % 4 === 0,
+        };
+      }),
+    []
+  );
+
+  useFrame(({ clock }) => {
+    const ageSec = (performance.now() - spawnedPerfRef.current) / 1000;
+    // Pinpoint lightning flashes for 0.55s
+    const showBolt = ageSec < 0.55;
+    if (boltGroupRef.current) {
+      boltGroupRef.current.visible = showBolt && Math.sin(clock.elapsedTime * 80) > -0.35;
+    }
+    if (lightRef.current) {
+      lightRef.current.intensity = showBolt ? 42 * (1 - ageSec / 0.55) : 0;
+    }
+    // Expanding puff of ash + embers drifts out over 1.85s
+    if (ashGroupRef.current) {
+      const ashFrac = Math.min(1, ageSec / 1.85);
+      ashGroupRef.current.visible = ashFrac < 1;
+      ashGroupRef.current.children.forEach((child, idx) => {
+        const p = ashPuffs[idx];
+        if (!p) return;
+        const spread = 1 - Math.pow(1 - ashFrac, 2);
+        child.position.set(
+          smite.position[0] + p.vx * spread * 2.1,
+          smite.position[1] + p.vy * spread * 1.9,
+          smite.position[2] + p.vz * spread * 2.1
+        );
+        const s = p.size * (0.65 + spread * 1.45) * Math.max(0.01, 1 - ashFrac * 0.75);
+        child.scale.set(s, s, s);
+      });
+    }
+  });
+
+  return (
+    <group>
+      <pointLight
+        ref={lightRef}
+        position={smite.position}
+        color="#7dd3fc"
+        intensity={42}
+        distance={14}
+      />
+      <group ref={boltGroupRef}>
+        {boltSegments.map((seg, idx) => (
+          <group key={idx} position={seg.pos} quaternion={seg.quat}>
+            <mesh raycast={() => null}>
+              <cylinderGeometry args={[0.075, 0.075, seg.len + 0.08, 8]} />
+              <meshBasicMaterial color="#ffffff" />
+            </mesh>
+            <mesh raycast={() => null}>
+              <cylinderGeometry args={[0.2, 0.2, seg.len + 0.08, 8]} />
+              <meshBasicMaterial color="#38bdf8" transparent opacity={0.48} depthWrite={false} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+      <group ref={ashGroupRef}>
+        {ashPuffs.map((p, idx) => (
+          <mesh key={idx} raycast={() => null}>
+            <sphereGeometry args={[1, 10, 8]} />
+            <meshStandardMaterial
+              color={p.isEmber ? '#fb923c' : '#57534e'}
+              emissive={p.isEmber ? '#f97316' : '#292524'}
+              emissiveIntensity={p.isEmber ? 1.2 : 0.15}
+              roughness={0.95}
+              transparent
+              opacity={p.isEmber ? 0.9 : 0.62}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
       </group>
     </group>
   );

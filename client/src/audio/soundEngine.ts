@@ -21,7 +21,8 @@ export type GlobalSoundEvent =
   | { type: 'MIRAGE_TRAP' }
   | { type: 'BLINK_TELEPORT' }
   | { type: 'BOUNCY_BOUNCE' }
-  | { type: 'PIGEON_POOP' };
+  | { type: 'PIGEON_POOP' }
+  | { type: 'HEAVENLY_DISALLOW' };
 
 type SoundKey =
   | 'wood_tap'
@@ -60,6 +61,10 @@ type SoundKey =
   | 'meme_bouncy_castle'
   | 'meme_piece_on_hand'
   | 'meme_baby_oil'
+  | 'meme_the_rapture'
+  | 'heavenly_disallow'
+  | 'meme_divine_intervention'
+  | 'meme_smite'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -213,6 +218,22 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_baby_oil.mp3',
     remote: 'https://www.myinstants.com/media/sounds/baby-oil.mp3',
   },
+  meme_the_rapture: {
+    local: './sounds/meme_the_rapture.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/angelchoirmarktreekort.mp3',
+  },
+  heavenly_disallow: {
+    local: './sounds/heavenly_disallow.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/heaven-sound-effect.mp3',
+  },
+  meme_divine_intervention: {
+    local: './sounds/meme_divine_intervention.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/heaven-sound-effect_SWUBRqc.mp3',
+  },
+  meme_smite: {
+    local: './sounds/meme_smite.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/loud-lightning-strike.mp3',
+  },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
     remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
@@ -265,6 +286,9 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   BOUNCY_CASTLE: { key: 'meme_bouncy_castle', volume: 0.68, maxDur: 1.6 },
   PIECE_ON_HAND: { key: 'meme_piece_on_hand', volume: 0.68, maxDur: 2.8 },
   BABY_OIL: { key: 'meme_baby_oil', volume: 0.66, maxDur: 3.6 },
+  THE_RAPTURE: { key: 'meme_the_rapture', volume: 0.78, maxDur: 3.4 },
+  DIVINE_INTERVENTION: { key: 'meme_divine_intervention', volume: 0.74, maxDur: 3.2 },
+  SMITE: { key: 'meme_smite', volume: 0.78, maxDur: 2.6 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -392,6 +416,9 @@ class SoundEngine {
         break;
       case 'PIGEON_POOP':
         this.playPigeonPoop(false);
+        break;
+      case 'HEAVENLY_DISALLOW':
+        this.playHeavenlyDisallow(false);
         break;
     }
   }
@@ -1151,6 +1178,14 @@ class SoundEngine {
     }
     if (this.muted) return;
     this.playBuffer('meme_pigeon_poop', 0.72, 1.0, 0, 2.2);
+  }
+
+  public playHeavenlyDisallow(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'HEAVENLY_DISALLOW' });
+    }
+    if (this.muted) return;
+    this.playBuffer('heavenly_disallow', 0.88, 1.0, 0, 2.6);
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {

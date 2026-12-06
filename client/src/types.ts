@@ -126,6 +126,48 @@ export interface BabyOilPuddleState {
   roundsTotal: number;
 }
 
+export interface RaptureState {
+  id: number;
+  blockId: number;
+  ownerId: string;
+  startedAt: number;
+  originPos: Vec3;
+  targetHoldPos: Vec3;
+  targetQuat: Quat;
+}
+
+export interface DivineInterventionState {
+  armedByPlayerId: string;
+  armedByName: string;
+  activatedOnOpponentTurn: boolean;
+}
+
+export interface DivineAscensionEffect {
+  id: number;
+  position: Vec3;
+  quaternion: Quat;
+  spawnedAt: number;
+}
+
+export interface SmiteEffectState {
+  id: number;
+  blockId: number;
+  position: Vec3;
+  triggeredAt: number;
+  activatedOnOpponentTurn: boolean;
+  protectionExpiresAt: number;
+  triggeredByName: string;
+}
+
+export interface DramaticBannerState {
+  id: number;
+  title: string;
+  subtitle?: string;
+  tone: 'HEAVENLY' | 'DIVINE' | 'SMITE';
+  createdAt: number;
+  durationMs: number;
+}
+
 export type PowerUpType =
   | 'ICE_BLOCK'
   | 'BURNING_HAND'
@@ -147,7 +189,10 @@ export type PowerUpType =
   | 'DISCO_FEVER'
   | 'BOUNCY_CASTLE'
   | 'PIECE_ON_HAND'
-  | 'BABY_OIL';
+  | 'BABY_OIL'
+  | 'THE_RAPTURE'
+  | 'DIVINE_INTERVENTION'
+  | 'SMITE';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -172,6 +217,9 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'BOUNCY_CASTLE',
   'PIECE_ON_HAND',
   'BABY_OIL',
+  'THE_RAPTURE',
+  'DIVINE_INTERVENTION',
+  'SMITE',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -357,6 +405,28 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     description: "Squirt a slick oil puddle onto the top layer for 2 rounds (opponent's turn only!)",
     requiresTarget: false,
   },
+  THE_RAPTURE: {
+    name: 'The Rapture',
+    emoji: '✨',
+    iconPath: './icons/the_rapture.png',
+    description: 'Beam a random block straight up to place — becomes Heavenly & untouchable for 10 turns',
+    requiresTarget: false,
+  },
+  DIVINE_INTERVENTION: {
+    name: 'Divine Intervention',
+    emoji: '😇',
+    iconPath: './icons/divine_intervention.png',
+    description: 'Ascend a falling block to heaven & spawn a replacement in a gap (own or opponent turn!)',
+    requiresTarget: false,
+  },
+  SMITE: {
+    name: 'Smite',
+    emoji: '⚡',
+    iconPath: './icons/smite.png',
+    description: 'Strike any block with pinpoint lightning to vaporize it into ash (own or opponent turn!)',
+    targetPrompt: 'Click any block on the tower to SMITE it with lightning!',
+    requiresTarget: true,
+  },
 };
 
 export interface MirageBlockState {
@@ -415,6 +485,7 @@ export interface BlockState {
   gluedToBlockIds?: number[];
   isBouncy?: boolean;
   isPooped?: boolean;
+  heavenlyTurnsRemaining?: number | null;
 }
 
 export interface RoomState {
@@ -458,6 +529,11 @@ export interface RoomState {
   discoFever?: DiscoFeverState | null;
   babyOilPuddle?: BabyOilPuddleState | null;
   loosestPing?: LoosestPingState | null;
+  raptureState?: RaptureState | null;
+  divineIntervention?: DivineInterventionState | null;
+  divineAscension?: DivineAscensionEffect | null;
+  smiteEffect?: SmiteEffectState | null;
+  dramaticBanner?: DramaticBannerState | null;
   nextTurnLeadBlock?: boolean;
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
@@ -509,6 +585,9 @@ export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
 export const ICE_BLOCK_MAX_TARGETS = 3;
 export const BABY_OIL_ROUNDS = 2;
+export const HEAVENLY_BLOCK_TURNS = 10;
+export const RAPTURE_RISE_DURATION_MS = 2_200;
+export const SMITE_PROTECTION_DURATION_MS = 5_000;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -523,6 +602,8 @@ export function getActiveBlockingAbilityLabel(
   ) {
     return POWER_UP_META.DISCO_FEVER.name;
   }
+  if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
+  if (state.divineIntervention) return POWER_UP_META.DIVINE_INTERVENTION.name;
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
   if (state.babyOilPuddle && state.babyOilPuddle.turnsRemaining > 0) {
     return POWER_UP_META.BABY_OIL.name;
@@ -620,13 +701,15 @@ export function maybeSpawnMysteryBlock(
   );
 }
 
-/** Decrements turn timers on active burning blocks and extinguishes them after 3 turns. */
+/** Decrements turn timers on active burning blocks and heavenly blocks each turn. */
 export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   blocks: BlockState[];
   extinguishedCount: number;
 } {
-  const hasActiveBurning = blocks.some((b) => !b.isRemoved && b.effect === 'BURN');
-  if (!hasActiveBurning) {
+  const hasTimedEffect = blocks.some(
+    (b) => !b.isRemoved && (b.effect === 'BURN' || (b.heavenlyTurnsRemaining ?? 0) > 0)
+  );
+  if (!hasTimedEffect) {
     return { blocks, extinguishedCount: 0 };
   }
 
@@ -637,18 +720,28 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
         ...b,
         effect: null,
         burnTurnsRemaining: null,
+        heavenlyTurnsRemaining: null,
         hasMysteryPowerUp: false,
       };
     }
-    if (b.effect === 'BURN') {
-      const nextRemaining = (b.burnTurnsRemaining ?? BURN_MAX_TURNS) - 1;
+    let updated = b;
+    if (updated.effect === 'BURN') {
+      const nextRemaining = (updated.burnTurnsRemaining ?? BURN_MAX_TURNS) - 1;
       if (nextRemaining <= 0) {
         extinguishedCount++;
-        return { ...b, effect: null, burnTurnsRemaining: null };
+        updated = { ...updated, effect: null, burnTurnsRemaining: null };
+      } else {
+        updated = { ...updated, effect: 'BURN' as const, burnTurnsRemaining: nextRemaining };
       }
-      return { ...b, effect: 'BURN' as const, burnTurnsRemaining: nextRemaining };
     }
-    return b;
+    if ((updated.heavenlyTurnsRemaining ?? 0) > 0) {
+      const nextHeaven = (updated.heavenlyTurnsRemaining ?? 1) - 1;
+      updated = {
+        ...updated,
+        heavenlyTurnsRemaining: nextHeaven > 0 ? nextHeaven : null,
+      };
+    }
+    return updated;
   });
 
   return {
@@ -663,9 +756,12 @@ export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
     hasMysteryPowerUp: false,
     effect: null,
     burnTurnsRemaining: null,
+    heavenlyTurnsRemaining: null,
     isHeavy: false,
     isGlued: false,
     gluedToBlockIds: [],
+    isBouncy: false,
+    isPooped: false,
   }));
 }
 
@@ -846,7 +942,7 @@ export function isBlockSelectable(
   zoneCall: ZoneCallTarget | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
-  if (!target || target.isRemoved || target.isGlued) {
+  if (!target || target.isRemoved || target.isGlued || (target.heavenlyTurnsRemaining ?? 0) > 0) {
     return false;
   }
 

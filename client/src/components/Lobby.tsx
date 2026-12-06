@@ -254,7 +254,7 @@ const GAME_MODE_CARDS: Array<{
   {
     id: 'STANDARD',
     title: '✨ Standard',
-    subtitle: 'All 21 Power-Ups',
+    subtitle: `All ${ALL_POWER_UPS.length} Power-Ups`,
     accent: 'border-amber-400/75 bg-amber-500/20 text-amber-100',
   },
   {
@@ -383,7 +383,9 @@ function GameModePanel({
             >
               <div className="font-bold">{card.title}</div>
               <div className="text-[10px] opacity-80">
-                {card.id === 'STANDARD' && isLocalMode ? 'All 20 Power-Ups' : card.subtitle}
+                {card.id === 'STANDARD'
+                  ? `All ${availableAbilities.length} Power-Ups`
+                  : card.subtitle}
               </div>
             </button>
           );

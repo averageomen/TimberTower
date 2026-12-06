@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.28
+### 3 New Heavenly & Divine Abilities
+- **✨ New Ability — The Rapture** *(own turn, pre-pull only)*: A radiant beam of heavenly light strikes a random selectable block in the tower, plays a choir chord, and smoothly levitates the block straight up through the solid wood until it reaches level with the top layer where you can click & place it like normal. The block stays blessed with a **Heavenly** golden halo for **10 turns**, making it invulnerable to being pulled or targeted by other abilities — attempting to touch or target it triggers a loud heavenly sound effect and a giant **`"The heavens disallow this"`** banner!
+- **😇 New Ability — Divine Intervention** *(own turn pre-pull, or opponent's turn anytime — even after they pulled a block)*: If a block falls during the protected turn, it gets a glowing halo and slowly fades upward into heaven with an angelic sound while a replacement block spawns in an empty space in the tower. When triggered on an opponent's turn, displays **`"Another player didn't let this happen on their watch"`**.
+- **⚡ New Ability — Smite** *(usable on your own turn OR an opponent's turn)*: Calls down a pinpoint bolt of lightning onto any chosen block, instantly vaporizing it into a puff of ash. If used on an opponent's turn and the strike causes the tower to collapse, the tower resets to its stable state before the fall with a dramatic **`"This shall not happen"`** banner!
+
 ## v1.0.27
 ### Group Effort Expansion, Lobby Redesign & Reliability Fixes
 - **🤝 Group Effort — New Debuffs & Helpful Abilities**:
