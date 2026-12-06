@@ -19,7 +19,8 @@ export type GlobalSoundEvent =
   | { type: 'LEAD_TRANSFORM' }
   | { type: 'SUPERGLUE_BOND' }
   | { type: 'MIRAGE_TRAP' }
-  | { type: 'BLINK_TELEPORT' };
+  | { type: 'BLINK_TELEPORT' }
+  | { type: 'BOUNCY_BOUNCE' };
 
 type SoundKey =
   | 'wood_tap'
@@ -51,6 +52,13 @@ type SoundKey =
   | 'meme_tremor_bluff'
   | 'meme_karate_flick'
   | 'meme_speedrun_wager'
+  | 'meme_loosest_ping'
+  | 'meme_shim'
+  | 'meme_zone_call'
+  | 'meme_pigeon_landing'
+  | 'meme_disco_fever'
+  | 'meme_bouncy_castle'
+  | 'meme_backseat_driver'
   | 'emote_fire'
   | 'emote_clap'
   | 'emote_shock'
@@ -175,6 +183,34 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_speedrun_wager.mp3',
     remote: 'https://www.myinstants.com/media/sounds/i-am-speed.mp3',
   },
+  meme_loosest_ping: {
+    local: './sounds/meme_loosest_ping.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/sonar-ping-effect.mp3',
+  },
+  meme_shim: {
+    local: './sounds/meme_shim.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/improved-bonk-sound.mp3',
+  },
+  meme_zone_call: {
+    local: './sounds/meme_zone_call.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/mlg-horns-sound-effect.mp3',
+  },
+  meme_pigeon_landing: {
+    local: './sounds/meme_pigeon_landing.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/mourning-dove-call.mp3',
+  },
+  meme_disco_fever: {
+    local: './sounds/meme_disco_fever.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/funkytown-low-quality.mp3',
+  },
+  meme_bouncy_castle: {
+    local: './sounds/meme_bouncy_castle.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/cartoon-boing_7vRWDlc.mp3',
+  },
+  meme_backseat_driver: {
+    local: './sounds/meme_backseat_driver.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/deja-vu.mp3',
+  },
   emote_fire: {
     local: './sounds/emote_fire.mp3',
     remote: 'https://www.myinstants.com/media/sounds/faaah.mp3',
@@ -216,6 +252,13 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   TREMOR_BLUFF: { key: 'meme_tremor_bluff', volume: 0.62, maxDur: 3.4 },
   KARATE_FLICK: { key: 'meme_karate_flick', volume: 0.64, maxDur: 2.2 },
   SPEEDRUN_WAGER: { key: 'meme_speedrun_wager', volume: 0.62, maxDur: 3.2 },
+  LOOSEST_PING: { key: 'meme_loosest_ping', volume: 0.85, maxDur: 3.4 },
+  SHIM: { key: 'meme_shim', volume: 0.66, maxDur: 1.8 },
+  ZONE_CALL: { key: 'meme_zone_call', volume: 0.56, maxDur: 2.6 },
+  PIGEON_LANDING: { key: 'meme_pigeon_landing', volume: 0.72, maxDur: 2.8 },
+  DISCO_FEVER: { key: 'meme_disco_fever', volume: 0.0, maxDur: 0.05 }, // Handled by 10s looping disco music track
+  BOUNCY_CASTLE: { key: 'meme_bouncy_castle', volume: 0.68, maxDur: 1.6 },
+  BACKSEAT_DRIVER: { key: 'meme_backseat_driver', volume: 0.58, maxDur: 3.6 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -262,6 +305,8 @@ class SoundEngine {
 
   private currentTrack: MusicTrack = 'NONE';
   private musicElements = new Map<Exclude<MusicTrack, 'NONE'>, HTMLAudioElement>();
+  private discoAudio: HTMLAudioElement | null = null;
+  private discoMusicActive = false;
 
   private broadcaster: ((event: GlobalSoundEvent) => void) | null = null;
   private slideStopTimeout: number | null = null;
@@ -335,6 +380,9 @@ class SoundEngine {
         break;
       case 'BLINK_TELEPORT':
         this.playBlinkTeleport(false);
+        break;
+      case 'BOUNCY_BOUNCE':
+        this.playBouncyBounce(false);
         break;
     }
   }
@@ -633,7 +681,7 @@ class SoundEngine {
   }
 
   private startCurrentMusic(resetTime = false): void {
-    if (this.muted || this.currentTrack === 'NONE') return;
+    if (this.muted || this.currentTrack === 'NONE' || this.discoMusicActive) return;
     const audio = this.getOrCreateMusicElement(this.currentTrack);
     if (!audio) return;
 
@@ -647,6 +695,55 @@ class SoundEngine {
 
     if (audio.paused) {
       void audio.play().catch(() => {});
+    }
+  }
+
+  public setDiscoMusicActive(active: boolean): void {
+    if (this.discoMusicActive === active) return;
+    this.discoMusicActive = active;
+
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
+
+    if (active) {
+      // Mute/pause base jazz music while Disco Fever is active
+      for (const audio of this.musicElements.values()) {
+        if (!audio.paused) {
+          audio.pause();
+        }
+      }
+      if (!this.discoAudio) {
+        const src = SOUND_SOURCES.meme_disco_fever;
+        const audio = new Audio(src.local);
+        audio.loop = true;
+        audio.preload = 'auto';
+        audio.volume = 0.5;
+        let triedRemote = false;
+        audio.addEventListener('error', () => {
+          if (triedRemote) return;
+          triedRemote = true;
+          audio.src = src.remote;
+          audio.load();
+          if (this.discoMusicActive && !this.muted) {
+            void audio.play().catch(() => {});
+          }
+        });
+        this.discoAudio = audio;
+      }
+      try {
+        this.discoAudio.currentTime = 0;
+      } catch {
+        // Ignore
+      }
+      if (!this.muted) {
+        void this.discoAudio.play().catch(() => {});
+      }
+    } else {
+      if (this.discoAudio && !this.discoAudio.paused) {
+        this.discoAudio.pause();
+      }
+      if (!this.muted) {
+        this.startCurrentMusic(false);
+      }
     }
   }
 
@@ -686,9 +783,16 @@ class SoundEngine {
           audio.pause();
         }
       }
+      if (this.discoAudio && !this.discoAudio.paused) {
+        this.discoAudio.pause();
+      }
     } else {
       this.ensureContext();
-      this.startCurrentMusic(false);
+      if (this.discoMusicActive && this.discoAudio) {
+        void this.discoAudio.play().catch(() => {});
+      } else {
+        this.startCurrentMusic(false);
+      }
     }
   }
 
@@ -1024,13 +1128,21 @@ class SoundEngine {
     this.playBuffer('meme_blink_place', 0.66, 1.0, 0, 1.5);
   }
 
+  public playBouncyBounce(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'BOUNCY_BOUNCE' });
+    }
+    if (this.muted) return;
+    this.playBuffer('meme_bouncy_castle', 0.62, 0.95 + Math.random() * 0.2, 0, 1.2);
+  }
+
   public playAbility(ability: PowerUpType, broadcast = true): void {
     if (broadcast && this.broadcaster) {
       this.broadcaster({ type: 'ABILITY', ability });
     }
     if (this.muted) return;
     const entry = ABILITY_MEME_MAP[ability];
-    if (!entry) return;
+    if (!entry || entry.volume <= 0) return;
     this.playBuffer(entry.key, entry.volume, 1.0, 0, entry.maxDur);
   }
 }

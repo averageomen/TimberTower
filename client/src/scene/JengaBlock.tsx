@@ -16,6 +16,8 @@ interface JengaBlockProps {
   isDynamic: boolean;
   isAnchoredByEasyExtract?: boolean;
   isLockedOutByTremor?: boolean;
+  lockedOutTooltip?: string | null;
+  isLoosestPinged?: boolean;
   isHovered: boolean;
   isRemoteHovered: boolean;
   isIllegalHover: boolean;
@@ -35,6 +37,8 @@ export function JengaBlock({
   isDynamic,
   isAnchoredByEasyExtract = false,
   isLockedOutByTremor = false,
+  lockedOutTooltip = null,
+  isLoosestPinged = false,
   isHovered,
   isRemoteHovered,
   isIllegalHover,
@@ -58,6 +62,7 @@ export function JengaBlock({
   const isMystery = Boolean(block.hasMysteryPowerUp);
   const isHeavy = Boolean(block.isHeavy);
   const isGlued = Boolean(block.isGlued);
+  const isBouncy = Boolean(block.isBouncy);
 
   const handleBodyRef = useCallback(
     (body: RapierRigidBody | null) => {
@@ -107,6 +112,14 @@ export function JengaBlock({
     tintColor = '#3a3029';
     emissive = '#0a0705';
     emissiveIntensity = 0;
+  } else if (isLoosestPinged) {
+    tintColor = '#6ee7b7';
+    emissive = '#10b981';
+    emissiveIntensity = 0.85;
+  } else if (isBouncy) {
+    tintColor = '#f472b6';
+    emissive = '#db2777';
+    emissiveIntensity = isHovered || isBeingDragged ? 0.65 : 0.4;
   } else if (isIceBlock) {
     tintColor = '#67e8f9';
     emissive = '#0284c7';
@@ -157,6 +170,11 @@ export function JengaBlock({
       mat.color.set('#ff4520');
       mat.emissive.set('#ff0000');
       mat.emissiveIntensity = 0.35 + 0.85 * pulse;
+    } else if (isLoosestPinged) {
+      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * 5);
+      mat.color.set('#6ee7b7');
+      mat.emissive.set('#10b981');
+      mat.emissiveIntensity = 0.45 + 0.75 * pulse;
     } else {
       mat.color.set(tintColor);
       mat.emissive.set(emissive);
@@ -178,7 +196,7 @@ export function JengaBlock({
       colliders={false}
       mass={1}
       friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
-      restitution={0.05}
+      restitution={isBouncy ? 0.78 : 0.05}
       linearDamping={isIceBlock ? 0.16 : 0.45}
       angularDamping={isIceBlock ? 0.25 : 0.65}
       canSleep={!isIceBlock}
@@ -188,7 +206,7 @@ export function JengaBlock({
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
         friction={isIceBlock ? 0.09 : isGlued ? 1.4 : 0.65}
-        restitution={0.05}
+        restitution={isBouncy ? 0.78 : 0.05}
       />
 
       <RoundedBox
@@ -300,14 +318,52 @@ export function JengaBlock({
         />
       )}
 
+      {isBouncy && (
+        <>
+          <Sparkles
+            count={14}
+            scale={[1.8, 0.85, 4.8]}
+            size={2.5}
+            speed={0.55}
+            color="#f9a8d4"
+          />
+          {!isBeingDragged && (
+            <Html position={[0, 0.38, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+              <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-200 shadow-md">
+                🏰
+              </div>
+            </Html>
+          )}
+        </>
+      )}
+
+      {isLoosestPinged && !isBeingDragged && (
+        <>
+          <Sparkles
+            count={22}
+            scale={[2.0, 1.0, 5.0]}
+            size={3.2}
+            speed={0.9}
+            color="#6ee7b7"
+          />
+          <Html position={[0, 0.55, 0]} center distanceFactor={14} zIndexRange={[18, 0]}>
+            <div className="pointer-events-none animate-bounce whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-emerald-200 shadow-lg">
+              📡 SAFEST BLOCK!
+            </div>
+          </Html>
+        </>
+      )}
+
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
             {isGlued
               ? 'Superglued in place'
-              : isLockedOutByTremor
-                ? '🌋 Tremor Bluff: Bottom 5 layers only'
-                : 'Cannot pull from top layer'}
+              : lockedOutTooltip
+                ? lockedOutTooltip
+                : isLockedOutByTremor
+                  ? '🌋 Tremor Bluff: Bottom 5 layers only'
+                  : 'Cannot pull from top layer'}
           </div>
         </Html>
       )}

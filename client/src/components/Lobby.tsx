@@ -245,7 +245,7 @@ const PRESET_CARDS: Array<{
   {
     id: 'STANDARD',
     title: '✨ Standard',
-    subtitle: 'All 14 Power-Ups',
+    subtitle: 'All 21 Power-Ups',
     accent: 'border-amber-400/75 bg-amber-500/20 text-amber-100',
   },
   {

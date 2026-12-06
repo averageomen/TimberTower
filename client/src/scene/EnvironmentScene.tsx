@@ -365,8 +365,98 @@ function BrassCoasterSet({ position }: { position: [number, number, number] }) {
   );
 }
 
-export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
+function DiscoBallRig({ towerTopY }: { towerTopY: number }) {
+  const rigRef = useRef<THREE.Group>(null);
+  const ballRef = useRef<THREE.Group>(null);
+  const lightsRef = useRef<THREE.Group>(null);
+  const targetY = Math.max(13.5, towerTopY + 4.8);
+  const currentYRef = useRef(targetY + 12);
+
+  const mirrorTiles = useMemo(() => {
+    const tiles: Array<{ pos: [number, number, number]; color: string }> = [];
+    const palette = ['#f472b6', '#38bdf8', '#fde047', '#c084fc', '#e2e8f0'];
+    for (let i = 0; i < 42; i++) {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / 42);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      const r = 1.48;
+      tiles.push({
+        pos: [
+          r * Math.sin(phi) * Math.cos(theta),
+          r * Math.cos(phi),
+          r * Math.sin(phi) * Math.sin(theta),
+        ],
+        color: palette[i % palette.length],
+      });
+    }
+    return tiles;
+  }, []);
+
+  useFrame(({ clock }, delta) => {
+    const t = clock.elapsedTime;
+    const alpha = 1 - Math.exp(-5.5 * Math.min(delta, 0.05));
+    currentYRef.current = THREE.MathUtils.lerp(currentYRef.current, targetY, alpha);
+    const beatBob = Math.sin(t * Math.PI * 4) * 0.14;
+
+    if (rigRef.current) {
+      rigRef.current.position.y = currentYRef.current + beatBob;
+    }
+    if (ballRef.current) {
+      ballRef.current.rotation.y = t * 1.9;
+    }
+    if (lightsRef.current) {
+      lightsRef.current.rotation.y = -t * 2.4;
+    }
+  });
+
+  return (
+    <group ref={rigRef} position={[0, targetY + 12, 0]}>
+      {/* Hanging Rod */}
+      <mesh position={[0, 14, 0]}>
+        <cylinderGeometry args={[0.07, 0.07, 26, 12]} />
+        <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
+      </mesh>
+
+      {/* Spinning Faceted Disco Ball */}
+      <group ref={ballRef}>
+        <mesh>
+          <icosahedronGeometry args={[1.45, 2]} />
+          <meshStandardMaterial
+            color="#f8fafc"
+            metalness={0.96}
+            roughness={0.08}
+            flatShading
+            emissive="#a855f7"
+            emissiveIntensity={0.35}
+          />
+        </mesh>
+        {mirrorTiles.map((tile, idx) => (
+          <mesh key={idx} position={tile.pos}>
+            <boxGeometry args={[0.24, 0.24, 0.24]} />
+            <meshBasicMaterial color={tile.color} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Sweeping Multi-Color Club Spotlights */}
+      <group ref={lightsRef}>
+        <pointLight position={[7.5, -2.5, 0]} color="#ec4899" intensity={95} distance={38} decay={1.4} />
+        <pointLight position={[-7.5, -2.5, 0]} color="#22d3ee" intensity={95} distance={38} decay={1.4} />
+        <pointLight position={[0, -2.5, 7.5]} color="#facc15" intensity={85} distance={38} decay={1.4} />
+        <pointLight position={[0, -2.5, -7.5]} color="#a855f7" intensity={95} distance={38} decay={1.4} />
+      </group>
+    </group>
+  );
+}
+
+export function EnvironmentScene({
+  towerTopY = 9,
+  discoActive = false,
+}: {
+  towerTopY?: number;
+  discoActive?: boolean;
+}) {
   const tableMaps = useMemo(() => getTableWoodMaps(), []);
+  const tableVisualRef = useRef<THREE.Group>(null);
   const keyLightY = Math.max(24, towerTopY + 18);
   const shadowExtent = Math.max(20, towerTopY + 10);
   const shadowFar = Math.max(72, towerTopY + 60);
@@ -375,10 +465,21 @@ export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
   const fogNear = Math.max(68, towerTopY * 1.8 + 48);
   const fogFar = Math.max(175, towerTopY * 3.2 + 125);
 
+  useFrame(({ clock }) => {
+    if (!tableVisualRef.current) return;
+    if (discoActive) {
+      // Gentle funky bassline bounce (~120 BPM)
+      const beat = Math.abs(Math.sin(clock.elapsedTime * Math.PI * 2));
+      tableVisualRef.current.position.y = beat * 0.08;
+    } else {
+      tableVisualRef.current.position.y = 0;
+    }
+  });
+
   return (
     <>
-      <color attach="background" args={['#1d1510']} />
-      <fog attach="fog" args={['#1d1510', fogNear, fogFar]} />
+      <color attach="background" args={[discoActive ? '#0a0614' : '#1d1510']} />
+      <fog attach="fog" args={[discoActive ? '#0a0614' : '#1d1510', fogNear, fogFar]} />
 
       {/* Studio & Warm Room Reflections without external HDRI fetches (open ceiling for tall towers) */}
       <Environment resolution={256} frames={1}>
@@ -408,15 +509,17 @@ export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
         />
       </Environment>
 
-      {/* Cozy Room Lighting */}
-      <ambientLight intensity={0.44} color="#ffebd4" />
-      <hemisphereLight args={['#ffecd2', '#332217', 0.52]} />
+      {/* Cozy Room Lighting (dims dramatically during Disco Fever) */}
+      <ambientLight intensity={discoActive ? 0.14 : 0.44} color={discoActive ? '#c4b5fd' : '#ffebd4'} />
+      <hemisphereLight
+        args={[discoActive ? '#7e22ce' : '#ffecd2', discoActive ? '#09090b' : '#332217', discoActive ? 0.2 : 0.52]}
+      />
 
       {/* Overhead Directional Key Light (tracks tall towers smoothly) */}
       <directionalLight
         position={[10, keyLightY, 11]}
-        intensity={1.85}
-        color="#fff0d8"
+        intensity={discoActive ? 0.38 : 1.85}
+        color={discoActive ? '#e9d5ff' : '#fff0d8'}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={2}
@@ -431,18 +534,20 @@ export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
       {/* Warm Overhead Pool Light floating safely above the current tower top */}
       <pointLight
         position={[0, overheadLightY, 0]}
-        intensity={78}
+        intensity={discoActive ? 16 : 78}
         distance={overheadDistance}
         decay={1.5}
-        color="#ffd79d"
+        color={discoActive ? '#c084fc' : '#ffd79d'}
       />
 
       {/* Soft Cool Rim Light for Depth */}
       <directionalLight
         position={[-16, Math.max(14, towerTopY + 6), -16]}
-        intensity={0.55}
+        intensity={discoActive ? 0.22 : 0.55}
         color="#a9c5eb"
       />
+
+      {discoActive && <DiscoBallRig towerTopY={towerTopY} />}
 
       {/* Authoritative Physics Table Collider */}
       <RigidBody type="fixed" name="table-surface" friction={0.8} restitution={0.05}>
@@ -455,7 +560,7 @@ export function EnvironmentScene({ towerTopY = 9 }: { towerTopY?: number }) {
       </RigidBody>
 
       {/* Richly Textured Circular Walnut Table */}
-      <group>
+      <group ref={tableVisualRef}>
         <mesh position={[0, -0.45, 0]} receiveShadow castShadow>
           <cylinderGeometry args={[15, 14.8, 0.9, 72]} />
           <meshStandardMaterial

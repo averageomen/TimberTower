@@ -1,5 +1,16 @@
 # Timber Stack Changelog
 
+## v1.0.24
+### 7 New Abilities & Multi-Mirage Support
+- **📡 Loosest Block Ping** *(pre-pull only)*: Sonar-pings and highlights the single loosest, safest block in the tower with a submarine radar ping meme SFX.
+- **🪵 Shim** *(pre-pull only)*: Tuck a real physics 3D wooden wedge into a leaning gap to stop tilt and damp sway before extracting.
+- **🎯 Zone Call**: Pick **Bottom**, **Middle**, or **Top** third to lock the next player into pulling only from that section (darkening all locked-out blocks).
+- **🕊️ Pigeon Landing** *(usable on your turn OR opponent's turn)*: A plump 3D pigeon swoops onto a random top corner and waddles around with real weight for one turn before flying off.
+- **🪩 Disco Fever**: Drops a spinning 3D disco ball, dims the lights with colorful club spotlights, gently bounces the table/tower for 10s, and mutes base music while blasting Funkytown.
+- **🏰 Bouncy Castle** *(after locking a block only)*: Turns your newly placed block into a pink mini-trampoline that makes blocks dropped on top of it bounce slightly before settling.
+- **🎮 Backseat Driver** *(opponent's turn only)*: Hijack your opponent's camera angle live while they try to pull their block.
+- **Multiple Mirage Blocks**: Multiple Mirage Blocks can now coexist in different gaps across the tower simultaneously (in Standard, Custom, and Group Effort).
+
 ## v1.0.23
 ### Balance, Visual Polish & Fixes
 - **Tremor Bluff Buff & Visual Indicator**: Upgraded Tremor Bluff with real seismic shear waves that physically shake and sway the tower instead of just shaking the camera, and darkened locked-out upper rows (`layer > 4`) so the next player immediately sees which bottom 5 layers are playable.

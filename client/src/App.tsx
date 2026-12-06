@@ -23,29 +23,36 @@ import {
   createInitialBlocks,
   CustomGameConfig,
   DEFAULT_POWER_UP_SPAWN_RATE,
+  DISCO_FEVER_DURATION_MS,
   findEmptyGapSlot,
+  findLoosestSafestBlock,
   GameMode,
   GamePresetMode,
   GameRulesMode,
+  getActiveMirageBlocks,
   getHighestOccupiedLayer,
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
   GROUP_EFFORT_WHEEL_DURATION_MS,
   INITIAL_LAYERS,
+  LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   pickRandomPowerUp,
   POWER_UP_META,
   PowerUpType,
   Quat,
+  RemoteCameraHijackPayload,
   RemoteCoopDragPayload,
   rollGroupEffortRound,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
+  ShimWedgeState,
   SHOT_CLOCK_TURN_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
+  ZoneCallTarget,
 } from './types';
 
 const CLEAR_LOCAL_ABILITIES = {
@@ -57,10 +64,17 @@ const CLEAR_LOCAL_ABILITIES = {
   activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
   activeTurnBottomFiveOnly: false,
+  activeTurnZoneCall: null,
   superglueArmed: false,
+  bouncyCastleArmed: false,
   easyExtractActive: false,
   blinkPlaceArmed: false,
   mirageBlock: null,
+  mirageBlocks: [],
+  shimWedges: [],
+  pigeonLanding: null,
+  discoFever: null,
+  backseatDriver: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
@@ -68,6 +82,7 @@ const CLEAR_LOCAL_ABILITIES = {
   nextTurnSpeedrunWager: false,
   nextTurnSmokeScreen: false,
   nextTurnBottomFiveOnly: false,
+  nextTurnZoneCall: null,
 } as const;
 
 function getLocalSpawnRate(state: RoomState): number {
@@ -107,7 +122,7 @@ function createLocalRoomState(
     const rolled = rollGroupEffortRound({
       players,
       blocks: initialBlocks,
-      existingMirage: null,
+      existingMirages: [],
       roundNumber: 1,
       roundsSurvived: 0,
       peakLayers: INITIAL_LAYERS,
@@ -142,7 +157,8 @@ function createLocalRoomState(
       activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
       activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
       superglueArmed: firstDebuff === 'SUPERGLUE',
-      mirageBlock: rolled.mirageBlock,
+      mirageBlock: null,
+      mirageBlocks: rolled.mirageBlocks,
       groupEffort: rolled.groupEffort,
       winnerId: null,
       loserId: null,
@@ -225,8 +241,13 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [emoteMuted, setEmoteMuted] = useState(false);
   const [wheelTick, setWheelTick] = useState(0);
+  const [discoTick, setDiscoTick] = useState(0);
+  const [backseatTick, setBackseatTick] = useState(0);
+  const [loosestPingBlockId, setLoosestPingBlockId] = useState<number | null>(null);
+  const loosestPingTimeoutRef = useRef<number | null>(null);
   const remoteCoopDragsRef = useRef<Map<string, RemoteCoopDragPayload>>(new Map());
   const pendingCoopReleasesRef = useRef<CoopPlaceRequestPayload[]>([]);
+  const remoteCameraHijackRef = useRef<RemoteCameraHijackPayload | null>(null);
   const [powerUpTargeting, setPowerUpTargeting] = useState<PowerUpType | null>(null);
 
   const remotePhysicsFrames = useRef<
@@ -347,6 +368,12 @@ export default function App() {
       },
       onCoopPlaceRequest: (payload) => {
         pendingCoopReleasesRef.current.push(payload);
+      },
+      onCameraHijack: (payload) => {
+        remoteCameraHijackRef.current = {
+          ...payload,
+          updatedAt: performance.now(),
+        };
       },
       onSoundEvent: (event) => {
         soundEngine.playRemoteEvent(event);
@@ -1064,8 +1091,27 @@ export default function App() {
     void supabaseMultiplayer.clearEasyExtract();
   }, [mode, onlineRoomState]);
 
+  const triggerLoosestPingVisual = useCallback(
+    (blocks: BlockState[], bottomFiveOnly: boolean, zoneCall: ZoneCallTarget | null) => {
+      const best = findLoosestSafestBlock(blocks, bottomFiveOnly, zoneCall);
+      if (!best) return;
+      setLoosestPingBlockId(best.id);
+      if (loosestPingTimeoutRef.current !== null) {
+        window.clearTimeout(loosestPingTimeoutRef.current);
+      }
+      loosestPingTimeoutRef.current = window.setTimeout(() => {
+        setLoosestPingBlockId(null);
+        loosestPingTimeoutRef.current = null;
+      }, LOOSEST_PING_DURATION_MS);
+    },
+    []
+  );
+
   const handleApplyPowerUp = useCallback(
-    (blockId?: number) => {
+    (
+      blockId?: number,
+      options?: { zoneCall?: ZoneCallTarget; shimWedge?: Omit<ShimWedgeState, 'id'> }
+    ) => {
       setPowerUpTargeting(null);
       if (mode === 'LOCAL') {
         if (
@@ -1093,6 +1139,158 @@ export default function App() {
             },
           ]);
         };
+
+        if (powerUp === 'LOOSEST_PING') {
+          if (localRoomState.activeBlockId !== null) return;
+          triggerLoosestPingVisual(
+            localRoomState.blocks,
+            Boolean(localRoomState.activeTurnBottomFiveOnly),
+            localRoomState.activeTurnZoneCall ?? null
+          );
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('LOOSEST_PING', false);
+          pushSystemMsg(
+            `📡 PING! ${activePlayer?.name ?? 'Player'} scanned the tower for the loosest, safest block!`,
+            '📡'
+          );
+          return;
+        }
+
+        if (powerUp === 'SHIM') {
+          if (localRoomState.activeBlockId !== null || !options?.shimWedge) return;
+          const newWedge: ShimWedgeState = {
+            ...options.shimWedge,
+            id: Date.now() + Math.floor(Math.random() * 1000),
+          };
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              shimWedges: [...(prev.shimWedges ?? []), newWedge],
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('SHIM', false);
+          pushSystemMsg(
+            `🪵 ${activePlayer?.name ?? 'Player'} tucked a wooden Shim wedge into Row #${newWedge.layer + 1}!`,
+            '🪵'
+          );
+          return;
+        }
+
+        if (powerUp === 'ZONE_CALL') {
+          const zone: ZoneCallTarget = options?.zoneCall ?? 'MIDDLE';
+          const zoneLabel = zone === 'BOTTOM' ? 'Bottom' : zone === 'TOP' ? 'Top' : 'Middle';
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              nextTurnZoneCall: zone,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('ZONE_CALL', false);
+          pushSystemMsg(
+            `🎯 ZONE CALL! ${activePlayer?.name ?? 'Player'} locked the next player into the ${zoneLabel} third!`,
+            '🎯'
+          );
+          return;
+        }
+
+        if (powerUp === 'PIGEON_LANDING') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              pigeonLanding: {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                cornerIndex: Math.floor(Math.random() * 4),
+                spawnedAt: Date.now(),
+                ownerId: activePlayer?.id ?? 'local',
+                turnsRemaining: 1,
+              },
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('PIGEON_LANDING', false);
+          pushSystemMsg(
+            `🕊️ PIGEON LANDING! A plump pigeon swooped onto the top corner of the tower!`,
+            '🕊️'
+          );
+          return;
+        }
+
+        if (powerUp === 'DISCO_FEVER') {
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              discoFever: {
+                startedAt: Date.now(),
+                durationMs: DISCO_FEVER_DURATION_MS,
+                triggeredBy: activePlayer?.name ?? 'Player',
+              },
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          pushSystemMsg(
+            `🪩 DISCO FEVER! ${activePlayer?.name ?? 'Player'} dropped the disco ball — groove for 10 seconds!`,
+            '🪩'
+          );
+          return;
+        }
+
+        if (powerUp === 'BOUNCY_CASTLE') {
+          if (localRoomState.activeBlockId === null) return;
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId === null) return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              bouncyCastleArmed: true,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('BOUNCY_CASTLE', false);
+          pushSystemMsg(
+            `🏰 BOUNCY CASTLE! ${activePlayer?.name ?? 'Player'}'s placed block will turn into a bouncy trampoline!`,
+            '🏰'
+          );
+          return;
+        }
+
+        if (powerUp === 'BACKSEAT_DRIVER') {
+          return;
+        }
 
         if (powerUp === 'BURNING_HAND') {
           setLocalRoomState((prev) => {
@@ -1137,23 +1335,29 @@ export default function App() {
         }
 
         if (powerUp === 'MIRAGE_BLOCK') {
-          const gap = findEmptyGapSlot(localRoomState.blocks);
+          const existingMirages = getActiveMirageBlocks(localRoomState);
+          const gap = findEmptyGapSlot(localRoomState.blocks, existingMirages);
           if (!gap) return;
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING') return prev;
+            const prevMirages = getActiveMirageBlocks(prev);
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
-              mirageBlock: {
-                id: Math.floor(Math.random() * 54),
-                layer: gap.layer,
-                slot: gap.slot,
-                position: gap.position,
-                quaternion: gap.quaternion,
-                ownerId: activePlayer?.id ?? 'local',
-              },
+              mirageBlock: null,
+              mirageBlocks: [
+                ...prevMirages,
+                {
+                  id: Date.now() * 10 + prevMirages.length + Math.floor(Math.random() * 1000),
+                  layer: gap.layer,
+                  slot: gap.slot,
+                  position: gap.position,
+                  quaternion: gap.quaternion,
+                  ownerId: activePlayer?.id ?? 'local',
+                },
+              ],
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
@@ -1506,9 +1710,17 @@ export default function App() {
       }
 
       if (!onlineRoomState) return;
-      void supabaseMultiplayer.usePowerUp(blockId);
+      const myOnline = onlineRoomState.players.find((p) => p.id === mySocketId);
+      if (myOnline?.powerUp === 'LOOSEST_PING' && onlineRoomState.activeBlockId === null) {
+        triggerLoosestPingVisual(
+          onlineRoomState.blocks,
+          Boolean(onlineRoomState.activeTurnBottomFiveOnly),
+          onlineRoomState.activeTurnZoneCall ?? null
+        );
+      }
+      void supabaseMultiplayer.usePowerUp(blockId, options);
     },
-    [mode, localRoomState, onlineRoomState]
+    [mode, localRoomState, onlineRoomState, mySocketId, triggerLoosestPingVisual]
   );
 
   const handlePlaceBlock = useCallback(
@@ -1533,6 +1745,7 @@ export default function App() {
             idx === prev.currentTurnIndex ? { ...p, score: p.score + 1 } : p
           );
           const applySuperglue = Boolean(prev.superglueArmed);
+          const applyBouncy = Boolean(prev.bouncyCastleArmed);
           const nextBlocks = prev.blocks.map((b) =>
             b.id === blockId
               ? {
@@ -1549,6 +1762,7 @@ export default function App() {
                         gluedToBlockIds: supportBlockIds,
                       }
                     : {}),
+                  ...(applyBouncy ? { isBouncy: true } : {}),
                 }
               : b
           );
@@ -1632,6 +1846,7 @@ export default function App() {
             activeBlockId: null,
             burningBlock: null,
             superglueArmed: false,
+            bouncyCastleArmed: false,
             easyExtractActive: false,
             blinkPlaceArmed: false,
             lastEliminatedPlayerId: null,
@@ -1695,7 +1910,7 @@ export default function App() {
               const rolled = rollGroupEffortRound({
                 players: prev.players,
                 blocks: settledBlocks,
-                existingMirage: prev.mirageBlock ?? null,
+                existingMirages: getActiveMirageBlocks(prev),
                 roundNumber: prevGe.roundNumber + 1,
                 roundsSurvived: prevGe.roundsSurvived + 1,
                 peakLayers: prevGe.peakLayers,
@@ -1719,7 +1934,8 @@ export default function App() {
                 activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
                 activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
                 superglueArmed: firstDebuff === 'SUPERGLUE',
-                mirageBlock: rolled.mirageBlock,
+                mirageBlock: null,
+                mirageBlocks: rolled.mirageBlocks,
                 groupEffort: rolled.groupEffort,
                 burningBlock: null,
                 blocks: cloneBlocks(rolled.blocks),
@@ -1778,6 +1994,9 @@ export default function App() {
               activeTurnBottomFiveOnly: continueSamePlayer
                 ? Boolean(prev.activeTurnBottomFiveOnly)
                 : Boolean(prev.nextTurnBottomFiveOnly),
+              activeTurnZoneCall: continueSamePlayer
+                ? prev.activeTurnZoneCall ?? null
+                : prev.nextTurnZoneCall ?? null,
               nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
               nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
               nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
@@ -1789,7 +2008,10 @@ export default function App() {
               nextTurnBottomFiveOnly: continueSamePlayer
                 ? Boolean(prev.nextTurnBottomFiveOnly)
                 : false,
+              nextTurnZoneCall: continueSamePlayer ? prev.nextTurnZoneCall ?? null : null,
               superglueArmed: false,
+              bouncyCastleArmed: false,
+              pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
               easyExtractActive: false,
               blinkPlaceArmed: false,
               burningBlock: null,
@@ -1869,6 +2091,7 @@ export default function App() {
             activeBlockId: null,
             burningBlock: null,
             superglueArmed: false,
+            bouncyCastleArmed: false,
             easyExtractActive: false,
             blinkPlaceArmed: false,
             lastEliminatedPlayerId: null,
@@ -1957,6 +2180,9 @@ export default function App() {
               activeTurnBottomFiveOnly: continueSamePlayer
                 ? Boolean(prev.activeTurnBottomFiveOnly)
                 : Boolean(prev.nextTurnBottomFiveOnly),
+              activeTurnZoneCall: continueSamePlayer
+                ? prev.activeTurnZoneCall ?? null
+                : prev.nextTurnZoneCall ?? null,
               nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
               nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
               nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
@@ -1968,7 +2194,10 @@ export default function App() {
               nextTurnBottomFiveOnly: continueSamePlayer
                 ? Boolean(prev.nextTurnBottomFiveOnly)
                 : false,
+              nextTurnZoneCall: continueSamePlayer ? prev.nextTurnZoneCall ?? null : null,
               superglueArmed: false,
+              bouncyCastleArmed: false,
+              pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
               easyExtractActive: false,
               blinkPlaceArmed: false,
               burningBlock: null,
@@ -2345,11 +2574,114 @@ export default function App() {
     []
   );
 
+  // Re-render & toggle Disco Fever music cleanly for exactly 10 seconds
+  useEffect(() => {
+    const df = activeRoomState?.discoFever;
+    if (
+      !df ||
+      !activeRoomState ||
+      activeRoomState.status === 'WAITING' ||
+      activeRoomState.status === 'GAME_OVER'
+    ) {
+      soundEngine.setDiscoMusicActive(false);
+      return;
+    }
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    const remaining = df.startedAt + df.durationMs - clockNow;
+    if (remaining <= 0) {
+      soundEngine.setDiscoMusicActive(false);
+      return;
+    }
+    soundEngine.setDiscoMusicActive(true);
+    const tid = window.setTimeout(() => {
+      soundEngine.setDiscoMusicActive(false);
+      setDiscoTick((t) => t + 1);
+    }, remaining + 30);
+    return () => {
+      window.clearTimeout(tid);
+    };
+  }, [
+    activeRoomState?.status,
+    activeRoomState?.discoFever?.startedAt,
+    activeRoomState?.discoFever?.durationMs,
+    mode,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      soundEngine.setDiscoMusicActive(false);
+      if (loosestPingTimeoutRef.current !== null) {
+        window.clearTimeout(loosestPingTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const discoFeverActive = useMemo(() => {
+    void discoTick;
+    const df = activeRoomState?.discoFever;
+    if (
+      !df ||
+      !activeRoomState ||
+      activeRoomState.status === 'WAITING' ||
+      activeRoomState.status === 'GAME_OVER'
+    ) {
+      return false;
+    }
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    return clockNow < df.startedAt + df.durationMs;
+  }, [activeRoomState?.status, activeRoomState?.discoFever, mode, discoTick]);
+
+  // Re-render when Backseat Driver expires
+  useEffect(() => {
+    const bd = activeRoomState?.backseatDriver;
+    if (!bd || activeRoomState?.status !== 'PLAYING') return;
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    const remaining = bd.startedAt + bd.durationMs - clockNow;
+    if (remaining <= 0) return;
+    const tid = window.setTimeout(() => setBackseatTick((t) => t + 1), remaining + 40);
+    return () => window.clearTimeout(tid);
+  }, [
+    activeRoomState?.status,
+    activeRoomState?.backseatDriver?.startedAt,
+    activeRoomState?.backseatDriver?.durationMs,
+    mode,
+  ]);
+
+  const backseatDriverMode = useMemo<'DRIVER' | 'VICTIM' | null>(() => {
+    void backseatTick;
+    const bd = activeRoomState?.backseatDriver;
+    if (!bd || activeRoomState?.status !== 'PLAYING' || mode !== 'ONLINE') return null;
+    const clockNow = supabaseMultiplayer.getServerNow();
+    if (clockNow >= bd.startedAt + bd.durationMs) return null;
+    if (bd.driverPlayerId === mySocketId) return 'DRIVER';
+    if (isMyTurn) return 'VICTIM';
+    return null;
+  }, [activeRoomState?.status, activeRoomState?.backseatDriver, mode, mySocketId, isMyTurn, backseatTick]);
+
+  const handleCameraHijackStream = useCallback((payload: RemoteCameraHijackPayload) => {
+    supabaseMultiplayer.sendCameraHijack(payload);
+  }, []);
+
+  const handleApplyShim = useCallback(
+    (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => {
+      handleApplyPowerUp(blockId, { shimWedge: wedge });
+    },
+    [handleApplyPowerUp]
+  );
+
+  const handleSelectZoneCall = useCallback(
+    (zone: ZoneCallTarget) => {
+      handleApplyPowerUp(undefined, { zoneCall: zone });
+    },
+    [handleApplyPowerUp]
+  );
+
   useEffect(() => {
     if (
       !isMyTurn ||
       activeRoomState?.status !== 'PLAYING' ||
-      (powerUpTargeting === 'KARATE_FLICK' && effectiveActiveBlockId !== null)
+      ((powerUpTargeting === 'KARATE_FLICK' || powerUpTargeting === 'SHIM') &&
+        effectiveActiveBlockId !== null)
     ) {
       setPowerUpTargeting(null);
     }
@@ -2382,13 +2714,20 @@ export default function App() {
             blinkPlaceArmed={effectiveBlinkPlaceArmed}
             smokeScreenActive={Boolean(activeRoomState?.activeTurnSmokeScreen)}
             bottomFiveOnly={Boolean(activeRoomState?.activeTurnBottomFiveOnly)}
+            activeZoneCall={activeRoomState?.activeTurnZoneCall ?? null}
+            loosestPingBlockId={loosestPingBlockId}
+            shimWedges={activeRoomState?.shimWedges ?? []}
+            pigeonLanding={activeRoomState?.pigeonLanding ?? null}
+            discoFeverActive={discoFeverActive}
+            backseatDriverMode={backseatDriverMode}
             tremorQuakeNonce={activeRoomState?.tremorQuakeNonce ?? 0}
-            mirageBlock={activeRoomState?.mirageBlock ?? null}
+            mirageBlocks={getActiveMirageBlocks(activeRoomState)}
             remoteHoveredBlockId={remoteHoveredBlockId}
             remoteGrabbedBlockId={remoteGrabbedBlockId}
             remotePhysicsFrames={remotePhysicsFrames}
             remoteCoopDragsRef={remoteCoopDragsRef}
             pendingCoopReleasesRef={pendingCoopReleasesRef}
+            remoteCameraHijackRef={remoteCameraHijackRef}
             matchResetVersion={matchResetVersion + (activeRoomState?.towerRestoreVersion ?? 0)}
             cameraResetTrigger={cameraResetTrigger}
             onHoverBlock={handleHoverBlock}
@@ -2396,11 +2735,13 @@ export default function App() {
             onGrabMirageBlock={handleGrabMirageBlock}
             onBlockClearedTower={handleBlockClearedTower}
             onApplyPowerUp={handleApplyPowerUp}
+            onApplyShim={handleApplyShim}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}
             onKarateFlickComplete={handleKarateFlickComplete}
             onCoopDragStream={handleCoopDragStream}
             onCoopPlaceRequest={handleCoopPlaceRequest}
             onCoopPlayerPlaced={handleCoopPlayerPlaced}
+            onCameraHijackStream={handleCameraHijackStream}
             onPlaceBlock={handlePlaceBlock}
             onPhysicsSync={handlePhysicsSync}
             onCollapse={handleCollapse}
@@ -2442,6 +2783,7 @@ export default function App() {
           muted={muted}
           emoteMuted={emoteMuted}
           powerUpTargeting={powerUpTargeting}
+          onSelectZoneCall={handleSelectZoneCall}
           onTogglePowerUpTargeting={() => {
             const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
             const myPlayer =
@@ -2449,7 +2791,6 @@ export default function App() {
                 ? activePlayer
                 : activeRoomState.players.find((p) => p.id === mySocketId);
             if (
-              !isMyTurn ||
               activeRoomState.status !== 'PLAYING' ||
               activeRoomState.powerUpsEnabled === false ||
               !myPlayer?.powerUp
@@ -2457,22 +2798,42 @@ export default function App() {
               setPowerUpTargeting(null);
               return;
             }
+            const pw = myPlayer.powerUp;
+            const canUseOffTurn =
+              pw === 'PIGEON_LANDING' || (pw === 'BACKSEAT_DRIVER' && mode === 'ONLINE' && !isMyTurn);
+            if (!isMyTurn && !canUseOffTurn) {
+              setPowerUpTargeting(null);
+              return;
+            }
+            if (pw === 'BACKSEAT_DRIVER' && (isMyTurn || mode !== 'ONLINE')) {
+              setPowerUpTargeting(null);
+              return;
+            }
             if (
-              (myPlayer.powerUp === 'KARATE_FLICK' ||
-                myPlayer.powerUp === 'EASY_EXTRACT' ||
-                myPlayer.powerUp === 'SPEEDRUN_WAGER') &&
+              (pw === 'KARATE_FLICK' ||
+                pw === 'EASY_EXTRACT' ||
+                pw === 'SPEEDRUN_WAGER' ||
+                pw === 'LOOSEST_PING' ||
+                pw === 'SHIM') &&
               effectiveActiveBlockId !== null
             ) {
               setPowerUpTargeting(null);
               return;
             }
-            const meta = POWER_UP_META[myPlayer.powerUp];
+            if (
+              (pw === 'BLINK_PLACE' || pw === 'RETURN_RECEIPT' || pw === 'BOUNCY_CASTLE') &&
+              effectiveActiveBlockId === null
+            ) {
+              setPowerUpTargeting(null);
+              return;
+            }
+            const meta = POWER_UP_META[pw];
             if (!meta.requiresTarget) {
               setPowerUpTargeting(null);
               handleApplyPowerUp();
               return;
             }
-            setPowerUpTargeting((prev) => (prev ? null : myPlayer.powerUp ?? null));
+            setPowerUpTargeting((prev) => (prev ? null : pw));
           }}
           onToggleMute={handleToggleMute}
           onToggleEmoteMute={handleToggleEmoteMute}

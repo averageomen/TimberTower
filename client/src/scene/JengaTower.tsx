@@ -22,18 +22,24 @@ import {
   CoopPlaceRequestPayload,
   getHighestOccupiedLayer,
   getValidTopPlacements,
+  getZoneCallLayerRange,
   GroupEffortState,
   isBlockSelectable,
   MirageBlockState,
+  PigeonLandingState,
   PlacementSlot,
   PowerUpType,
   Quat,
+  RemoteCameraHijackPayload,
   RemoteCoopDragPayload,
   RoomStatus,
+  ShimWedgeState,
   TREMOR_QUAKE_DURATION_MS,
   Vec3,
+  ZoneCallTarget,
 } from '../types';
 import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
+import { PlumpPigeonMesh, ShimWedgeMesh } from './AbilityProps3D';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 
@@ -53,13 +59,20 @@ interface JengaTowerProps {
   blinkPlaceArmed: boolean;
   smokeScreenActive: boolean;
   bottomFiveOnly: boolean;
+  activeZoneCall?: ZoneCallTarget | null;
+  loosestPingBlockId?: number | null;
+  shimWedges?: readonly ShimWedgeState[];
+  pigeonLanding?: PigeonLandingState | null;
+  discoFeverActive?: boolean;
+  backseatDriverMode?: 'DRIVER' | 'VICTIM' | null;
   tremorQuakeNonce: number;
-  mirageBlock: MirageBlockState | null;
+  mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
   remotePhysicsFrames: React.MutableRefObject<Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>>;
   remoteCoopDragsRef?: React.MutableRefObject<Map<string, RemoteCoopDragPayload>>;
   pendingCoopReleasesRef?: React.MutableRefObject<CoopPlaceRequestPayload[]>;
+  remoteCameraHijackRef?: React.MutableRefObject<RemoteCameraHijackPayload | null>;
   matchResetVersion: number;
   cameraResetTrigger: number;
   onHoverBlock: (blockId: number | null) => void;
@@ -67,10 +80,12 @@ interface JengaTowerProps {
   onGrabMirageBlock: () => void;
   onBlockClearedTower: () => void;
   onApplyPowerUp: (blockId: number) => void;
+  onApplyShim?: (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => void;
   onBlinkPlaceFallback: (blockId: number) => void;
   onKarateFlickComplete: (blockId: number) => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
+  onCameraHijackStream?: (payload: RemoteCameraHijackPayload) => void;
   onCoopPlayerPlaced?: (
     playerId: string,
     blockId: number,
@@ -516,13 +531,20 @@ function TowerPhysicsContent({
   blinkPlaceArmed,
   smokeScreenActive,
   bottomFiveOnly,
+  activeZoneCall = null,
+  loosestPingBlockId = null,
+  shimWedges = [],
+  pigeonLanding = null,
+  discoFeverActive = false,
+  backseatDriverMode = null,
   tremorQuakeNonce,
-  mirageBlock,
+  mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
   remotePhysicsFrames,
   remoteCoopDragsRef,
   pendingCoopReleasesRef,
+  remoteCameraHijackRef,
   matchResetVersion,
   cameraResetTrigger,
   onHoverBlock,
@@ -530,10 +552,12 @@ function TowerPhysicsContent({
   onGrabMirageBlock,
   onBlockClearedTower,
   onApplyPowerUp,
+  onApplyShim,
   onBlinkPlaceFallback,
   onKarateFlickComplete,
   onCoopDragStream,
   onCoopPlaceRequest,
+  onCameraHijackStream,
   onCoopPlayerPlaced,
   onPlaceBlock,
   onPhysicsSync,
@@ -590,6 +614,8 @@ function TowerPhysicsContent({
   } | null>(null);
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
   const lastCoopDragSentAtRef = useRef<number>(0);
+  const lastCameraHijackSentAtRef = useRef<number>(0);
+  const bouncyBounceCooldownRef = useRef<Map<number, number>>(new Map());
   const pendingCoopPlacementsRef = useRef<
     Map<
       string,
@@ -833,10 +859,10 @@ function TowerPhysicsContent({
   }, [tremorQuakeNonce]);
 
   useEffect(() => {
-    if (!mirageBlock) {
+    if (mirageBlocks.length === 0) {
       setMirageYankStartedAt(null);
     }
-  }, [mirageBlock]);
+  }, [mirageBlocks.length]);
 
   useEffect(() => {
     return () => {
@@ -971,9 +997,9 @@ function TowerPhysicsContent({
       if (pendingPlacementRef.current !== null) return false;
       if (groupEffortLockedByOthers.has(blockId)) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
-      return isBlockSelectable(blocks, blockId, bottomFiveOnly);
+      return isBlockSelectable(blocks, blockId, bottomFiveOnly, activeZoneCall);
     },
-    [canActLocally, groupEffortLockedByOthers, activeBlockId, blocks, bottomFiveOnly]
+    [canActLocally, groupEffortLockedByOthers, activeBlockId, blocks, bottomFiveOnly, activeZoneCall]
   );
 
   const triggerCollapseOnce = useCallback(() => {
@@ -1336,7 +1362,7 @@ function TowerPhysicsContent({
   }, [blinkPlaceArmed, isLocalSimulator, isGroupEffort, isMyTurn, status, stashedBlockId, performBlinkPlace]);
 
   const handleMirageTrapGrab = useCallback(() => {
-    if (!isMyTurn || status !== 'PLAYING' || !mirageBlock) return;
+    if (!canActLocally || mirageBlocks.length === 0) return;
     soundEngine.unlock();
     soundEngine.stopSlide();
     soundEngine.playMirageTrap(true);
@@ -1385,7 +1411,7 @@ function TowerPhysicsContent({
       mirageCollapseTimeoutRef.current = null;
       triggerCollapseOnce();
     }, 680);
-  }, [isMyTurn, status, mirageBlock, blocks, gl.domElement, onGrabMirageBlock, triggerCollapseOnce]);
+  }, [canActLocally, mirageBlocks.length, blocks, gl.domElement, onGrabMirageBlock, triggerCollapseOnce]);
 
   const finishRelease = useCallback(() => {
     const session = dragSessionRef.current;
@@ -1632,8 +1658,73 @@ function TowerPhysicsContent({
       const clickedMaterial = getBlockSoundMaterial(clickedBlock);
 
       if (powerUpTargeting) {
+        if (powerUpTargeting === 'SHIM') {
+          if (activeBlockId !== null || !clickedBlock || clickedBlock.isRemoved) {
+            soundEngine.playHover(false, clickedMaterial);
+            return;
+          }
+          const targetBody = getLiveBody(blockId);
+          if (!targetBody) return;
+          soundEngine.unlock();
+          gl.domElement.style.cursor = 'auto';
+
+          // Place a stabilizing wooden wedge right under the leaning edge of the clicked block
+          const bt = targetBody.translation();
+          const br = targetBody.rotation();
+          const bQuat = new THREE.Quaternion(br.x, br.y, br.z, br.w);
+          const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(bQuat);
+          // Lean direction points along the tilted side (or outward from tower center if nearly level)
+          const leanDir = new THREE.Vector3(upVec.x, 0, upVec.z);
+          if (leanDir.lengthSq() < 1e-4) {
+            leanDir.set(bt.x, 0, bt.z);
+          }
+          if (leanDir.lengthSq() < 1e-4) {
+            leanDir.set(1, 0, 0);
+          }
+          leanDir.normalize();
+
+          const wedgePos: Vec3 = [
+            bt.x + leanDir.x * 0.82,
+            Math.max(0.09, bt.y - BLOCK_HEIGHT * 0.44),
+            bt.z + leanDir.z * 0.82,
+          ];
+          const yaw = Math.atan2(leanDir.z, leanDir.x);
+          const wedgeQuat = new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 1, 0),
+            -yaw
+          );
+
+          // Damp residual tower sway cleanly when the wedge is tucked in
+          if (isLocalSimulator) {
+            for (const other of blocks) {
+              if (other.isRemoved) continue;
+              const ob = getLiveBody(other.id);
+              if (!ob) continue;
+              try {
+                const ov = ob.linvel();
+                const ow = ob.angvel();
+                ob.setLinvel({ x: ov.x * 0.2, y: ov.y * 0.3, z: ov.z * 0.2 }, true);
+                ob.setAngvel({ x: ow.x * 0.15, y: ow.y * 0.15, z: ow.z * 0.15 }, true);
+              } catch {
+                // Ignore
+              }
+            }
+          }
+
+          onApplyShim?.(blockId, {
+            blockId,
+            layer: clickedBlock.layer,
+            position: wedgePos,
+            quaternion: [wedgeQuat.x, wedgeQuat.y, wedgeQuat.z, wedgeQuat.w],
+          });
+          return;
+        }
+
         if (powerUpTargeting === 'KARATE_FLICK') {
-          if (activeBlockId !== null || !isBlockSelectable(blocks, blockId, bottomFiveOnly)) {
+          if (
+            activeBlockId !== null ||
+            !isBlockSelectable(blocks, blockId, bottomFiveOnly, activeZoneCall)
+          ) {
             soundEngine.playHover(false, clickedMaterial);
             return;
           }
@@ -1810,6 +1901,38 @@ function TowerPhysicsContent({
           }
         } catch {
           // Ignore disposed body collisions
+        }
+      }
+
+      // Bouncy Castle mini-trampoline: any block dropped/placed onto a bouncy block bounces slightly before settling
+      if (isLocalSimulator && otherName.startsWith('jenga-block-') && targetBody) {
+        const otherId = Number(otherName.slice('jenga-block-'.length));
+        const otherBlock = blocks.find((b) => b.id === otherId);
+        if (otherBlock?.isBouncy) {
+          const nowMs = performance.now();
+          const lastBounce = bouncyBounceCooldownRef.current.get(blockId) ?? 0;
+          if (nowMs - lastBounce > 380) {
+            try {
+              if (typeof targetBody.isValid !== 'function' || targetBody.isValid()) {
+                const tv = targetBody.linvel();
+                const tt = targetBody.translation();
+                const otherBody = getLiveBody(otherId);
+                const otherY = otherBody ? otherBody.translation().y : otherBlock.position[1];
+                // Only bounce blocks landing on top of the bouncy block (moving downward/impacting)
+                if (tt.y > otherY + BLOCK_HEIGHT * 0.45 && (tv.y < -0.18 || Math.abs(tv.y) > 0.22)) {
+                  bouncyBounceCooldownRef.current.set(blockId, nowMs);
+                  targetBody.wakeUp();
+                  targetBody.setLinvel(
+                    { x: tv.x * 0.8, y: Math.min(2.15, Math.max(1.35, Math.abs(tv.y) * 1.15)), z: tv.z * 0.8 },
+                    true
+                  );
+                  soundEngine.playBouncyBounce(true);
+                }
+              }
+            } catch {
+              // Ignore disposed body
+            }
+          }
         }
       }
 
@@ -2645,6 +2768,44 @@ function TowerPhysicsContent({
       }
     }
 
+    // 1d. Disco Fever gentle groovy bassline bounce (~120 BPM)
+    if (
+      discoFeverActive &&
+      isLocalSimulator &&
+      !isEasyExtractAnchoring &&
+      (status === 'PLAYING' || status === 'SETTLING')
+    ) {
+      const dtDisco = Math.min(delta, 0.05);
+      const beatWave = Math.sin(state.clock.elapsedTime * Math.PI * 4);
+      if (beatWave > 0.72) {
+        for (const block of blocks) {
+          if (
+            block.isRemoved ||
+            block.id === dragBlockId ||
+            block.id === stashedBlockId ||
+            karateFlickRemovedIdsRef.current.has(block.id)
+          ) {
+            continue;
+          }
+          const b = getLiveBody(block.id);
+          if (!b) continue;
+          try {
+            b.wakeUp();
+            b.applyImpulse(
+              {
+                x: Math.sin(state.clock.elapsedTime * 6 + block.layer * 0.3) * 0.22 * dtDisco,
+                y: beatWave * 0.62 * dtDisco,
+                z: Math.cos(state.clock.elapsedTime * 6 + block.layer * 0.3) * 0.22 * dtDisco,
+              },
+              true
+            );
+          } catch {
+            bodyRefs.current.delete(block.id);
+          }
+        }
+      }
+    }
+
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
     if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
       // Amplify horizontal slip for blocks resting on an Ice Block
@@ -2920,6 +3081,42 @@ function TowerPhysicsContent({
       camera.position.x = THREE.MathUtils.clamp(camera.position.x, -43, 43);
       camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.6, maxCamY);
       camera.position.z = THREE.MathUtils.clamp(camera.position.z, -43, 43);
+
+      // 6. Backseat Driver camera hijack streaming (driver -> opponent victim)
+      if (backseatDriverMode === 'DRIVER' && myPlayerId && onCameraHijackStream) {
+        const nowMs = performance.now();
+        if (nowMs - lastCameraHijackSentAtRef.current >= 40) {
+          lastCameraHijackSentAtRef.current = nowMs;
+          onCameraHijackStream({
+            driverPlayerId: myPlayerId,
+            camPos: [
+              Number(camera.position.x.toFixed(3)),
+              Number(camera.position.y.toFixed(3)),
+              Number(camera.position.z.toFixed(3)),
+            ],
+            target: [
+              Number(controls.target.x.toFixed(3)),
+              Number(controls.target.y.toFixed(3)),
+              Number(controls.target.z.toFixed(3)),
+            ],
+            updatedAt: nowMs,
+          });
+        }
+      } else if (backseatDriverMode === 'VICTIM' && remoteCameraHijackRef?.current) {
+        const hijack = remoteCameraHijackRef.current;
+        if (performance.now() - hijack.updatedAt < 2500) {
+          const alpha = 1 - Math.exp(-14 * dt);
+          camera.position.lerp(
+            tempVecA.set(hijack.camPos[0], hijack.camPos[1], hijack.camPos[2]),
+            alpha
+          );
+          controls.target.lerp(
+            tempVecB.set(hijack.target[0], hijack.target[1], hijack.target[2]),
+            alpha
+          );
+          controls.update();
+        }
+      }
     }
   });
 
@@ -2945,22 +3142,36 @@ function TowerPhysicsContent({
         minPolarAngle={0.05}
       />
 
-      <EnvironmentScene towerTopY={towerTopY} />
+      <EnvironmentScene towerTopY={towerTopY} discoActive={discoFeverActive} />
+
+      {shimWedges.map((wedge) => (
+        <ShimWedgeMesh key={`${matchResetVersion}-shim-${wedge.id}`} wedge={wedge} />
+      ))}
+
+      {pigeonLanding && (status === 'PLAYING' || status === 'SETTLING') && (
+        <PlumpPigeonMesh
+          key={`${matchResetVersion}-pigeon-${pigeonLanding.id}`}
+          pigeon={pigeonLanding}
+          towerTopY={towerTopY}
+          isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
+        />
+      )}
 
       {smokeScreenActive && (status === 'PLAYING' || status === 'SETTLING') && (
         <SmokeScreenCloud towerTopY={towerTopY} />
       )}
 
-      {mirageBlock && (status === 'PLAYING' || status === 'SETTLING') && (
-        <MirageBlockMesh
-          key={`${matchResetVersion}-mirage-${mirageBlock.layer}-${mirageBlock.slot}-${mirageBlock.id}`}
-          mirage={mirageBlock}
-          isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
-          yankStartedAt={mirageYankStartedAt}
-          canGrab={canActLocally && !powerUpTargeting && activeBlockId === null}
-          onGrab={handleMirageTrapGrab}
-        />
-      )}
+      {(status === 'PLAYING' || status === 'SETTLING') &&
+        mirageBlocks.map((mirage) => (
+          <MirageBlockMesh
+            key={`${matchResetVersion}-mirage-${mirage.layer}-${mirage.slot}-${mirage.id}`}
+            mirage={mirage}
+            isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
+            yankStartedAt={mirageYankStartedAt}
+            canGrab={canActLocally && !powerUpTargeting && activeBlockId === null}
+            onGrab={handleMirageTrapGrab}
+          />
+        ))}
 
       {blinkFlashPos && (
         <group position={blinkFlashPos}>
@@ -2988,6 +3199,28 @@ function TowerPhysicsContent({
           blocks.some(
             (b) => !b.isRemoved && !b.isGlued && b.layer <= 4 && b.layer <= maxLegalLayer
           );
+        const zoneRange = activeZoneCall
+          ? getZoneCallLayerRange(blocks, activeZoneCall)
+          : null;
+        const hasSelectableInZone = Boolean(
+          zoneRange &&
+            blocks.some(
+              (b) =>
+                !b.isRemoved &&
+                !b.isGlued &&
+                b.layer >= zoneRange.minLayer &&
+                b.layer <= zoneRange.maxLayer &&
+                b.layer <= maxLegalLayer
+            )
+        );
+        const zoneLabel =
+          activeZoneCall === 'BOTTOM'
+            ? 'Bottom'
+            : activeZoneCall === 'MIDDLE'
+              ? 'Middle'
+              : activeZoneCall === 'TOP'
+                ? 'Top'
+                : null;
 
         return blocks
           .filter((block) => !block.isRemoved)
@@ -3007,7 +3240,7 @@ function TowerPhysicsContent({
             block.id !== activeBlockId &&
             !groupEffortLockedByOthers.has(block.id);
 
-          const isLockedOutByTremor =
+          const isLockedByTremor =
             bottomFiveOnly &&
             hasSelectableBottomFive &&
             status === 'PLAYING' &&
@@ -3016,13 +3249,31 @@ function TowerPhysicsContent({
             block.id !== dragBlockId &&
             block.id !== stashedBlockId;
 
+          const isLockedByZone =
+            Boolean(zoneRange) &&
+            hasSelectableInZone &&
+            status === 'PLAYING' &&
+            (block.layer < zoneRange!.minLayer || block.layer > zoneRange!.maxLayer) &&
+            block.id !== activeBlockId &&
+            block.id !== dragBlockId &&
+            block.id !== stashedBlockId;
+
+          const isLockedOutVisual = isLockedByTremor || isLockedByZone;
+          const lockedOutTooltip = isLockedByTremor
+            ? '🌋 Tremor Bluff: Bottom 5 layers only'
+            : isLockedByZone && zoneLabel
+              ? `🎯 Zone Call: Pull from ${zoneLabel} third only`
+              : null;
+
           return (
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
               block={block}
               isDynamic={isLocalSimulator && !isAnchoredHere}
               isAnchoredByEasyExtract={isAnchoredHere}
-              isLockedOutByTremor={isLockedOutByTremor}
+              isLockedOutByTremor={isLockedOutVisual}
+              lockedOutTooltip={lockedOutTooltip}
+              isLoosestPinged={loosestPingBlockId === block.id}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}

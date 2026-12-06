@@ -22,11 +22,13 @@ import {
   ChatMessage,
   findEmptyGapSlot,
   GameMode,
+  getActiveMirageBlocks,
   getHighestOccupiedLayer,
   INITIAL_LAYERS,
   POWER_UP_META,
   PowerUpType,
   RoomState,
+  ZoneCallTarget,
 } from '../types';
 
 interface GameHUDProps {
@@ -44,6 +46,7 @@ interface GameHUDProps {
   emoteMuted: boolean;
   powerUpTargeting: PowerUpType | null;
   onTogglePowerUpTargeting: () => void;
+  onSelectZoneCall: (zone: ZoneCallTarget) => void;
   onToggleMute: () => void;
   onToggleEmoteMute: () => void;
   onResetCamera: () => void;
@@ -64,6 +67,7 @@ export function GameHUD({
   emoteMuted,
   powerUpTargeting,
   onTogglePowerUpTargeting,
+  onSelectZoneCall,
   onToggleMute,
   onToggleEmoteMute,
   onResetCamera,
@@ -78,6 +82,7 @@ export function GameHUD({
   const [chatOpen, setChatOpen] = useState(true);
   const [chatInput, setChatInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
   const lastTickSecondRef = useRef<number | null>(null);
   const lastBurnTickSecondRef = useRef<number | null>(null);
@@ -238,6 +243,40 @@ export function GameHUD({
 
   const { highestLayer } = getHighestOccupiedLayer(roomState.blocks);
   const myPowerUp = myPlayer?.powerUp ?? null;
+  const discoRemainingSec =
+    roomState.discoFever && roomState.status !== 'GAME_OVER'
+      ? Math.max(
+          0,
+          Math.ceil(
+            (roomState.discoFever.startedAt + roomState.discoFever.durationMs - nowMs) / 1000
+          )
+        )
+      : 0;
+  const backseatRemainingSec =
+    roomState.backseatDriver && roomState.status === 'PLAYING'
+      ? Math.max(
+          0,
+          Math.ceil(
+            (roomState.backseatDriver.startedAt + roomState.backseatDriver.durationMs - nowMs) /
+              1000
+          )
+        )
+      : 0;
+  const amIBackseatDriver = Boolean(
+    backseatRemainingSec > 0 &&
+      roomState.backseatDriver?.driverPlayerId === myPlayerId
+  );
+  const amIBackseatVictim = Boolean(
+    backseatRemainingSec > 0 &&
+      isMyTurn &&
+      roomState.backseatDriver?.driverPlayerId !== myPlayerId
+  );
+
+  useEffect(() => {
+    if (myPowerUp !== 'ZONE_CALL' || !isMyTurn || roomState.status !== 'PLAYING') {
+      setZonePickerOpen(false);
+    }
+  }, [myPowerUp, isMyTurn, roomState.status]);
   const winner = roomState.players.find((p) => p.id === roomState.winnerId);
   const loser = roomState.players.find((p) => p.id === roomState.loserId);
 
@@ -456,8 +495,29 @@ export function GameHUD({
                     : isMyTurn
                       ? roomState.activeTurnBottomFiveOnly
                         ? '🌋 Tremor Bluff: Pull ONLY from the bottom 5 layers!'
-                        : 'Pull any block below the top layer'
+                        : roomState.activeTurnZoneCall
+                          ? `🎯 Zone Call: Pull ONLY from the ${roomState.activeTurnZoneCall.toLowerCase()} third!`
+                          : 'Pull any block below the top layer'
                       : 'Watch your opponent move'}
+              </div>
+            )}
+
+            {(discoRemainingSec > 0 || backseatRemainingSec > 0) && (
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                {discoRemainingSec > 0 && (
+                  <span className="animate-pulse rounded-lg border border-fuchsia-400/80 bg-fuchsia-950/90 px-2.5 py-0.5 text-[10px] font-extrabold text-fuchsia-200 shadow">
+                    🪩 DISCO FEVER! ({discoRemainingSec}s)
+                  </span>
+                )}
+                {backseatRemainingSec > 0 && (
+                  <span className="animate-pulse rounded-lg border border-sky-400/85 bg-sky-950/90 px-2.5 py-0.5 text-[10px] font-extrabold text-sky-200 shadow">
+                    {amIBackseatDriver
+                      ? `🎮 DRIVING OPPONENT'S CAMERA! (${backseatRemainingSec}s)`
+                      : amIBackseatVictim
+                        ? `🎮 ${roomState.backseatDriver?.driverName} HIJACKED YOUR CAMERA! (${backseatRemainingSec}s)`
+                        : `🎮 ${roomState.backseatDriver?.driverName} is Backseat Driving! (${backseatRemainingSec}s)`}
+                  </span>
+                )}
               </div>
             )}
 
@@ -493,7 +553,10 @@ export function GameHUD({
                 roomState.activeTurnBurningHand ||
                 roomState.activeTurnSmokeScreen ||
                 roomState.activeTurnBottomFiveOnly ||
+                roomState.activeTurnZoneCall ||
                 roomState.superglueArmed ||
+                roomState.bouncyCastleArmed ||
+                roomState.pigeonLanding ||
                 roomState.easyExtractActive ||
                 roomState.blinkPlaceArmed ||
                 roomState.nextTurnLeadBlock ||
@@ -502,7 +565,8 @@ export function GameHUD({
                 roomState.nextTurnSpeedrunWager ||
                 roomState.nextTurnShotClock ||
                 roomState.nextTurnSmokeScreen ||
-                roomState.nextTurnBottomFiveOnly) && (
+                roomState.nextTurnBottomFiveOnly ||
+                roomState.nextTurnZoneCall) && (
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   {pullsRemaining > 1 && (
                     <span className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/75 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
@@ -537,6 +601,26 @@ export function GameHUD({
                   {roomState.activeTurnBottomFiveOnly && (
                     <span className="rounded-lg border border-amber-400/70 bg-red-950/85 px-2 py-0.5 text-[10px] font-bold text-amber-200">
                       🌋 Bottom 5 Layers Only!
+                    </span>
+                  )}
+                  {roomState.activeTurnZoneCall && (
+                    <span className="rounded-lg border border-rose-400/75 bg-rose-950/85 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                      🎯 Zone Call: {roomState.activeTurnZoneCall} Third Only!
+                    </span>
+                  )}
+                  {roomState.bouncyCastleArmed && (
+                    <span className="rounded-lg border border-pink-400/75 bg-pink-950/85 px-2 py-0.5 text-[10px] font-bold text-pink-200">
+                      🏰 Bouncy Castle Armed
+                    </span>
+                  )}
+                  {roomState.pigeonLanding && (
+                    <span className="rounded-lg border border-sky-400/70 bg-sky-950/85 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                      🕊️ Plump Pigeon on Top!
+                    </span>
+                  )}
+                  {roomState.nextTurnZoneCall && (
+                    <span className="rounded-lg border border-rose-400/50 bg-rose-950/70 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                      🎯 Next Turn: {roomState.nextTurnZoneCall} Third
                     </span>
                   )}
                   {roomState.superglueArmed && (
@@ -743,19 +827,60 @@ export function GameHUD({
             {myPowerUp ? (() => {
               const meta = POWER_UP_META[myPowerUp];
               const needsLockedBlock =
-                (myPowerUp === 'RETURN_RECEIPT' || myPowerUp === 'BLINK_PLACE') &&
+                (myPowerUp === 'RETURN_RECEIPT' ||
+                  myPowerUp === 'BLINK_PLACE' ||
+                  myPowerUp === 'BOUNCY_CASTLE') &&
                 myActiveBlockId === null;
               const requiresUnpulledBlock =
                 (myPowerUp === 'KARATE_FLICK' ||
                   myPowerUp === 'EASY_EXTRACT' ||
-                  myPowerUp === 'SPEEDRUN_WAGER') &&
+                  myPowerUp === 'SPEEDRUN_WAGER' ||
+                  myPowerUp === 'LOOSEST_PING' ||
+                  myPowerUp === 'SHIM') &&
                 myActiveBlockId !== null;
               const needsEmptyGap =
-                myPowerUp === 'MIRAGE_BLOCK' && findEmptyGapSlot(roomState.blocks) === null;
-              const isDisabled = needsLockedBlock || requiresUnpulledBlock || needsEmptyGap;
+                myPowerUp === 'MIRAGE_BLOCK' &&
+                findEmptyGapSlot(roomState.blocks, getActiveMirageBlocks(roomState)) === null;
+              const isBackseatOnlyOffTurn = myPowerUp === 'BACKSEAT_DRIVER';
+              const isPigeonAnyTurn = myPowerUp === 'PIGEON_LANDING';
+              const canActivateNow =
+                roomState.status === 'PLAYING' &&
+                (isBackseatOnlyOffTurn
+                  ? mode === 'ONLINE' && !isMyTurn
+                  : isPigeonAnyTurn
+                    ? true
+                    : isMyTurn);
+              const isDisabled =
+                !canActivateNow || needsLockedBlock || requiresUnpulledBlock || needsEmptyGap;
               const isHighRisk = Boolean(meta.highRiskWarning);
               return (
                 <div className="flex flex-col items-center gap-1.5">
+                  {myPowerUp === 'ZONE_CALL' && zonePickerOpen && isMyTurn && roomState.status === 'PLAYING' && (
+                    <div className="flex items-center gap-1.5 rounded-2xl border border-rose-400/75 bg-stone-950/95 px-3 py-2 shadow-xl backdrop-blur-md">
+                      <span className="mr-1 text-[11px] font-bold text-rose-200">
+                        🎯 Pick Zone:
+                      </span>
+                      {(
+                        [
+                          { id: 'BOTTOM', label: '⬇️ Bottom' },
+                          { id: 'MIDDLE', label: '↔️ Middle' },
+                          { id: 'TOP', label: '⬆️ Top' },
+                        ] as const
+                      ).map((z) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => {
+                            setZonePickerOpen(false);
+                            onSelectZoneCall(z.id);
+                          }}
+                          className="rounded-lg border border-rose-400/60 bg-rose-600/80 px-2.5 py-1 text-xs font-bold text-white transition hover:bg-rose-500"
+                        >
+                          {z.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {isHighRisk && (
                     <div className="max-w-sm rounded-xl border border-red-500/70 bg-red-950/90 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md">
                       <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
@@ -766,7 +891,7 @@ export function GameHUD({
                   )}
                   <div
                     className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                      powerUpTargeting
+                      powerUpTargeting || zonePickerOpen
                         ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
                         : isHighRisk
                           ? 'border-red-500/75 bg-stone-900/95 shadow-red-950/40'
@@ -790,20 +915,30 @@ export function GameHUD({
                       <div className="text-[11px] text-stone-300">
                         {powerUpTargeting
                           ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
-                          : needsLockedBlock
-                            ? 'Grab & lock a block first'
-                            : requiresUnpulledBlock
-                              ? 'Use before pulling a block'
-                              : needsEmptyGap
-                                ? 'Wait for an empty gap in the tower'
-                                : meta.description}
+                          : isBackseatOnlyOffTurn && mode === 'LOCAL'
+                            ? 'Online opponent turn only'
+                            : isBackseatOnlyOffTurn && isMyTurn
+                              ? "Use during opponent's turn only"
+                              : needsLockedBlock
+                                ? 'Grab & lock a block first'
+                                : requiresUnpulledBlock
+                                  ? 'Use before pulling a block'
+                                  : needsEmptyGap
+                                    ? 'Wait for an empty gap in the tower'
+                                    : meta.description}
                       </div>
                     </div>
-                    {isMyTurn && roomState.status === 'PLAYING' ? (
+                    {canActivateNow ? (
                       <button
                         type="button"
                         disabled={isDisabled}
-                        onClick={onTogglePowerUpTargeting}
+                        onClick={() => {
+                          if (myPowerUp === 'ZONE_CALL') {
+                            setZonePickerOpen((prev) => !prev);
+                            return;
+                          }
+                          onTogglePowerUpTargeting();
+                        }}
                         title={
                           needsLockedBlock
                             ? 'Lock a block in your hand first'
@@ -814,18 +949,22 @@ export function GameHUD({
                                 : meta.highRiskWarning || `Use ${meta.name}`
                         }
                         className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                          powerUpTargeting
+                          powerUpTargeting || zonePickerOpen
                             ? 'bg-red-500/80 text-white hover:bg-red-500'
                             : isHighRisk
                               ? 'bg-gradient-to-r from-red-500 to-amber-500 text-stone-950 hover:brightness-110'
                               : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
                         }`}
                       >
-                        {powerUpTargeting ? 'Cancel' : isHighRisk ? 'Gamble' : 'Use'}
+                        {powerUpTargeting || zonePickerOpen
+                          ? 'Cancel'
+                          : isHighRisk
+                            ? 'Gamble'
+                            : 'Use'}
                       </button>
                     ) : (
                       <span className="rounded-xl bg-stone-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                        Your Turn Only
+                        {isBackseatOnlyOffTurn ? 'Opponent Turn' : 'Your Turn Only'}
                       </span>
                     )}
                   </div>

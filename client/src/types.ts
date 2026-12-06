@@ -77,6 +77,44 @@ export interface CustomGameConfig {
   spawnRate: number; // 0.0 to 1.0 chance per turn
 }
 
+export type ZoneCallTarget = 'BOTTOM' | 'MIDDLE' | 'TOP';
+
+export interface ShimWedgeState {
+  id: number;
+  blockId: number;
+  layer: number;
+  position: Vec3;
+  quaternion: Quat;
+}
+
+export interface PigeonLandingState {
+  id: number;
+  cornerIndex: number; // 0..3
+  spawnedAt: number;
+  ownerId: string;
+  turnsRemaining: number;
+}
+
+export interface DiscoFeverState {
+  startedAt: number;
+  durationMs: number;
+  triggeredBy: string;
+}
+
+export interface BackseatDriverState {
+  driverPlayerId: string;
+  driverName: string;
+  startedAt: number;
+  durationMs: number;
+}
+
+export interface RemoteCameraHijackPayload {
+  driverPlayerId: string;
+  camPos: Vec3;
+  target: Vec3;
+  updatedAt: number;
+}
+
 export type PowerUpType =
   | 'ICE_BLOCK'
   | 'BURNING_HAND'
@@ -91,7 +129,14 @@ export type PowerUpType =
   | 'SMOKE_SCREEN'
   | 'TREMOR_BLUFF'
   | 'KARATE_FLICK'
-  | 'SPEEDRUN_WAGER';
+  | 'SPEEDRUN_WAGER'
+  | 'LOOSEST_PING'
+  | 'SHIM'
+  | 'ZONE_CALL'
+  | 'PIGEON_LANDING'
+  | 'DISCO_FEVER'
+  | 'BOUNCY_CASTLE'
+  | 'BACKSEAT_DRIVER';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -109,6 +154,13 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'TREMOR_BLUFF',
   'KARATE_FLICK',
   'SPEEDRUN_WAGER',
+  'LOOSEST_PING',
+  'SHIM',
+  'ZONE_CALL',
+  'PIGEON_LANDING',
+  'DISCO_FEVER',
+  'BOUNCY_CASTLE',
+  'BACKSEAT_DRIVER',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -246,6 +298,56 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     highRiskWarning:
       'HIGH-RISK GAMBIT: Cuts YOUR turn to 6 seconds right now! Finish stacking in time to trap the next player in a 6-second sprint!',
   },
+  LOOSEST_PING: {
+    name: 'Loosest Block Ping',
+    emoji: '📡',
+    iconPath: './icons/loosest_ping.png',
+    description: 'Sonar-ping & highlight the safest, loosest block',
+    requiresTarget: false,
+  },
+  SHIM: {
+    name: 'Shim',
+    emoji: '🪵',
+    iconPath: './icons/shim.png',
+    description: 'Tuck a wooden wedge into a leaning gap to stop tilt',
+    targetPrompt: 'Click a block near a leaning gap to tuck a stabilizing shim wedge!',
+    requiresTarget: true,
+  },
+  ZONE_CALL: {
+    name: 'Zone Call',
+    emoji: '🎯',
+    iconPath: './icons/zone_call.png',
+    description: 'Force next player to pull from Bottom, Middle, or Top third',
+    requiresTarget: false,
+  },
+  PIGEON_LANDING: {
+    name: 'Pigeon Landing',
+    emoji: '🕊️',
+    iconPath: './icons/pigeon_landing.png',
+    description: 'Drop a plump waddling pigeon onto the top layer (your or opponent turn!)',
+    requiresTarget: false,
+  },
+  DISCO_FEVER: {
+    name: 'Disco Fever',
+    emoji: '🪩',
+    iconPath: './icons/disco_fever.png',
+    description: 'Drop a disco ball & bounce the table to funky beats for 10s!',
+    requiresTarget: false,
+  },
+  BOUNCY_CASTLE: {
+    name: 'Bouncy Castle',
+    emoji: '🏰',
+    iconPath: './icons/bouncy_castle.png',
+    description: 'Turn your placed block into a mini trampoline (use after locking block)',
+    requiresTarget: false,
+  },
+  BACKSEAT_DRIVER: {
+    name: 'Backseat Driver',
+    emoji: '🎮',
+    iconPath: './icons/backseat_driver.png',
+    description: "Hijack your opponent's camera angle during their turn!",
+    requiresTarget: false,
+  },
 };
 
 export interface MirageBlockState {
@@ -302,6 +404,7 @@ export interface BlockState {
   isHeavy?: boolean;
   isGlued?: boolean;
   gluedToBlockIds?: number[];
+  isBouncy?: boolean;
 }
 
 export interface RoomState {
@@ -333,11 +436,18 @@ export interface RoomState {
   activeTurnSpeedrunWager?: boolean;
   activeTurnSmokeScreen?: boolean;
   activeTurnBottomFiveOnly?: boolean;
+  activeTurnZoneCall?: ZoneCallTarget | null;
   superglueArmed?: boolean;
+  bouncyCastleArmed?: boolean;
   easyExtractActive?: boolean;
   blinkPlaceArmed?: boolean;
   tremorQuakeNonce?: number;
   mirageBlock?: MirageBlockState | null;
+  mirageBlocks?: readonly MirageBlockState[];
+  shimWedges?: readonly ShimWedgeState[];
+  pigeonLanding?: PigeonLandingState | null;
+  discoFever?: DiscoFeverState | null;
+  backseatDriver?: BackseatDriverState | null;
   nextTurnLeadBlock?: boolean;
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
@@ -345,6 +455,7 @@ export interface RoomState {
   nextTurnSpeedrunWager?: boolean;
   nextTurnSmokeScreen?: boolean;
   nextTurnBottomFiveOnly?: boolean;
+  nextTurnZoneCall?: ZoneCallTarget | null;
   groupEffort?: GroupEffortState | null;
   winnerId: string | null;
   loserId: string | null;
@@ -386,6 +497,9 @@ export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
 export const TREMOR_QUAKE_DURATION_MS = 2_400;
+export const DISCO_FEVER_DURATION_MS = 10_000;
+export const LOOSEST_PING_DURATION_MS = 4_800;
+export const BACKSEAT_DRIVER_DURATION_MS = 9_000;
 
 const EVEN_QUAT: Quat = [0, 0, 0, 1];
 const ODD_QUAT: Quat = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
@@ -648,10 +762,37 @@ export function getHighestOccupiedLayer(
   return { highestLayer, countInHighest };
 }
 
+export function getZoneCallLayerRange(
+  blocks: BlockState[],
+  zone: ZoneCallTarget
+): { minLayer: number; maxLayer: number } {
+  const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
+  const maxLegalLayer = Math.max(
+    0,
+    countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1
+  );
+  const totalLayers = maxLegalLayer + 1;
+  const third = Math.max(1, Math.floor(totalLayers / 3));
+  if (zone === 'BOTTOM') {
+    return { minLayer: 0, maxLayer: Math.min(maxLegalLayer, third - 1) };
+  }
+  if (zone === 'TOP') {
+    return {
+      minLayer: Math.max(0, maxLegalLayer - third + 1),
+      maxLayer: maxLegalLayer,
+    };
+  }
+  // MIDDLE third
+  const midStart = Math.min(maxLegalLayer, third);
+  const midEnd = Math.max(midStart, maxLegalLayer - third);
+  return { minLayer: midStart, maxLayer: midEnd };
+}
+
 export function isBlockSelectable(
   blocks: BlockState[],
   blockId: number,
-  bottomFiveOnly = false
+  bottomFiveOnly = false,
+  zoneCall: ZoneCallTarget | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
   if (!target || target.isRemoved || target.isGlued) {
@@ -674,10 +815,91 @@ export function isBlockSelectable(
     }
   }
 
+  if (zoneCall) {
+    const range = getZoneCallLayerRange(blocks, zoneCall);
+    const hasSelectableInZone = blocks.some(
+      (b) =>
+        !b.isRemoved &&
+        !b.isGlued &&
+        b.layer >= range.minLayer &&
+        b.layer <= range.maxLayer &&
+        b.layer <= maxLegalLayer
+    );
+    if (hasSelectableInZone) {
+      return target.layer >= range.minLayer && target.layer <= range.maxLayer;
+    }
+  }
+
   return true;
 }
 
-export function findEmptyGapSlot(blocks: BlockState[]): PlacementSlot | null {
+export function findLoosestSafestBlock(
+  blocks: BlockState[],
+  bottomFiveOnly = false,
+  zoneCall: ZoneCallTarget | null = null
+): BlockState | null {
+  const layerCounts = new Map<number, number>();
+  const layerHasCenter = new Map<number, boolean>();
+  for (const b of blocks) {
+    if (b.isRemoved) continue;
+    layerCounts.set(b.layer, (layerCounts.get(b.layer) ?? 0) + 1);
+    if (b.slot === 1) layerHasCenter.set(b.layer, true);
+  }
+
+  let bestBlock: BlockState | null = null;
+  let bestScore = -Infinity;
+
+  for (const b of blocks) {
+    if (!isBlockSelectable(blocks, b.id, bottomFiveOnly, zoneCall)) continue;
+    const count = layerCounts.get(b.layer) ?? 1;
+    let score = 0;
+
+    if (count >= 3) {
+      score += 120;
+      // Center block in a full 3-block layer leaves symmetric twin outer supports
+      if (b.slot === 1) score += 28;
+      else score += 10;
+    } else if (count === 2) {
+      // Removing the edge block when center exists is safer than removing center
+      if (layerHasCenter.get(b.layer) && b.slot !== 1) score += 45;
+      else if (b.slot === 1) score += 12;
+      else score += 8;
+    } else {
+      // Single-block layer is extremely risky — last resort only
+      score -= 100;
+    }
+
+    // Higher legal layers have less tower weight pressing down (physically looser)
+    score += b.layer * 1.6;
+    if (b.isHeavy) score -= 55;
+    if (b.effect === 'BURN') score -= 25;
+    if (b.effect === 'ICE') score -= 18;
+    if (b.isBouncy) score -= 12;
+    if (b.hasMysteryPowerUp) score += 4;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestBlock = b;
+    }
+  }
+
+  return bestBlock;
+}
+
+export function getActiveMirageBlocks(
+  state?: Pick<RoomState, 'mirageBlock' | 'mirageBlocks'> | null
+): MirageBlockState[] {
+  if (!state) return [];
+  if (Array.isArray(state.mirageBlocks)) {
+    return [...state.mirageBlocks];
+  }
+  return state.mirageBlock ? [state.mirageBlock] : [];
+}
+
+export function findEmptyGapSlot(
+  blocks: BlockState[],
+  existingMirages: readonly MirageBlockState[] = []
+): PlacementSlot | null {
   const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
   const maxGapLayer =
     countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
@@ -689,7 +911,14 @@ export function findEmptyGapSlot(blocks: BlockState[]): PlacementSlot | null {
     if (layerBlocks.length === 0 || layerBlocks.length >= BLOCKS_PER_LAYER) {
       continue;
     }
-    const occupiedSlots = new Set(layerBlocks.map((b) => b.slot));
+    const layerMirages = existingMirages.filter((m) => m.layer === layer);
+    if (layerBlocks.length + layerMirages.length >= BLOCKS_PER_LAYER) {
+      continue;
+    }
+    const occupiedSlots = new Set<number>([
+      ...layerBlocks.map((b) => b.slot),
+      ...layerMirages.map((m) => m.slot),
+    ]);
     const isOdd = layer % 2 === 1;
 
     // Align flush with the actual settled neighbor blocks in this layer
@@ -707,14 +936,20 @@ export function findEmptyGapSlot(blocks: BlockState[]): PlacementSlot | null {
         ? [avgLongitudinal, avgY, nominalPos[2]]
         : [nominalPos[0], avgY, avgLongitudinal];
 
-      // Require generous clearance so spawning a physics Mirage Block never clips or disrupts the tower
-      const overlaps = layerBlocks.some((b) => {
+      // Require generous clearance against both real blocks and existing Mirage Blocks
+      const overlapsReal = layerBlocks.some((b) => {
         const lateralDist = isOdd
           ? Math.abs(b.position[2] - alignedPos[2])
           : Math.abs(b.position[0] - alignedPos[0]);
         return lateralDist < BLOCK_WIDTH * 0.94;
       });
-      if (!overlaps) {
+      const overlapsMirage = layerMirages.some((m) => {
+        const lateralDist = isOdd
+          ? Math.abs(m.position[2] - alignedPos[2])
+          : Math.abs(m.position[0] - alignedPos[0]);
+        return lateralDist < BLOCK_WIDTH * 0.94;
+      });
+      if (!overlapsReal && !overlapsMirage) {
         candidates.push({
           layer,
           slot,
@@ -769,7 +1004,7 @@ export function getValidTopPlacements(
 export function rollGroupEffortRound(params: {
   players: Player[];
   blocks: BlockState[];
-  existingMirage: MirageBlockState | null;
+  existingMirages: readonly MirageBlockState[];
   roundNumber: number;
   roundsSurvived: number;
   peakLayers: number;
@@ -777,13 +1012,13 @@ export function rollGroupEffortRound(params: {
   nowMs: number;
 }): {
   blocks: BlockState[];
-  mirageBlock: MirageBlockState | null;
+  mirageBlocks: MirageBlockState[];
   groupEffort: GroupEffortState;
   announcements: string[];
 } {
   const {
     players,
-    existingMirage,
+    existingMirages,
     roundNumber,
     roundsSurvived,
     wheelSpinNonce,
@@ -791,7 +1026,7 @@ export function rollGroupEffortRound(params: {
   } = params;
 
   let nextBlocks = params.blocks.map((b) => ({ ...b }));
-  let nextMirage: MirageBlockState | null = existingMirage ? { ...existingMirage } : null;
+  const nextMirages: MirageBlockState[] = existingMirages.map((m) => ({ ...m }));
   const announcements: string[] = [];
   const playerStates: Record<string, GroupEffortPlayerState> = {};
 
@@ -803,7 +1038,7 @@ export function rollGroupEffortRound(params: {
   const participating = activePlayers.length > 0 ? activePlayers : players;
 
   for (const player of participating) {
-    const canSpawnMirage = !nextMirage && Boolean(findEmptyGapSlot(nextBlocks));
+    const canSpawnMirage = Boolean(findEmptyGapSlot(nextBlocks, nextMirages));
     const pool: GroupEffortDebuff[] = canSpawnMirage
       ? [...GROUP_EFFORT_DEBUFFS]
       : GROUP_EFFORT_DEBUFFS.filter((d) => d !== 'MIRAGE_BLOCK');
@@ -859,16 +1094,16 @@ export function rollGroupEffortRound(params: {
         announcements.push(`🧊 ${player.name} spun Ice Block!`);
       }
     } else if (debuff === 'MIRAGE_BLOCK') {
-      const gap = findEmptyGapSlot(nextBlocks);
+      const gap = findEmptyGapSlot(nextBlocks, nextMirages);
       if (gap) {
-        nextMirage = {
-          id: nowMs + Math.floor(Math.random() * 1000),
+        nextMirages.push({
+          id: nowMs * 10 + nextMirages.length + Math.floor(Math.random() * 1000),
           layer: gap.layer,
           slot: gap.slot,
           position: gap.position,
           quaternion: gap.quaternion,
           ownerId: player.id,
-        };
+        });
         announcements.push(`👻 ${player.name}'s wheel hid a Mirage Block inside the tower!`);
       } else {
         announcements.push(`👻 ${player.name} spun Mirage Block!`);
@@ -884,7 +1119,7 @@ export function rollGroupEffortRound(params: {
 
   return {
     blocks: nextBlocks,
-    mirageBlock: nextMirage,
+    mirageBlocks: nextMirages,
     groupEffort: {
       roundNumber,
       roundsSurvived,
