@@ -14,6 +14,7 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   CompactBlockTuple,
+  CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
   CustomGameConfig,
@@ -21,7 +22,12 @@ import {
   findEmptyGapSlot,
   GamePresetMode,
   GameRulesMode,
+  getHighestOccupiedLayer,
   getValidTopPlacements,
+  GROUP_EFFORT_HELPFUL_POWER_UPS,
+  GROUP_EFFORT_ROUND_DURATION_MS,
+  GROUP_EFFORT_WHEEL_DURATION_MS,
+  INITIAL_LAYERS,
   isBlockSelectable,
   maybeSpawnMysteryBlock,
   pickRandomPowerUp,
@@ -29,6 +35,8 @@ import {
   POWER_UP_META,
   PowerUpType,
   Quat,
+  RemoteCoopDragPayload,
+  rollGroupEffortRound,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
@@ -72,6 +80,9 @@ function getEffectiveSpawnRate(state: RoomState): number {
 }
 
 function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | undefined {
+  if (state.presetMode === 'GROUP_EFFORT') {
+    return GROUP_EFFORT_HELPFUL_POWER_UPS;
+  }
   if (state.presetMode === 'CUSTOM') {
     return state.customConfig?.enabledPowerUps ?? [];
   }
@@ -81,6 +92,7 @@ function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | und
 function isPowerUpsActiveInRoom(state: RoomState): boolean {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
   if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return false;
+  if (preset === 'GROUP_EFFORT') return true;
   if (preset === 'CUSTOM') {
     return (state.customConfig?.enabledPowerUps?.length ?? 0) > 0;
   }
@@ -108,6 +120,8 @@ export interface SupabaseRoomCallbacks {
   onPhysicsState: (blocks: CompactBlockTuple[]) => void;
   onBlockHovered: (payload: { blockId: number | null; playerId: string }) => void;
   onBlockGrabbed: (payload: { blockId: number; playerId: string; committed: boolean }) => void;
+  onCoopDrag?: (payload: RemoteCoopDragPayload) => void;
+  onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onError: (message: string) => void;
@@ -486,25 +500,40 @@ class SupabaseRoomController {
     }
 
     const isCoord = this.isCoordinator();
+    const isGroupEffort = state.presetMode === 'GROUP_EFFORT' && Boolean(state.groupEffort);
     const activePlayer = state.players[state.currentTurnIndex];
     const isActiveTurnPlayer = activePlayer?.id === this.clientId;
 
-    // Coordinator runs primary timer; active player runs a +650ms backup timer in case coordinator tab is throttled
-    if (!isCoord && !isActiveTurnPlayer) return;
+    // Coordinator runs primary timer; in standard modes active player runs a +650ms backup timer
+    if (isGroupEffort) {
+      if (!isCoord) return;
+    } else if (!isCoord && !isActiveTurnPlayer) {
+      return;
+    }
     const backupDelayMs = isCoord ? 0 : 650;
     const serverNow = this.getServerNow();
 
     if (state.status === 'PLAYING') {
-      const elapsed = Math.max(0, serverNow - state.turnStartedAt);
-      const remaining = Math.min(
-        state.turnDurationMs,
-        Math.max(0, state.turnDurationMs - elapsed)
-      );
+      const remaining = Math.max(0, state.turnStartedAt + state.turnDurationMs - serverNow);
       this.turnTimeoutId = window.setTimeout(() => {
         void this.handleTurnTimeout(!isCoord);
       }, remaining + backupDelayMs);
 
-      if (state.burningBlock) {
+      if (isGroupEffort && state.groupEffort) {
+        let earliestBurnMs = Infinity;
+        for (const ps of Object.values(state.groupEffort.playerStates)) {
+          if (ps.burningBlock && !ps.completedRound) {
+            const endAt = ps.burningBlock.startedAt + ps.burningBlock.durationMs;
+            if (endAt < earliestBurnMs) earliestBurnMs = endAt;
+          }
+        }
+        if (Number.isFinite(earliestBurnMs)) {
+          const burnRemaining = Math.max(0, earliestBurnMs - serverNow);
+          this.burnTimeoutId = window.setTimeout(() => {
+            void this.handleBurnTimeout(!isCoord);
+          }, burnRemaining + backupDelayMs);
+        }
+      } else if (state.burningBlock) {
         const burnElapsed = Math.max(0, serverNow - state.burningBlock.startedAt);
         const burnRemaining = Math.min(
           state.burningBlock.durationMs,
@@ -530,9 +559,51 @@ class SupabaseRoomController {
     if (
       !this.roomState ||
       this.roomState.status !== 'PLAYING' ||
-      !this.roomState.burningBlock ||
       (!this.isCoordinator() && !allowBackup)
     ) {
+      return;
+    }
+
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      const serverNow = this.getServerNow();
+      let expiredPlayerId: string | null = null;
+      let expiredBlockId: number | null = null;
+      for (const ps of Object.values(this.roomState.groupEffort.playerStates)) {
+        if (ps.burningBlock && !ps.completedRound) {
+          if (serverNow >= ps.burningBlock.startedAt + ps.burningBlock.durationMs - 50) {
+            expiredPlayerId = ps.playerId;
+            expiredBlockId = ps.burningBlock.blockId;
+            break;
+          }
+        }
+      }
+      if (!expiredPlayerId || expiredBlockId === null) return;
+      const burnedPlayer = this.roomState.players.find((p) => p.id === expiredPlayerId);
+      const updatedBlocks = this.roomState.blocks.map((b) =>
+        b.id === expiredBlockId
+          ? {
+              ...b,
+              isRemoved: true,
+              effect: null,
+              burnTurnsRemaining: null,
+              hasMysteryPowerUp: false,
+            }
+          : b
+      );
+      const ended = this.buildEndedState(
+        { ...this.roomState, blocks: updatedBlocks },
+        expiredPlayerId,
+        'TOWER_COLLAPSED'
+      );
+      await this.commitAndBroadcastState(ended);
+      await this.broadcastSystemChat(
+        `🔥 ${burnedPlayer?.name ?? 'A teammate'}'s Burning Hand block burned to ash! Group Effort over!`,
+        '🔥'
+      );
+      return;
+    }
+
+    if (!this.roomState.burningBlock) {
       return;
     }
 
@@ -588,6 +659,23 @@ class SupabaseRoomController {
     ) {
       return;
     }
+
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      const unfinished = this.roomState.players.find(
+        (p) =>
+          p.connected &&
+          this.roomState!.groupEffort!.playerStates[p.id] &&
+          !this.roomState!.groupEffort!.playerStates[p.id].completedRound
+      );
+      const ended = this.buildEndedState(this.roomState, unfinished?.id ?? null, 'TIMEOUT');
+      await this.commitAndBroadcastState(ended);
+      await this.broadcastSystemChat(
+        `⏰ Time's up! ${unfinished ? `${unfinished.name} didn't finish stacking in time.` : 'The team ran out of time!'} Group Effort over!`,
+        '⏰'
+      );
+      return;
+    }
+
     const timedOutPlayer = this.roomState.players[this.roomState.currentTurnIndex];
     const loserId = timedOutPlayer?.id ?? null;
 
@@ -621,6 +709,51 @@ class SupabaseRoomController {
     );
     const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
     const spawnRate = getEffectiveSpawnRate(this.roomState);
+
+    // Group Effort: all players finished this round and the tower survived settling -> spin next round's debuff wheels!
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      const burnStep = advanceBurningBlocksOnTurn(sanitized);
+      const withMystery = maybeSpawnMysteryBlock(burnStep.blocks, spawnRate);
+      const serverNow = this.getServerNow();
+      const prevGe = this.roomState.groupEffort;
+      const rolled = rollGroupEffortRound({
+        players: this.roomState.players,
+        blocks: withMystery,
+        existingMirage: this.roomState.mirageBlock ?? null,
+        roundNumber: prevGe.roundNumber + 1,
+        roundsSurvived: prevGe.roundsSurvived + 1,
+        peakLayers: prevGe.peakLayers,
+        wheelSpinNonce: prevGe.wheelSpinNonce + 1,
+        nowMs: serverNow,
+      });
+
+      const nextState: RoomState = {
+        ...this.roomState,
+        ...CLEAR_TURN_ABILITIES,
+        status: 'PLAYING',
+        settlingStartedAt: null,
+        turnStartedAt: serverNow + GROUP_EFFORT_WHEEL_DURATION_MS,
+        turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+        activeBlockId: null,
+        burningBlock: null,
+        mirageBlock: rolled.mirageBlock,
+        groupEffort: rolled.groupEffort,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+        blocks: cloneBlocks(rolled.blocks),
+        lastStableBlocks: cloneBlocks(rolled.blocks),
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        `🤝 Round ${prevGe.roundNumber} survived! Starting Round ${rolled.groupEffort.roundNumber} (Peak: ${rolled.groupEffort.peakLayers} layers)!`,
+        '🤝'
+      );
+      for (const note of rolled.announcements) {
+        await this.broadcastSystemChat(note, '🎡');
+      }
+      return;
+    }
+
     const pullsRemaining = this.roomState.pullsRemainingThisTurn ?? 1;
 
     // Double Pull: same player must extract & stack a 2nd block this turn
@@ -863,11 +996,26 @@ class SupabaseRoomController {
     loserId: string | null,
     reason: RoomState['gameOverReason']
   ): RoomState {
+    const isGroupEffort = state.presetMode === 'GROUP_EFFORT' && Boolean(state.groupEffort);
+    const { highestLayer } = getHighestOccupiedLayer(state.blocks);
+    const currentLayers = Math.max(INITIAL_LAYERS, highestLayer + 1);
+    const updatedGroupEffort =
+      isGroupEffort && state.groupEffort
+        ? {
+            ...state.groupEffort,
+            peakLayers: Math.max(state.groupEffort.peakLayers, currentLayers),
+            wheelSpinStartedAt: null,
+          }
+        : state.groupEffort ?? null;
+
     const candidates = state.players.filter((p) => p.id !== loserId && p.connected);
     const fallback = state.players.filter((p) => p.id !== loserId);
     const pool = candidates.length > 0 ? candidates : fallback;
-    const winner =
-      pool.length > 0 ? [...pool].sort((a, b) => b.score - a.score)[0] : null;
+    const winner = isGroupEffort
+      ? null
+      : pool.length > 0
+        ? [...pool].sort((a, b) => b.score - a.score)[0]
+        : null;
 
     return {
       ...state,
@@ -879,6 +1027,7 @@ class SupabaseRoomController {
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
+      groupEffort: updatedGroupEffort,
       loserId,
       winnerId: winner?.id ?? null,
       gameOverReason: reason,
@@ -1119,6 +1268,40 @@ class SupabaseRoomController {
           this.callbacks?.onSoundEvent(payload as GlobalSoundEvent);
         }
       })
+      .on('broadcast', { event: 'coop:drag' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          this.callbacks?.onCoopDrag?.(payload as RemoteCoopDragPayload);
+        }
+      })
+      .on('broadcast', { event: 'coop:place_request' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          this.callbacks?.onCoopPlaceRequest?.(payload as CoopPlaceRequestPayload);
+        }
+      })
+      .on('broadcast', { event: 'coop:grab' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          const p = payload as { playerId: string; blockId: number; committed: boolean };
+          void this.applyGroupEffortGrab(p.playerId, p.blockId, p.committed);
+        }
+      })
+      .on('broadcast', { event: 'coop:powerup' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          const p = payload as { playerId: string; powerUp: PowerUpType };
+          void this.applyGroupEffortPowerUp(p.playerId, p.powerUp);
+        }
+      })
+      .on('broadcast', { event: 'coop:clear_easy_extract' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          const p = payload as { playerId: string };
+          void this.clearGroupEffortEasyExtract(p.playerId);
+        }
+      })
+      .on('broadcast', { event: 'coop:collapse' }, ({ payload }) => {
+        if (payload && this.isCoordinator()) {
+          const p = payload as { playerId?: string | null; reasonText?: string };
+          void this.reportCollapse(p.playerId ?? null, p.reasonText);
+        }
+      })
       .on(
         'postgres_changes',
         {
@@ -1185,6 +1368,12 @@ class SupabaseRoomController {
     if (
       JSON.stringify(incoming.customConfig ?? null) !==
       JSON.stringify(local.customConfig ?? null)
+    ) {
+      return true;
+    }
+    if (
+      JSON.stringify(incoming.groupEffort ?? null) !==
+      JSON.stringify(local.groupEffort ?? null)
     ) {
       return true;
     }
@@ -1579,6 +1768,7 @@ class SupabaseRoomController {
     const customConfig = this.roomState.customConfig ?? createDefaultCustomConfig();
     const powerUpsOn =
       presetMode === 'STANDARD' ||
+      presetMode === 'GROUP_EFFORT' ||
       (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
     const freshBlocks = createInitialBlocks(powerUpsOn);
     const nextState: RoomState = {
@@ -1619,8 +1809,65 @@ class SupabaseRoomController {
     }
     if (this.roomState.status !== 'WAITING') return;
 
-    const powerUpsOn = this.roomState.powerUpsEnabled !== false;
+    const isGroupEffort = this.roomState.presetMode === 'GROUP_EFFORT';
+    const powerUpsOn = isGroupEffort || this.roomState.powerUpsEnabled !== false;
     const freshBlocks = createInitialBlocks(powerUpsOn);
+    const resetPlayers = this.roomState.players.map((p) => ({
+      ...p,
+      score: 0,
+      eliminated: false,
+      powerUp: null,
+    }));
+    const serverNow = this.getServerNow();
+
+    if (isGroupEffort) {
+      const rolled = rollGroupEffortRound({
+        players: resetPlayers,
+        blocks: freshBlocks,
+        existingMirage: null,
+        roundNumber: 1,
+        roundsSurvived: 0,
+        peakLayers: INITIAL_LAYERS,
+        wheelSpinNonce: 1,
+        nowMs: serverNow,
+      });
+      const nextState: RoomState = {
+        ...this.roomState,
+        ...CLEAR_TURN_ABILITIES,
+        powerUpsEnabled: true,
+        status: 'PLAYING',
+        startingPlayerIndex: 0,
+        currentTurnIndex: 0,
+        turnStartedAt: serverNow + GROUP_EFFORT_WHEEL_DURATION_MS,
+        turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+        settlingStartedAt: null,
+        activeBlockId: null,
+        blocksMovedCount: 0,
+        players: resetPlayers,
+        winnerId: null,
+        loserId: null,
+        gameOverReason: null,
+        burningBlock: null,
+        tremorQuakeNonce: 0,
+        mirageBlock: rolled.mirageBlock,
+        groupEffort: rolled.groupEffort,
+        blocks: cloneBlocks(rolled.blocks),
+        lastStableBlocks: cloneBlocks(rolled.blocks),
+        towerRestoreVersion: 1,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        '🤝 Group Effort started! Everyone plays at once — spin your debuff wheel & stack together!',
+        '🤝'
+      );
+      for (const note of rolled.announcements) {
+        await this.broadcastSystemChat(note, '🎡');
+      }
+      return;
+    }
+
     const nextState: RoomState = {
       ...this.roomState,
       ...CLEAR_TURN_ABILITIES,
@@ -1628,21 +1875,17 @@ class SupabaseRoomController {
       status: 'PLAYING',
       startingPlayerIndex: 0,
       currentTurnIndex: 0,
-      turnStartedAt: this.getServerNow(),
+      turnStartedAt: serverNow,
       settlingStartedAt: null,
       activeBlockId: null,
       blocksMovedCount: 0,
-      players: this.roomState.players.map((p) => ({
-        ...p,
-        score: 0,
-        eliminated: false,
-        powerUp: null,
-      })),
+      players: resetPlayers,
       winnerId: null,
       loserId: null,
       gameOverReason: null,
       burningBlock: null,
       tremorQuakeNonce: 0,
+      groupEffort: null,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
       towerRestoreVersion: 1,
@@ -1661,14 +1904,395 @@ class SupabaseRoomController {
 
   public hoverBlock(blockId: number | null): void {
     if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
-    const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT') {
+      const active = this.roomState.players[this.roomState.currentTurnIndex];
+      if (active?.id !== this.clientId) return;
+    }
 
     void this.channel.send({
       type: 'broadcast',
       event: 'block:hovered',
       payload: { blockId, playerId: this.clientId },
     });
+  }
+
+  public sendCoopDrag(payload: RemoteCoopDragPayload): void {
+    if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT') return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'coop:drag',
+      payload,
+    });
+  }
+
+  public sendCoopPlaceRequest(payload: CoopPlaceRequestPayload): void {
+    if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT') return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'coop:place_request',
+      payload,
+    });
+  }
+
+  private async applyGroupEffortGrab(
+    playerId: string,
+    blockId: number,
+    committed: boolean
+  ): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const ge = this.roomState.groupEffort;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT' || !ge) return;
+    const ps = ge.playerStates[playerId];
+    if (!ps || ps.completedRound) return;
+
+    // Prevent grabbing a block already locked by another teammate
+    const lockedByOther = Object.values(ge.playerStates).some(
+      (other) => other.playerId !== playerId && !other.completedRound && other.activeBlockId === blockId
+    );
+    if (lockedByOther) return;
+    if (ps.activeBlockId !== null && ps.activeBlockId !== blockId) return;
+    if (!isBlockSelectable(this.roomState.blocks, blockId, false)) return;
+    if (!committed) return;
+
+    const player = this.roomState.players.find((p) => p.id === playerId);
+    const targetBlock = this.roomState.blocks.find((b) => b.id === blockId);
+    if (!targetBlock || targetBlock.isRemoved) return;
+
+    const collectedPowerUp = Boolean(targetBlock.hasMysteryPowerUp);
+    const applyBurnNow =
+      (ps.debuff === 'BURNING_HAND' || targetBlock.effect === 'BURN') &&
+      ps.burningBlock?.blockId !== blockId;
+    const applyLeadNow = ps.debuff === 'LEAD_BLOCK' && !targetBlock.isHeavy;
+
+    const needsCommit =
+      ps.activeBlockId !== blockId || collectedPowerUp || applyBurnNow || applyLeadNow;
+    if (!needsCommit) return;
+
+    let grantedPowerUp: PowerUpType | null = null;
+    let nextPlayers = this.roomState.players;
+    let nextBlocks = this.roomState.blocks;
+    let nextStableBlocks = this.roomState.lastStableBlocks;
+    let nextBurning = ps.burningBlock ?? null;
+
+    if (collectedPowerUp) {
+      grantedPowerUp = pickRandomPowerUp(GROUP_EFFORT_HELPFUL_POWER_UPS);
+      if (grantedPowerUp) {
+        nextPlayers = nextPlayers.map((p) =>
+          p.id === playerId ? { ...p, powerUp: grantedPowerUp } : p
+        );
+      }
+      nextBlocks = nextBlocks.map((b) =>
+        b.id === blockId ? { ...b, hasMysteryPowerUp: false } : b
+      );
+      nextStableBlocks = nextStableBlocks.map((b) =>
+        b.id === blockId ? { ...b, hasMysteryPowerUp: false } : b
+      );
+    }
+
+    if (applyLeadNow) {
+      nextBlocks = nextBlocks.map((b) =>
+        b.id === blockId ? { ...b, isHeavy: true } : b
+      );
+      nextStableBlocks = nextStableBlocks.map((b) =>
+        b.id === blockId ? { ...b, isHeavy: true } : b
+      );
+    }
+
+    if (applyBurnNow) {
+      nextBurning = {
+        blockId,
+        playerId,
+        startedAt: this.getServerNow(),
+        durationMs: BURN_DURATION_MS,
+      };
+      nextBlocks = nextBlocks.map((b) =>
+        b.id === blockId
+          ? { ...b, effect: 'BURN' as const, burnTurnsRemaining: BURN_MAX_TURNS }
+          : b
+      );
+      nextStableBlocks = nextStableBlocks.map((b) =>
+        b.id === blockId
+          ? { ...b, effect: 'BURN' as const, burnTurnsRemaining: BURN_MAX_TURNS }
+          : b
+      );
+    }
+
+    const nextGe = {
+      ...ge,
+      playerStates: {
+        ...ge.playerStates,
+        [playerId]: {
+          ...ps,
+          activeBlockId: blockId,
+          burningBlock: nextBurning,
+        },
+      },
+    };
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      players: nextPlayers,
+      blocks: nextBlocks,
+      lastStableBlocks: nextStableBlocks,
+      groupEffort: nextGe,
+    };
+
+    await this.commitAndBroadcastState(nextState);
+    if (grantedPowerUp) {
+      soundEngine.playPowerUpCollect(true);
+      const meta = POWER_UP_META[grantedPowerUp];
+      void this.broadcastSystemChat(
+        `${meta.emoji} ${player?.name ?? 'Teammate'} picked up ${meta.name}!`,
+        meta.emoji
+      );
+    }
+    if (applyLeadNow) {
+      void this.broadcastSystemChat(
+        `⚓ Lead Block debuff hit ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} (3× mass)!`,
+        '⚓'
+      );
+    }
+    if (applyBurnNow) {
+      void this.broadcastSystemChat(
+        `🔥 ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} IGNITED! Stack it within 10s!`,
+        '🔥'
+      );
+    }
+  }
+
+  private async applyGroupEffortPowerUp(
+    playerId: string,
+    powerUp: PowerUpType
+  ): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const ge = this.roomState.groupEffort;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT' || !ge) return;
+    const ps = ge.playerStates[playerId];
+    const player = this.roomState.players.find((p) => p.id === playerId);
+    if (!ps || ps.completedRound || !player || player.powerUp !== powerUp) return;
+
+    const nextPlayers = this.roomState.players.map((p) =>
+      p.id === playerId ? { ...p, powerUp: null } : p
+    );
+
+    if (powerUp === 'EASY_EXTRACT') {
+      if (ps.activeBlockId !== null) return;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        groupEffort: {
+          ...ge,
+          playerStates: {
+            ...ge.playerStates,
+            [playerId]: { ...ps, easyExtractActive: true },
+          },
+        },
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('EASY_EXTRACT', true);
+      await this.broadcastSystemChat(
+        `🔒 ${player.name} activated Easy Extract — anchoring the tower during pull!`,
+        '🔒'
+      );
+      return;
+    }
+
+    if (powerUp === 'BLINK_PLACE') {
+      if (ps.activeBlockId === null) return;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        groupEffort: {
+          ...ge,
+          playerStates: {
+            ...ge.playerStates,
+            [playerId]: { ...ps, blinkPlaceArmed: true },
+          },
+        },
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('BLINK_PLACE', true);
+      await this.broadcastSystemChat(
+        `⚡ ${player.name} activated Blink Place — teleporting Block #${ps.activeBlockId + 1} straight to the top!`,
+        '⚡'
+      );
+      return;
+    }
+
+    if (powerUp === 'RETURN_RECEIPT') {
+      if (ps.activeBlockId === null) return;
+      const returnedBlockId = ps.activeBlockId;
+      const orig = this.roomState.lastStableBlocks.find((b) => b.id === returnedBlockId);
+      const nextBlocks = orig
+        ? this.roomState.blocks.map((b) =>
+            b.id === returnedBlockId
+              ? {
+                  ...b,
+                  position: [...orig.position] as Vec3,
+                  quaternion: [...orig.quaternion] as Quat,
+                  layer: orig.layer,
+                  slot: orig.slot,
+                }
+              : b
+          )
+        : this.roomState.blocks;
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        blocks: cloneBlocks(nextBlocks),
+        groupEffort: {
+          ...ge,
+          playerStates: {
+            ...ge.playerStates,
+            [playerId]: {
+              ...ps,
+              activeBlockId: null,
+              burningBlock: null,
+              blinkPlaceArmed: false,
+            },
+          },
+        },
+        towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('RETURN_RECEIPT', true);
+      await this.broadcastSystemChat(
+        `↩️ ${player.name} used Return Receipt — safely returned Block #${returnedBlockId + 1}!`,
+        '↩️'
+      );
+    }
+  }
+
+  private async clearGroupEffortEasyExtract(playerId: string): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const ge = this.roomState.groupEffort;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT' || !ge) return;
+    const ps = ge.playerStates[playerId];
+    if (!ps || !ps.easyExtractActive) return;
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      groupEffort: {
+        ...ge,
+        playerStates: {
+          ...ge.playerStates,
+          [playerId]: { ...ps, easyExtractActive: false },
+        },
+      },
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
+  public async completeGroupEffortPlayerPlacement(
+    playerId: string,
+    blockId: number,
+    finalTransform: { position: Vec3; quaternion: Quat },
+    targetLayer?: number,
+    targetSlot?: number,
+    supportBlockIds: number[] = []
+  ): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    const ge = this.roomState.groupEffort;
+    if (this.roomState.presetMode !== 'GROUP_EFFORT' || !ge) return;
+    if (!this.isCoordinator()) return;
+
+    const ps = ge.playerStates[playerId];
+    if (!ps || ps.completedRound) return;
+    const player = this.roomState.players.find((p) => p.id === playerId);
+
+    const fallbackSlot = getValidTopPlacements(this.roomState.blocks, blockId)[0];
+    const resolvedLayer =
+      typeof targetLayer === 'number' ? targetLayer : fallbackSlot.layer;
+    const resolvedSlot =
+      typeof targetSlot === 'number' ? targetSlot : fallbackSlot.slot;
+    const applyGlue = ps.debuff === 'SUPERGLUE';
+
+    const resolvedSupportIds = applyGlue
+      ? supportBlockIds.length > 0
+        ? supportBlockIds
+        : this.roomState.blocks
+            .filter(
+              (b) =>
+                !b.isRemoved &&
+                b.id !== blockId &&
+                b.layer === Math.max(0, resolvedLayer - 1)
+            )
+            .map((b) => b.id)
+      : [];
+
+    const nextPlayers = this.roomState.players.map((p) =>
+      p.id === playerId ? { ...p, score: p.score + 1 } : p
+    );
+
+    const nextBlocks = this.roomState.blocks.map((b) =>
+      b.id === blockId
+        ? {
+            ...b,
+            layer: resolvedLayer,
+            slot: resolvedSlot,
+            position: finalTransform.position,
+            quaternion: finalTransform.quaternion,
+            isRemoved: false,
+            effect: null,
+            burnTurnsRemaining: null,
+            isGlued: applyGlue ? true : Boolean(b.isGlued),
+            gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
+          }
+        : b
+    );
+
+    const nextPlayerStates = {
+      ...ge.playerStates,
+      [playerId]: {
+        ...ps,
+        activeBlockId: null,
+        completedRound: true,
+        easyExtractActive: false,
+        blinkPlaceArmed: false,
+        burningBlock: null,
+      },
+    };
+
+    const { highestLayer } = getHighestOccupiedLayer(nextBlocks);
+    const nextPeakLayers = Math.max(ge.peakLayers, Math.max(INITIAL_LAYERS, highestLayer + 1));
+
+    const participatingIds = this.roomState.players
+      .filter((p) => p.connected && !p.eliminated && nextPlayerStates[p.id])
+      .map((p) => p.id);
+    const allCompleted =
+      participatingIds.length > 0 &&
+      participatingIds.every((id) => nextPlayerStates[id]?.completedRound);
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      status: allCompleted ? 'SETTLING' : 'PLAYING',
+      settlingStartedAt: allCompleted ? this.getServerNow() : null,
+      blocksMovedCount: this.roomState.blocksMovedCount + 1,
+      players: nextPlayers,
+      blocks: nextBlocks,
+      groupEffort: {
+        ...ge,
+        peakLayers: nextPeakLayers,
+        playerStates: nextPlayerStates,
+      },
+    };
+
+    await this.commitAndBroadcastState(nextState);
+    if (applyGlue) {
+      soundEngine.playSuperglueBond(true);
+      await this.broadcastSystemChat(
+        `🧴 Superglue bonded ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} onto Row #${Math.max(1, resolvedLayer)}!`,
+        '🧴'
+      );
+    }
+    if (allCompleted) {
+      await this.broadcastSystemChat(
+        `✅ All teammates placed their blocks! Settling tower for 3s...`,
+        '✅'
+      );
+    }
   }
 
   public broadcastSound(event: GlobalSoundEvent): void {
@@ -1682,6 +2306,47 @@ class SupabaseRoomController {
 
   public grabBlock(blockId: number, committed: boolean): void {
     if (!this.channel || !this.roomState || this.roomState.status !== 'PLAYING') return;
+
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      const ge = this.roomState.groupEffort;
+      const myPs = ge.playerStates[this.clientId];
+      if (!myPs || myPs.completedRound) return;
+      const lockedByOther = Object.values(ge.playerStates).some(
+        (other) =>
+          other.playerId !== this.clientId &&
+          !other.completedRound &&
+          other.activeBlockId === blockId
+      );
+      if (lockedByOther) {
+        this.callbacks?.onError('A teammate is already pulling that block!');
+        return;
+      }
+      if (myPs.activeBlockId !== null && myPs.activeBlockId !== blockId) {
+        this.callbacks?.onError('Single-block rule: finish moving your committed block first.');
+        return;
+      }
+      if (!isBlockSelectable(this.roomState.blocks, blockId, false)) {
+        this.callbacks?.onError('Illegal move: cannot pull from the top layer or incomplete top layer.');
+        return;
+      }
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'block:grabbed',
+        payload: { blockId, playerId: this.clientId, committed },
+      });
+      if (!committed) return;
+      if (this.isCoordinator()) {
+        void this.applyGroupEffortGrab(this.clientId, blockId, true);
+      } else {
+        void this.channel.send({
+          type: 'broadcast',
+          event: 'coop:grab',
+          payload: { playerId: this.clientId, blockId, committed: true },
+        });
+      }
+      return;
+    }
+
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (active?.id !== this.clientId) return;
 
@@ -1834,6 +2499,27 @@ class SupabaseRoomController {
     if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.mirageBlock) {
       return;
     }
+    if (this.roomState.presetMode === 'GROUP_EFFORT') {
+      const me = this.roomState.players.find((p) => p.id === this.clientId);
+      await this.broadcastSystemChat(
+        `👻 IT'S A TRAP! ${me?.name ?? 'A teammate'} grabbed a Mirage Block and yanked the tower skyward!`,
+        '👻'
+      );
+      if (!this.isCoordinator() && this.channel) {
+        window.setTimeout(() => {
+          void this.channel?.send({
+            type: 'broadcast',
+            event: 'coop:collapse',
+            payload: {
+              playerId: this.clientId,
+              reasonText: `👻 ${me?.name ?? 'A teammate'} triggered a Mirage Block! Group Effort over!`,
+            },
+          });
+        }, 680);
+      }
+      return;
+    }
+
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (!active || active.id !== this.clientId) return;
 
@@ -1845,6 +2531,19 @@ class SupabaseRoomController {
 
   public async clearEasyExtract(): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      if (this.isCoordinator()) {
+        await this.clearGroupEffortEasyExtract(this.clientId);
+      } else if (this.channel) {
+        void this.channel.send({
+          type: 'broadcast',
+          event: 'coop:clear_easy_extract',
+          payload: { playerId: this.clientId },
+        });
+      }
+      return;
+    }
+
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (!active || active.id !== this.clientId) return;
     if (!this.roomState.easyExtractActive) return;
@@ -1864,6 +2563,21 @@ class SupabaseRoomController {
     ) {
       return;
     }
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      const me = this.roomState.players.find((p) => p.id === this.clientId);
+      if (!me?.powerUp) return;
+      if (this.isCoordinator()) {
+        await this.applyGroupEffortPowerUp(this.clientId, me.powerUp);
+      } else if (this.channel) {
+        void this.channel.send({
+          type: 'broadcast',
+          event: 'coop:powerup',
+          payload: { playerId: this.clientId, powerUp: me.powerUp },
+        });
+      }
+      return;
+    }
+
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (!active || active.id !== this.clientId || !active.powerUp) return;
 
@@ -2190,8 +2904,12 @@ class SupabaseRoomController {
   public syncPhysics(compactBlocks: CompactBlockTuple[]): void {
     if (!this.channel || !this.roomState) return;
     if (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING') return;
-    const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (this.roomState.presetMode === 'GROUP_EFFORT') {
+      if (!this.isCoordinator()) return;
+    } else {
+      const active = this.roomState.players[this.roomState.currentTurnIndex];
+      if (active?.id !== this.clientId) return;
+    }
 
     // Keep local roomState blocks aligned with latest simulated transforms
     for (const tuple of compactBlocks) {
@@ -2219,6 +2937,18 @@ class SupabaseRoomController {
     supportBlockIds: number[] = []
   ): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      await this.completeGroupEffortPlayerPlacement(
+        this.clientId,
+        blockId,
+        finalTransform,
+        targetLayer,
+        targetSlot,
+        supportBlockIds
+      );
+      return;
+    }
+
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (active?.id !== this.clientId) return;
 
@@ -2401,10 +3131,38 @@ class SupabaseRoomController {
     );
   }
 
-  public async reportCollapse(): Promise<void> {
+  public async reportCollapse(
+    overrideLoserId?: string | null,
+    overrideReasonText?: string
+  ): Promise<void> {
     if (!this.roomState) return;
     if (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING') return;
     if (Date.now() - this.lastRestoreOrCollapseAt < 2500) return;
+
+    if (this.roomState.presetMode === 'GROUP_EFFORT' && this.roomState.groupEffort) {
+      if (!this.isCoordinator()) {
+        void this.channel?.send({
+          type: 'broadcast',
+          event: 'coop:collapse',
+          payload: { playerId: overrideLoserId ?? this.clientId, reasonText: overrideReasonText },
+        });
+        return;
+      }
+      this.lastRestoreOrCollapseAt = Date.now();
+      const ended = this.buildEndedState(
+        this.roomState,
+        overrideLoserId ?? null,
+        'TOWER_COLLAPSED'
+      );
+      await this.commitAndBroadcastState(ended);
+      await this.broadcastSystemChat(
+        overrideReasonText ||
+          `💥 TIMBER! The tower collapsed in Round ${this.roomState.groupEffort.roundNumber} — Group Effort over!`,
+        '💥'
+      );
+      return;
+    }
+
     this.lastRestoreOrCollapseAt = Date.now();
 
     const active = this.roomState.players[this.roomState.currentTurnIndex];
@@ -2435,13 +3193,64 @@ class SupabaseRoomController {
       eliminated: false,
       powerUp: null,
     }));
+    const isGroupEffort = this.roomState.presetMode === 'GROUP_EFFORT';
+    const powerUpsOn = isGroupEffort || this.roomState.powerUpsEnabled !== false;
+    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const serverNow = this.getServerNow();
+
+    if (isGroupEffort) {
+      const rolled = rollGroupEffortRound({
+        players: resetPlayers,
+        blocks: freshBlocks,
+        existingMirage: null,
+        roundNumber: 1,
+        roundsSurvived: 0,
+        peakLayers: INITIAL_LAYERS,
+        wheelSpinNonce: (this.roomState.groupEffort?.wheelSpinNonce ?? 0) + 1,
+        nowMs: serverNow,
+      });
+      const nextState: RoomState = {
+        ...this.roomState,
+        ...CLEAR_TURN_ABILITIES,
+        powerUpsEnabled: true,
+        status: 'PLAYING',
+        startingPlayerIndex: 0,
+        currentTurnIndex: 0,
+        turnStartedAt: serverNow + GROUP_EFFORT_WHEEL_DURATION_MS,
+        turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+        settlingStartedAt: null,
+        activeBlockId: null,
+        burningBlock: null,
+        tremorQuakeNonce: 0,
+        mirageBlock: rolled.mirageBlock,
+        groupEffort: rolled.groupEffort,
+        blocksMovedCount: 0,
+        players: resetPlayers,
+        blocks: cloneBlocks(rolled.blocks),
+        lastStableBlocks: cloneBlocks(rolled.blocks),
+        towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+        winnerId: null,
+        loserId: null,
+        gameOverReason: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      await this.broadcastSystemChat(
+        '🤝 Group Effort Rematch! Spin your debuff wheels & build higher than before!',
+        '🔄'
+      );
+      for (const note of rolled.announcements) {
+        await this.broadcastSystemChat(note, '🎡');
+      }
+      return;
+    }
+
     const nextStarter = this.findNextConnectedPlayerIndex(
       this.roomState,
       this.roomState.startingPlayerIndex,
       resetPlayers
     );
-    const powerUpsOn = this.roomState.powerUpsEnabled !== false;
-    const freshBlocks = createInitialBlocks(powerUpsOn);
 
     const nextState: RoomState = {
       ...this.roomState,
@@ -2450,11 +3259,12 @@ class SupabaseRoomController {
       status: 'PLAYING',
       startingPlayerIndex: nextStarter,
       currentTurnIndex: nextStarter,
-      turnStartedAt: this.getServerNow(),
+      turnStartedAt: serverNow,
       settlingStartedAt: null,
       activeBlockId: null,
       burningBlock: null,
       tremorQuakeNonce: 0,
+      groupEffort: null,
       blocksMovedCount: 0,
       players: resetPlayers,
       blocks: freshBlocks,

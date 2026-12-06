@@ -1,5 +1,12 @@
 # Timber Stack Changelog
 
+## v1.0.22
+### New Co-op Game Mode: Group Effort
+- **Simultaneous Co-op Turns**: Everyone plays at the same time to build the tower as high as possible — once every teammate stacks their block, the tower settles for 3s and advances to the next round.
+- **Individual Per-Player Debuff Wheel**: Each round starts with an animated debuff wheel spin per player landing on 🧊 **Ice Block**, 🔥 **Burning Hand**, ⚓ **Lead Block**, 🧴 **Superglue**, or 👻 **Mirage Block**.
+- **Helpful Mystery `?` Blocks**: Spawn co-op support abilities (**Easy Extract**, **Blink Place**, and **Return Receipt**) to help the team survive.
+- **Shared Stakes & Co-op Scoreboard**: If any player fails or topples the tower, everyone loses — showing **Peak Tower Height (layers)** and **Rounds Survived**.
+
 ## v1.0.21
 ### Bug Fixes & Improvements
 - **Karate Flick Black-Screen Fix**: Fixed a crash when Karate Flick deleted a block from play by safely detaching disposed Rapier rigid bodies and joints before unmounting.

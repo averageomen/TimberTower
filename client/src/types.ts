@@ -10,7 +10,68 @@ export type GameMode = 'ONLINE' | 'LOCAL';
 
 export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 
-export type GamePresetMode = 'CLASSIC' | 'STANDARD' | 'HOT_TOWER' | 'CUSTOM';
+export type GamePresetMode = 'CLASSIC' | 'STANDARD' | 'HOT_TOWER' | 'GROUP_EFFORT' | 'CUSTOM';
+
+export type GroupEffortDebuff =
+  | 'ICE_BLOCK'
+  | 'BURNING_HAND'
+  | 'LEAD_BLOCK'
+  | 'SUPERGLUE'
+  | 'MIRAGE_BLOCK';
+
+export const GROUP_EFFORT_DEBUFFS: readonly GroupEffortDebuff[] = [
+  'ICE_BLOCK',
+  'BURNING_HAND',
+  'LEAD_BLOCK',
+  'SUPERGLUE',
+  'MIRAGE_BLOCK',
+];
+
+export const GROUP_EFFORT_HELPFUL_POWER_UPS: readonly PowerUpType[] = [
+  'EASY_EXTRACT',
+  'BLINK_PLACE',
+  'RETURN_RECEIPT',
+];
+
+export interface GroupEffortPlayerState {
+  playerId: string;
+  debuff: GroupEffortDebuff | null;
+  activeBlockId: number | null;
+  completedRound: boolean;
+  easyExtractActive?: boolean;
+  blinkPlaceArmed?: boolean;
+  burningBlock?: BurningBlockState | null;
+}
+
+export interface GroupEffortState {
+  roundNumber: number;
+  roundsSurvived: number;
+  peakLayers: number;
+  wheelSpinStartedAt: number | null;
+  wheelSpinDurationMs: number;
+  wheelSpinNonce: number;
+  playerStates: Record<string, GroupEffortPlayerState>;
+}
+
+export interface RemoteCoopDragPayload {
+  playerId: string;
+  blockId: number;
+  position: Vec3;
+  quaternion: Quat;
+  phase: 'PULLING' | 'PLACING';
+  hasClearedTop: boolean;
+  updatedAt: number;
+}
+
+export interface CoopPlaceRequestPayload {
+  playerId: string;
+  blockId: number;
+  dropPos: Vec3;
+  quaternion: Quat;
+  layer: number;
+  slot: number;
+  isBlink?: boolean;
+}
 
 export interface CustomGameConfig {
   enabledPowerUps: PowerUpType[];
@@ -285,6 +346,7 @@ export interface RoomState {
   nextTurnSpeedrunWager?: boolean;
   nextTurnSmokeScreen?: boolean;
   nextTurnBottomFiveOnly?: boolean;
+  groupEffort?: GroupEffortState | null;
   winnerId: string | null;
   loserId: string | null;
   gameOverReason: GameOverReason;
@@ -317,6 +379,8 @@ export const BLOCKS_PER_LAYER = 3;
 export const TOTAL_BLOCKS = INITIAL_LAYERS * BLOCKS_PER_LAYER;
 
 export const TURN_DURATION_MS = 45_000;
+export const GROUP_EFFORT_ROUND_DURATION_MS = 60_000;
+export const GROUP_EFFORT_WHEEL_DURATION_MS = 3_800;
 export const SHOT_CLOCK_TURN_DURATION_MS = 22_500;
 export const SPEEDRUN_WAGER_DURATION_MS = 6_000;
 export const SETTLING_DURATION_MS = 3_000;
@@ -701,4 +765,121 @@ export function getValidTopPlacements(
   }
 
   return slots;
+}
+
+export function rollGroupEffortRound(params: {
+  players: Player[];
+  blocks: BlockState[];
+  existingMirage: MirageBlockState | null;
+  roundNumber: number;
+  roundsSurvived: number;
+  peakLayers: number;
+  wheelSpinNonce: number;
+  nowMs: number;
+}): {
+  blocks: BlockState[];
+  mirageBlock: MirageBlockState | null;
+  groupEffort: GroupEffortState;
+  announcements: string[];
+} {
+  const {
+    players,
+    existingMirage,
+    roundNumber,
+    roundsSurvived,
+    wheelSpinNonce,
+    nowMs,
+  } = params;
+
+  let nextBlocks = params.blocks.map((b) => ({ ...b }));
+  let nextMirage: MirageBlockState | null = existingMirage ? { ...existingMirage } : null;
+  const announcements: string[] = [];
+  const playerStates: Record<string, GroupEffortPlayerState> = {};
+
+  const { highestLayer } = getHighestOccupiedLayer(nextBlocks);
+  const currentLayers = Math.max(INITIAL_LAYERS, highestLayer + 1);
+  const nextPeakLayers = Math.max(params.peakLayers, currentLayers);
+
+  const activePlayers = players.filter((p) => p.connected && !p.eliminated);
+  const participating = activePlayers.length > 0 ? activePlayers : players;
+
+  for (const player of participating) {
+    const canSpawnMirage = !nextMirage && Boolean(findEmptyGapSlot(nextBlocks));
+    const pool: GroupEffortDebuff[] = canSpawnMirage
+      ? [...GROUP_EFFORT_DEBUFFS]
+      : GROUP_EFFORT_DEBUFFS.filter((d) => d !== 'MIRAGE_BLOCK');
+    const debuff = pool[Math.floor(Math.random() * pool.length)];
+
+    playerStates[player.id] = {
+      playerId: player.id,
+      debuff,
+      activeBlockId: null,
+      completedRound: false,
+      easyExtractActive: false,
+      blinkPlaceArmed: false,
+      burningBlock: null,
+    };
+
+    if (debuff === 'ICE_BLOCK') {
+      const iceCandidates = nextBlocks.filter(
+        (b) =>
+          !b.isRemoved &&
+          !b.effect &&
+          !b.isGlued &&
+          isBlockSelectable(nextBlocks, b.id)
+      );
+      if (iceCandidates.length > 0) {
+        const picked = iceCandidates[Math.floor(Math.random() * iceCandidates.length)];
+        nextBlocks = nextBlocks.map((b) =>
+          b.id === picked.id
+            ? {
+                ...b,
+                effect: 'ICE' as const,
+                burnTurnsRemaining: null,
+                hasMysteryPowerUp: false,
+              }
+            : b
+        );
+        announcements.push(`🧊 ${player.name}'s wheel froze Block #${picked.id + 1}!`);
+      } else {
+        announcements.push(`🧊 ${player.name} spun Ice Block!`);
+      }
+    } else if (debuff === 'MIRAGE_BLOCK') {
+      const gap = findEmptyGapSlot(nextBlocks);
+      if (gap) {
+        nextMirage = {
+          id: nowMs + Math.floor(Math.random() * 1000),
+          layer: gap.layer,
+          slot: gap.slot,
+          position: gap.position,
+          quaternion: gap.quaternion,
+          ownerId: player.id,
+        };
+        announcements.push(`👻 ${player.name}'s wheel hid a Mirage Block inside the tower!`);
+      } else {
+        announcements.push(`👻 ${player.name} spun Mirage Block!`);
+      }
+    } else if (debuff === 'BURNING_HAND') {
+      announcements.push(`🔥 ${player.name} spun Burning Hand (10s burn on pull)!`);
+    } else if (debuff === 'LEAD_BLOCK') {
+      announcements.push(`⚓ ${player.name} spun Lead Block (3× heavy pull)!`);
+    } else if (debuff === 'SUPERGLUE') {
+      announcements.push(`🧴 ${player.name} spun Superglue (placed block bonds rigidly)!`);
+    }
+  }
+
+  return {
+    blocks: nextBlocks,
+    mirageBlock: nextMirage,
+    groupEffort: {
+      roundNumber,
+      roundsSurvived,
+      peakLayers: nextPeakLayers,
+      wheelSpinStartedAt: nowMs,
+      wheelSpinDurationMs: GROUP_EFFORT_WHEEL_DURATION_MS,
+      wheelSpinNonce,
+      playerStates,
+    },
+    announcements,
+  };
 }

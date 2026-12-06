@@ -16,12 +16,14 @@ import {
 } from 'lucide-react';
 import { soundEngine } from '../audio/soundEngine';
 import { supabaseMultiplayer } from '../network/supabaseClient';
+import { DebuffWheelModal } from './DebuffWheelModal';
 import { copyToClipboard } from './Lobby';
 import {
   ChatMessage,
   findEmptyGapSlot,
   GameMode,
   getHighestOccupiedLayer,
+  INITIAL_LAYERS,
   POWER_UP_META,
   PowerUpType,
   RoomState,
@@ -141,9 +143,41 @@ export function GameHUD({
   }, [chatMessages]);
 
   const activePlayer = roomState.players[roomState.currentTurnIndex];
-  const isMyTurn =
-    mode === 'LOCAL' ||
-    (Boolean(mySocketId) && activePlayer?.id === mySocketId);
+  const isGroupEffort =
+    roomState.presetMode === 'GROUP_EFFORT' && Boolean(roomState.groupEffort);
+  const groupEffort = isGroupEffort ? roomState.groupEffort ?? null : null;
+  const myPlayer =
+    mode === 'LOCAL'
+      ? activePlayer
+      : roomState.players.find((p) => p.id === mySocketId);
+  const myPlayerId = myPlayer?.id ?? null;
+  const myGroupState =
+    groupEffort && myPlayerId ? groupEffort.playerStates[myPlayerId] ?? null : null;
+  const wheelSpinActive = Boolean(
+    groupEffort?.wheelSpinStartedAt &&
+      nowMs - groupEffort.wheelSpinStartedAt < (groupEffort.wheelSpinDurationMs || 3800)
+  );
+
+  const isMyTurn = isGroupEffort
+    ? Boolean(
+        roomState.status === 'PLAYING' &&
+          !wheelSpinActive &&
+          myGroupState &&
+          !myGroupState.completedRound
+      )
+    : mode === 'LOCAL' || (Boolean(mySocketId) && activePlayer?.id === mySocketId);
+
+  const myActiveBlockId = isGroupEffort
+    ? myGroupState?.activeBlockId ?? null
+    : roomState.activeBlockId;
+
+  const participatingStates = groupEffort
+    ? roomState.players
+        .filter((p) => p.connected && !p.eliminated && groupEffort.playerStates[p.id])
+        .map((p) => groupEffort.playerStates[p.id])
+    : [];
+  const completedCount = participatingStates.filter((ps) => ps.completedRound).length;
+  const totalParticipants = participatingStates.length;
 
   const turnElapsedMs = Math.max(0, nowMs - roomState.turnStartedAt);
   const turnRemainingMs = Math.min(
@@ -166,7 +200,9 @@ export function GameHUD({
       : 0;
   const settlingSec = (settlingRemainingMs / 1000).toFixed(1);
 
-  const burnBlock = roomState.burningBlock;
+  const burnBlock = isGroupEffort
+    ? myGroupState?.burningBlock ?? null
+    : roomState.burningBlock;
   const burnElapsedMs =
     burnBlock && roomState.status === 'PLAYING'
       ? Math.max(0, nowMs - burnBlock.startedAt)
@@ -179,7 +215,7 @@ export function GameHUD({
   const pullsRemaining = roomState.pullsRemainingThisTurn ?? 1;
 
   useEffect(() => {
-    if (roomState.status !== 'PLAYING' || !roomState.burningBlock || burnRemainingSec <= 0) {
+    if (roomState.status !== 'PLAYING' || !burnBlock || burnRemainingSec <= 0) {
       lastBurnTickSecondRef.current = null;
       return;
     }
@@ -187,10 +223,10 @@ export function GameHUD({
       lastBurnTickSecondRef.current = burnRemainingSec;
       soundEngine.playBurnTick(false);
     }
-  }, [roomState.status, roomState.burningBlock, burnRemainingSec]);
+  }, [roomState.status, burnBlock, burnRemainingSec]);
 
   useEffect(() => {
-    if (roomState.status !== 'PLAYING') {
+    if (roomState.status !== 'PLAYING' || wheelSpinActive) {
       lastTickSecondRef.current = null;
       return;
     }
@@ -198,13 +234,9 @@ export function GameHUD({
       lastTickSecondRef.current = turnRemainingSec;
       soundEngine.playCountdownTick();
     }
-  }, [roomState.status, turnRemainingSec]);
+  }, [roomState.status, wheelSpinActive, turnRemainingSec]);
 
   const { highestLayer } = getHighestOccupiedLayer(roomState.blocks);
-  const myPlayer =
-    mode === 'LOCAL'
-      ? activePlayer
-      : roomState.players.find((p) => p.id === mySocketId);
   const myPowerUp = myPlayer?.powerUp ?? null;
   const winner = roomState.players.find((p) => p.id === roomState.winnerId);
   const loser = roomState.players.find((p) => p.id === roomState.loserId);
@@ -285,40 +317,76 @@ export function GameHUD({
                 ⚙️ Custom
               </div>
             )}
+
+            {isGroupEffort && groupEffort && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-emerald-400/55 bg-emerald-950/80 px-3 py-1.5 text-xs font-semibold text-emerald-200 backdrop-blur-md">
+                🤝 Group Effort • Round {groupEffort.roundNumber}
+                <span className="mx-0.5 text-emerald-500/70">•</span>
+                <span className="font-mono text-emerald-100">
+                  {groupEffort.roundsSurvived} survived
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">
             {roomState.players.map((player, idx) => {
-              const isTurn =
-                idx === roomState.currentTurnIndex &&
-                roomState.status !== 'GAME_OVER' &&
-                !player.eliminated;
+              const gePs = groupEffort?.playerStates[player.id] ?? null;
+              const isTurn = isGroupEffort
+                ? roomState.status === 'PLAYING' && Boolean(gePs && !gePs.completedRound)
+                : idx === roomState.currentTurnIndex &&
+                  roomState.status !== 'GAME_OVER' &&
+                  !player.eliminated;
               const isMe = mode === 'ONLINE' && player.id === mySocketId;
+              const isLocalFocused = mode === 'LOCAL' && idx === roomState.currentTurnIndex;
+              const debuffMeta = gePs?.debuff ? POWER_UP_META[gePs.debuff] : null;
               return (
                 <div
                   key={player.id}
                   className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs backdrop-blur-md transition ${
                     player.eliminated
                       ? 'border-red-900/60 bg-red-950/40 text-stone-500 opacity-70'
-                      : isTurn
-                        ? 'border-amber-400/80 bg-amber-950/80 text-amber-100 shadow-lg shadow-amber-500/15'
-                        : 'border-stone-700/70 bg-stone-900/75 text-stone-300'
+                      : isGroupEffort && gePs?.completedRound
+                        ? 'border-emerald-500/60 bg-emerald-950/65 text-emerald-100'
+                        : isTurn || isLocalFocused
+                          ? 'border-amber-400/80 bg-amber-950/80 text-amber-100 shadow-lg shadow-amber-500/15'
+                          : 'border-stone-700/70 bg-stone-900/75 text-stone-300'
                   }`}
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
                       player.eliminated || !player.connected
                         ? 'bg-red-500'
-                        : isTurn
-                          ? 'animate-pulse bg-amber-400'
-                          : 'bg-emerald-400'
+                        : isGroupEffort && gePs?.completedRound
+                          ? 'bg-emerald-400'
+                          : isTurn
+                            ? 'animate-pulse bg-amber-400'
+                            : 'bg-emerald-400'
                     }`}
                   />
                   <span className={`font-semibold ${player.eliminated ? 'line-through' : ''}`}>
                     {player.name}
                     {isMe ? ' (You)' : ''}
                   </span>
-                  {player.eliminated ? (
+                  {isGroupEffort && debuffMeta && (
+                    <span
+                      title={`${debuffMeta.name}: ${debuffMeta.description}`}
+                      className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                    >
+                      {debuffMeta.emoji}
+                    </span>
+                  )}
+                  {isGroupEffort && gePs ? (
+                    gePs.completedRound ? (
+                      <span className="rounded bg-emerald-600/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                        ✓ Done
+                      </span>
+                    ) : (
+                      <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                        {player.score}
+                      </span>
+                    )
+                  ) : player.eliminated ? (
                     <span className="rounded bg-red-900/70 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-200">
                       Out
                     </span>
@@ -333,18 +401,26 @@ export function GameHUD({
           </div>
         </div>
 
-        {/* Center: Turn Banner & 45s Timer */}
+        {/* Center: Turn Banner & Timer */}
         {roomState.status !== 'GAME_OVER' && (
           <div className="pointer-events-auto mx-auto flex min-w-[260px] max-w-sm flex-col items-center rounded-2xl border border-stone-700/80 bg-stone-900/85 px-4 py-2.5 shadow-xl backdrop-blur-md">
             <div className="flex w-full items-center justify-between gap-4 text-xs font-semibold">
-              <span className={isMyTurn ? 'text-amber-300' : 'text-stone-300'}>
+              <span className={isMyTurn ? 'text-amber-300' : 'text-emerald-300'}>
                 {roomState.status === 'SETTLING'
-                  ? 'Checking Tower Stability...'
-                  : mode === 'LOCAL'
-                    ? `${activePlayer?.name ?? 'Player'}'s Turn`
-                    : isMyTurn
-                      ? 'Your Turn!'
-                      : `${activePlayer?.name ?? 'Opponent'}'s Turn`}
+                  ? 'Settling Tower for Next Round...'
+                  : isGroupEffort
+                    ? wheelSpinActive
+                      ? '🎡 Spinning Debuff Wheel...'
+                      : myGroupState?.completedRound
+                        ? `✓ Block Placed! Waiting (${completedCount}/${totalParticipants})`
+                        : mode === 'LOCAL'
+                          ? `${activePlayer?.name ?? 'Player'}'s Pull (${completedCount}/${totalParticipants})`
+                          : `🤝 Pull Together! (${completedCount}/${totalParticipants} Placed)`
+                    : mode === 'LOCAL'
+                      ? `${activePlayer?.name ?? 'Player'}'s Turn`
+                      : isMyTurn
+                        ? 'Your Turn!'
+                        : `${activePlayer?.name ?? 'Opponent'}'s Turn`}
               </span>
               <span
                 className={`flex items-center gap-1 font-mono ${
@@ -371,15 +447,43 @@ export function GameHUD({
 
             {roomState.status === 'PLAYING' && (
               <div className="mt-1.5 text-[11px] text-stone-400">
-                {roomState.activeBlockId !== null
-                  ? `Block #${roomState.activeBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
-                  : isMyTurn
-                    ? roomState.activeTurnBottomFiveOnly
-                      ? '🌋 Tremor Bluff: Pull ONLY from the bottom 5 layers!'
-                      : 'Pull any block below the top layer'
-                    : 'Watch your opponent move'}
+                {myActiveBlockId !== null
+                  ? `Block #${myActiveBlockId + 1} locked — R / Right-Click: Rotate • F: Flip on Side`
+                  : isGroupEffort
+                    ? myGroupState?.completedRound
+                      ? 'Teammates are still stacking their blocks...'
+                      : 'Pull & stack a block together — if anyone fails, everyone loses!'
+                    : isMyTurn
+                      ? roomState.activeTurnBottomFiveOnly
+                        ? '🌋 Tremor Bluff: Pull ONLY from the bottom 5 layers!'
+                        : 'Pull any block below the top layer'
+                      : 'Watch your opponent move'}
               </div>
             )}
+
+            {isGroupEffort &&
+              roomState.status === 'PLAYING' &&
+              myGroupState &&
+              (myGroupState.debuff || myGroupState.easyExtractActive || myGroupState.blinkPlaceArmed) && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                  {myGroupState.debuff && (
+                    <span className="rounded-lg border border-orange-400/65 bg-orange-950/80 px-2 py-0.5 text-[10px] font-bold text-orange-200">
+                      {POWER_UP_META[myGroupState.debuff].emoji} Your Debuff:{' '}
+                      {POWER_UP_META[myGroupState.debuff].name}
+                    </span>
+                  )}
+                  {myGroupState.easyExtractActive && (
+                    <span className="rounded-lg border border-blue-400/70 bg-blue-950/85 px-2 py-0.5 text-[10px] font-bold text-blue-200">
+                      🔒 Easy Extract Active
+                    </span>
+                  )}
+                  {myGroupState.blinkPlaceArmed && (
+                    <span className="rounded-lg border border-cyan-400/70 bg-cyan-950/85 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                      ⚡ Blink Place Armed
+                    </span>
+                  )}
+                </div>
+              )}
 
             {roomState.status === 'PLAYING' &&
               (pullsRemaining > 1 ||
@@ -640,10 +744,10 @@ export function GameHUD({
               const meta = POWER_UP_META[myPowerUp];
               const needsLockedBlock =
                 (myPowerUp === 'RETURN_RECEIPT' || myPowerUp === 'BLINK_PLACE') &&
-                roomState.activeBlockId === null;
+                myActiveBlockId === null;
               const requiresUnpulledBlock =
                 (myPowerUp === 'KARATE_FLICK' || myPowerUp === 'EASY_EXTRACT') &&
-                roomState.activeBlockId !== null;
+                myActiveBlockId !== null;
               const needsEmptyGap =
                 myPowerUp === 'MIRAGE_BLOCK' && findEmptyGapSlot(roomState.blocks) === null;
               const isDisabled = needsLockedBlock || requiresUnpulledBlock || needsEmptyGap;
@@ -823,6 +927,16 @@ export function GameHUD({
         </div>
       </div>
 
+      {/* Group Effort Per-Round Debuff Wheel Modal */}
+      {isGroupEffort && groupEffort && roomState.status === 'PLAYING' && (
+        <DebuffWheelModal
+          groupEffort={groupEffort}
+          players={roomState.players}
+          myPlayerId={myPlayerId}
+          nowMs={nowMs}
+        />
+      )}
+
       {/* Game Over / Rematch Modal */}
       {roomState.status === 'GAME_OVER' && (
         <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-stone-950/65 p-4 backdrop-blur-sm">
@@ -831,34 +945,84 @@ export function GameHUD({
               <Trophy className="h-7 w-7" />
             </div>
 
-            <h2 className="text-2xl font-extrabold text-amber-50">
-              {roomState.rulesMode === 'ELIMINATION'
-                ? 'LAST BUILDER STANDING!'
-                : roomState.gameOverReason === 'TIMEOUT'
-                  ? "TIME'S UP!"
-                  : roomState.gameOverReason === 'PLAYER_DISCONNECTED'
-                    ? 'MATCH FORFEITED'
-                    : 'TIMBER!'}
-            </h2>
+            {isGroupEffort && groupEffort ? (
+              <>
+                <div className="mb-1 inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">
+                  🤝 Group Effort Co-op
+                </div>
+                <h2 className="text-2xl font-extrabold text-amber-50">
+                  {roomState.gameOverReason === 'TIMEOUT' ? "TIME'S UP!" : 'TOWER TOPPLED!'}
+                </h2>
+                <p className="mt-1 text-sm text-stone-300">
+                  {loser
+                    ? roomState.gameOverReason === 'TIMEOUT'
+                      ? `${loser.name} ran out of time — all players lose!`
+                      : `${loser.name} failed to hold the tower — all players lose!`
+                    : 'The tower collapsed — all players lose!'}
+                </p>
 
-            <p className="mt-1 text-sm text-stone-300">
-              {winner
-                ? roomState.rulesMode === 'ELIMINATION'
-                  ? `${winner.name} survived Elimination Tower!`
-                  : `${winner.name} wins the round!`
-                : loser
-                  ? `${loser.name} toppled the tower after ${roomState.blocksMovedCount} moves.`
-                  : 'The tower collapsed!'}
-            </p>
-            {winner && loser && (
-              <p className="mt-0.5 text-xs text-stone-400">
-                {loser.name}{' '}
-                {roomState.gameOverReason === 'TIMEOUT'
-                  ? 'ran out of time.'
-                  : roomState.gameOverReason === 'PLAYER_DISCONNECTED'
-                    ? 'disconnected.'
-                    : 'knocked over the tower.'}
-              </p>
+                <div className="mt-4 grid grid-cols-2 gap-2.5">
+                  <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-950/60 to-stone-950/90 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300/80">
+                      🏗️ Peak Tower Height
+                    </div>
+                    <div className="mt-1 font-mono text-2xl font-black text-amber-100">
+                      {Math.max(groupEffort.peakLayers, highestLayer + 1)}
+                      <span className="ml-1 text-xs font-semibold text-amber-300">layers</span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-stone-400">
+                      +{Math.max(0, Math.max(groupEffort.peakLayers, highestLayer + 1) - INITIAL_LAYERS)}{' '}
+                      layers built
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-400/40 bg-gradient-to-br from-emerald-950/60 to-stone-950/90 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300/80">
+                      🛡️ Rounds Survived
+                    </div>
+                    <div className="mt-1 font-mono text-2xl font-black text-emerald-100">
+                      {groupEffort.roundsSurvived}
+                      <span className="ml-1 text-xs font-semibold text-emerald-300">
+                        {groupEffort.roundsSurvived === 1 ? 'round' : 'rounds'}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-stone-400">
+                      {roomState.blocksMovedCount} total blocks stacked
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 className="text-2xl font-extrabold text-amber-50">
+                  {roomState.rulesMode === 'ELIMINATION'
+                    ? 'LAST BUILDER STANDING!'
+                    : roomState.gameOverReason === 'TIMEOUT'
+                      ? "TIME'S UP!"
+                      : roomState.gameOverReason === 'PLAYER_DISCONNECTED'
+                        ? 'MATCH FORFEITED'
+                        : 'TIMBER!'}
+                </h2>
+
+                <p className="mt-1 text-sm text-stone-300">
+                  {winner
+                    ? roomState.rulesMode === 'ELIMINATION'
+                      ? `${winner.name} survived Elimination Tower!`
+                      : `${winner.name} wins the round!`
+                    : loser
+                      ? `${loser.name} toppled the tower after ${roomState.blocksMovedCount} moves.`
+                      : 'The tower collapsed!'}
+                </p>
+                {winner && loser && (
+                  <p className="mt-0.5 text-xs text-stone-400">
+                    {loser.name}{' '}
+                    {roomState.gameOverReason === 'TIMEOUT'
+                      ? 'ran out of time.'
+                      : roomState.gameOverReason === 'PLAYER_DISCONNECTED'
+                        ? 'disconnected.'
+                        : 'knocked over the tower.'}
+                  </p>
+                )}
+              </>
             )}
 
             <div className="mt-5 grid grid-cols-2 gap-2 text-left">

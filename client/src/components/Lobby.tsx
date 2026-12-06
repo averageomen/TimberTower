@@ -234,6 +234,7 @@ const PRESET_CARDS: Array<{
   title: string;
   subtitle: string;
   accent: string;
+  fullWidth?: boolean;
 }> = [
   {
     id: 'CLASSIC',
@@ -258,6 +259,13 @@ const PRESET_CARDS: Array<{
     title: '⚙️ Custom',
     subtitle: 'Pick abilities & spawn rate',
     accent: 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100',
+  },
+  {
+    id: 'GROUP_EFFORT',
+    title: '🤝 Group Effort',
+    subtitle: 'Co-op simultaneous turns • Debuff wheel • Helpful ? blocks',
+    accent: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100',
+    fullWidth: true,
   },
 ];
 
@@ -301,6 +309,8 @@ function GameModePanel({
               disabled={!editable}
               onClick={() => onSelectPreset(card.id)}
               className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
+                card.fullWidth ? 'col-span-2' : ''
+              } ${
                 active
                   ? card.accent
                   : 'border-stone-800 bg-stone-900/70 text-stone-400 hover:text-stone-200'
@@ -312,6 +322,18 @@ function GameModePanel({
           );
         })}
       </div>
+
+      {presetMode === 'GROUP_EFFORT' && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11px] leading-relaxed text-emerald-100/90">
+          <div className="font-bold text-emerald-300">Co-op Survival Rules</div>
+          <ul className="mt-1 space-y-0.5 text-[10.5px] text-emerald-100/80">
+            <li>• Everyone plays at once — stack all teammates&apos; blocks to settle &amp; advance the round.</li>
+            <li>• Each player spins a random debuff wheel: 🧊 Ice, 🔥 Burning Hand, ⚓ Lead, 🧴 Superglue, or 👻 Mirage.</li>
+            <li>• Mystery <span className="font-bold text-amber-300">?</span> blocks drop helpful co-op power-ups (🔒 Easy Extract, ⚡ Blink Place, ↩️ Return Receipt).</li>
+            <li>• If any player fails or topples the tower, everyone loses — chase the highest tower &amp; rounds survived!</li>
+          </ul>
+        </div>
+      )}
 
       {presetMode === 'CUSTOM' && (
         <div className="space-y-2.5 rounded-xl border border-cyan-500/25 bg-stone-900/80 p-2.5">

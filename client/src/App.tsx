@@ -18,6 +18,7 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   CompactBlockTuple,
+  CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
   CustomGameConfig,
@@ -26,11 +27,18 @@ import {
   GameMode,
   GamePresetMode,
   GameRulesMode,
+  getHighestOccupiedLayer,
+  GROUP_EFFORT_HELPFUL_POWER_UPS,
+  GROUP_EFFORT_ROUND_DURATION_MS,
+  GROUP_EFFORT_WHEEL_DURATION_MS,
+  INITIAL_LAYERS,
   maybeSpawnMysteryBlock,
   pickRandomPowerUp,
   POWER_UP_META,
   PowerUpType,
   Quat,
+  RemoteCoopDragPayload,
+  rollGroupEffortRound,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
@@ -79,10 +87,69 @@ function createLocalRoomState(
   presetMode: GamePresetMode = 'STANDARD',
   customConfig: CustomGameConfig = createDefaultCustomConfig()
 ): RoomState {
+  const isGroupEffort = presetMode === 'GROUP_EFFORT';
   const powerUpsEnabled =
     presetMode === 'STANDARD' ||
+    isGroupEffort ||
     (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
   const initialBlocks = createInitialBlocks(powerUpsEnabled);
+  const players = playerNames.map((name, idx) => ({
+    id: `local-${idx}`,
+    name,
+    score: 0,
+    isHost: idx === 0,
+    connected: true,
+    eliminated: false,
+  }));
+
+  if (isGroupEffort) {
+    const now = Date.now();
+    const rolled = rollGroupEffortRound({
+      players,
+      blocks: initialBlocks,
+      existingMirage: null,
+      roundNumber: 1,
+      roundsSurvived: 0,
+      peakLayers: INITIAL_LAYERS,
+      wheelSpinNonce: 1,
+      nowMs: now,
+    });
+    const firstDebuff = rolled.groupEffort.playerStates[players[0]?.id]?.debuff ?? null;
+    return {
+      roomId: 'LOCAL',
+      status: 'PLAYING',
+      rulesMode: 'CLASSIC',
+      presetMode: 'GROUP_EFFORT',
+      customConfig,
+      powerUpsEnabled: true,
+      players,
+      currentTurnIndex: 0,
+      startingPlayerIndex: 0,
+      settlingStartedAt: null,
+      settlingDurationMs: SETTLING_DURATION_MS,
+      activeBlockId: null,
+      blocksMovedCount: 0,
+      blocks: cloneBlocks(rolled.blocks),
+      lastStableBlocks: cloneBlocks(rolled.blocks),
+      towerRestoreVersion: 1,
+      lastEliminatedPlayerId: null,
+      lastEliminatedAt: null,
+      burningBlock: null,
+      tremorQuakeNonce: 0,
+      ...CLEAR_LOCAL_ABILITIES,
+      turnStartedAt: now + GROUP_EFFORT_WHEEL_DURATION_MS,
+      turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+      activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
+      activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
+      superglueArmed: firstDebuff === 'SUPERGLUE',
+      mirageBlock: rolled.mirageBlock,
+      groupEffort: rolled.groupEffort,
+      winnerId: null,
+      loserId: null,
+      gameOverReason: null,
+    };
+  }
+
   return {
     roomId: 'LOCAL',
     status: 'PLAYING',
@@ -90,14 +157,7 @@ function createLocalRoomState(
     presetMode,
     customConfig,
     powerUpsEnabled,
-    players: playerNames.map((name, idx) => ({
-      id: `local-${idx}`,
-      name,
-      score: 0,
-      isHost: idx === 0,
-      connected: true,
-      eliminated: false,
-    })),
+    players,
     currentTurnIndex: 0,
     startingPlayerIndex: 0,
     turnStartedAt: Date.now(),
@@ -113,6 +173,7 @@ function createLocalRoomState(
     burningBlock: null,
     tremorQuakeNonce: 0,
     ...CLEAR_LOCAL_ABILITIES,
+    groupEffort: null,
     winnerId: null,
     loserId: null,
     gameOverReason: null,
@@ -163,6 +224,9 @@ export default function App() {
   const [cameraResetTrigger, setCameraResetTrigger] = useState(0);
   const [muted, setMuted] = useState(false);
   const [emoteMuted, setEmoteMuted] = useState(false);
+  const [wheelTick, setWheelTick] = useState(0);
+  const remoteCoopDragsRef = useRef<Map<string, RemoteCoopDragPayload>>(new Map());
+  const pendingCoopReleasesRef = useRef<CoopPlaceRequestPayload[]>([]);
   const [powerUpTargeting, setPowerUpTargeting] = useState<PowerUpType | null>(null);
 
   const remotePhysicsFrames = useRef<
@@ -274,6 +338,15 @@ export default function App() {
       },
       onBlockGrabbed: (payload) => {
         setRemoteGrabbedBlockId(payload.blockId);
+      },
+      onCoopDrag: (payload) => {
+        remoteCoopDragsRef.current.set(payload.playerId, {
+          ...payload,
+          updatedAt: performance.now(),
+        });
+      },
+      onCoopPlaceRequest: (payload) => {
+        pendingCoopReleasesRef.current.push(payload);
       },
       onSoundEvent: (event) => {
         soundEngine.playRemoteEvent(event);
@@ -436,11 +509,41 @@ export default function App() {
     setLocalRoomState((prev) => {
       if (!prev || (prev.status !== 'PLAYING' && prev.status !== 'SETTLING')) return prev;
       const loser = prev.players[prev.currentTurnIndex];
+      const now = Date.now();
+
+      if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
+        const { highestLayer } = getHighestOccupiedLayer(prev.blocks);
+        const peakLayers = Math.max(
+          prev.groupEffort.peakLayers,
+          Math.max(INITIAL_LAYERS, highestLayer + 1)
+        );
+        return {
+          ...prev,
+          ...CLEAR_LOCAL_ABILITIES,
+          status: 'GAME_OVER',
+          players: prev.players.map((p) => ({ ...p, powerUp: null })),
+          blocks: clearAllPowerUpsOnBlocks(prev.blocks),
+          lastStableBlocks: clearAllPowerUpsOnBlocks(prev.lastStableBlocks),
+          settlingStartedAt: null,
+          activeBlockId: null,
+          burningBlock: null,
+          groupEffort: {
+            ...prev.groupEffort,
+            peakLayers,
+            wheelSpinStartedAt: null,
+          },
+          lastEliminatedPlayerId: null,
+          lastEliminatedAt: null,
+          loserId: loser?.id ?? null,
+          winnerId: null,
+          gameOverReason: reasonLabel === 'TIMEOUT' ? 'TIMEOUT' : 'TOWER_COLLAPSED',
+        };
+      }
+
       const updatedPlayers = prev.players.map((p, idx) =>
         idx === prev.currentTurnIndex ? { ...p, eliminated: true } : p
       );
       const alivePlayers = updatedPlayers.filter((p) => !p.eliminated);
-      const now = Date.now();
 
       if (prev.rulesMode === 'ELIMINATION' && alivePlayers.length >= 2) {
         const powerUpsOn = prev.powerUpsEnabled !== false;
@@ -515,8 +618,10 @@ export default function App() {
       if (localTurnTimeoutRef.current !== null) {
         window.clearTimeout(localTurnTimeoutRef.current);
       }
-      const elapsed = Date.now() - localRoomState.turnStartedAt;
-      const remaining = Math.max(0, localRoomState.turnDurationMs - elapsed);
+      const remaining = Math.max(
+        0,
+        localRoomState.turnStartedAt + localRoomState.turnDurationMs - Date.now()
+      );
       localTurnTimeoutRef.current = window.setTimeout(() => {
         const currentPlayer = localRoomState.players[localRoomState.currentTurnIndex];
         applyLocalElimination('TIMEOUT');
@@ -687,23 +792,34 @@ export default function App() {
     latestLocalSimTransformsRef.current.clear();
     setMode('LOCAL');
     const modeLabel =
-      presetMode === 'HOT_TOWER'
-        ? '🔥 Hot Tower'
-        : presetMode === 'CUSTOM'
-          ? '⚙️ Custom Mode'
-          : presetMode === 'CLASSIC'
-            ? '🪵 Classic Mode'
-            : '✨ Standard Mode';
+      presetMode === 'GROUP_EFFORT'
+        ? '🤝 Group Effort'
+        : presetMode === 'HOT_TOWER'
+          ? '🔥 Hot Tower'
+          : presetMode === 'CUSTOM'
+            ? '⚙️ Custom Mode'
+            : presetMode === 'CLASSIC'
+              ? '🪵 Classic Mode'
+              : '✨ Standard Mode';
     setChatMessages([
       {
         id: `local-start-${Date.now()}`,
         senderId: 'system',
         senderName: 'Jenga Referee',
         message:
-          rulesMode === 'ELIMINATION'
-            ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
-            : `${modeLabel} started with ${playerNames.join(', ')}!`,
-        emoji: presetMode === 'HOT_TOWER' ? '🔥' : rulesMode === 'ELIMINATION' ? '💥' : '🪵',
+          presetMode === 'GROUP_EFFORT'
+            ? `🤝 Group Effort started with ${playerNames.join(', ')}! Work together & survive the debuff wheel!`
+            : rulesMode === 'ELIMINATION'
+              ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
+              : `${modeLabel} started with ${playerNames.join(', ')}!`,
+        emoji:
+          presetMode === 'GROUP_EFFORT'
+            ? '🤝'
+            : presetMode === 'HOT_TOWER'
+              ? '🔥'
+              : rulesMode === 'ELIMINATION'
+                ? '💥'
+                : '🪵',
         system: true,
         timestamp: Date.now(),
       },
@@ -731,9 +847,11 @@ export default function App() {
         const isHotTower = localRoomState.presetMode === 'HOT_TOWER';
         const collected = powerUpsOn && Boolean(target?.hasMysteryPowerUp);
         const customPool =
-          localRoomState.presetMode === 'CUSTOM'
-            ? localRoomState.customConfig?.enabledPowerUps
-            : undefined;
+          localRoomState.presetMode === 'GROUP_EFFORT'
+            ? GROUP_EFFORT_HELPFUL_POWER_UPS
+            : localRoomState.presetMode === 'CUSTOM'
+              ? localRoomState.customConfig?.enabledPowerUps
+              : undefined;
         const grantedPowerUp: PowerUpType | null = collected
           ? pickRandomPowerUp(customPool)
           : null;
@@ -790,9 +908,34 @@ export default function App() {
 
           const mutateBlocks = Boolean(canCollect || canLead || canBurnCurse);
 
+          const nextBurning = canBurn
+            ? {
+                blockId,
+                playerId: prev.players[prev.currentTurnIndex]?.id ?? 'local',
+                startedAt: Date.now(),
+                durationMs: BURN_DURATION_MS,
+              }
+            : prev.burningBlock ?? null;
+          const nextActiveBlockId = prev.activeBlockId ?? blockId;
+          const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
+          const nextGroupEffort =
+            prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort && activePid && prev.groupEffort.playerStates[activePid]
+              ? {
+                  ...prev.groupEffort,
+                  playerStates: {
+                    ...prev.groupEffort.playerStates,
+                    [activePid]: {
+                      ...prev.groupEffort.playerStates[activePid],
+                      activeBlockId: nextActiveBlockId,
+                      burningBlock: nextBurning,
+                    },
+                  },
+                }
+              : prev.groupEffort;
+
           return {
             ...prev,
-            activeBlockId: prev.activeBlockId ?? blockId,
+            activeBlockId: nextActiveBlockId,
             activeTurnLeadBlock: canLead ? false : Boolean(prev.activeTurnLeadBlock),
             activeTurnBurningHand: canBurnCurse
               ? false
@@ -808,14 +951,8 @@ export default function App() {
             lastStableBlocks: mutateBlocks
               ? prev.lastStableBlocks.map(updateBlock)
               : prev.lastStableBlocks,
-            burningBlock: canBurn
-              ? {
-                  blockId,
-                  playerId: prev.players[prev.currentTurnIndex]?.id ?? 'local',
-                  startedAt: Date.now(),
-                  durationMs: BURN_DURATION_MS,
-                }
-              : prev.burningBlock ?? null,
+            burningBlock: nextBurning,
+            groupEffort: nextGroupEffort,
           };
         });
 
@@ -899,9 +1036,26 @@ export default function App() {
     if (mode === 'LOCAL') {
       setLocalRoomState((prev) => {
         if (!prev || prev.status !== 'PLAYING' || !prev.easyExtractActive) return prev;
+        const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
         return {
           ...prev,
           easyExtractActive: false,
+          groupEffort:
+            prev.presetMode === 'GROUP_EFFORT' &&
+            prev.groupEffort &&
+            activePid &&
+            prev.groupEffort.playerStates[activePid]
+              ? {
+                  ...prev.groupEffort,
+                  playerStates: {
+                    ...prev.groupEffort.playerStates,
+                    [activePid]: {
+                      ...prev.groupEffort.playerStates[activePid],
+                      easyExtractActive: false,
+                    },
+                  },
+                }
+              : prev.groupEffort,
         };
       });
       return;
@@ -1016,12 +1170,29 @@ export default function App() {
           if (localRoomState.activeBlockId === null) return;
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId === null) return prev;
+            const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
               blinkPlaceArmed: true,
+              groupEffort:
+                prev.presetMode === 'GROUP_EFFORT' &&
+                prev.groupEffort &&
+                activePid &&
+                prev.groupEffort.playerStates[activePid]
+                  ? {
+                      ...prev.groupEffort,
+                      playerStates: {
+                        ...prev.groupEffort.playerStates,
+                        [activePid]: {
+                          ...prev.groupEffort.playerStates[activePid],
+                          blinkPlaceArmed: true,
+                        },
+                      },
+                    }
+                  : prev.groupEffort,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
@@ -1089,6 +1260,7 @@ export default function App() {
               prev.lastStableBlocks.length > 0 ? prev.lastStableBlocks : prev.blocks,
               prev.lastStableBlocks
             );
+            const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
@@ -1098,6 +1270,26 @@ export default function App() {
               burningBlock:
                 prev.burningBlock?.blockId === returnedBlockId ? null : prev.burningBlock ?? null,
               easyExtractActive: false,
+              blinkPlaceArmed: false,
+              groupEffort:
+                prev.presetMode === 'GROUP_EFFORT' &&
+                prev.groupEffort &&
+                activePid &&
+                prev.groupEffort.playerStates[activePid]
+                  ? {
+                      ...prev.groupEffort,
+                      playerStates: {
+                        ...prev.groupEffort.playerStates,
+                        [activePid]: {
+                          ...prev.groupEffort.playerStates[activePid],
+                          activeBlockId: null,
+                          burningBlock: null,
+                          easyExtractActive: false,
+                          blinkPlaceArmed: false,
+                        },
+                      },
+                    }
+                  : prev.groupEffort,
               blocks: cloneBlocks(restored),
               lastStableBlocks: cloneBlocks(restored),
               towerRestoreVersion: prev.towerRestoreVersion + 1,
@@ -1180,12 +1372,29 @@ export default function App() {
           if (localRoomState.activeBlockId !== null) return;
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            const activePid = prev.players[prev.currentTurnIndex]?.id ?? null;
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
               easyExtractActive: true,
+              groupEffort:
+                prev.presetMode === 'GROUP_EFFORT' &&
+                prev.groupEffort &&
+                activePid &&
+                prev.groupEffort.playerStates[activePid]
+                  ? {
+                      ...prev.groupEffort,
+                      playerStates: {
+                        ...prev.groupEffort.playerStates,
+                        [activePid]: {
+                          ...prev.groupEffort.playerStates[activePid],
+                          easyExtractActive: true,
+                        },
+                      },
+                    }
+                  : prev.groupEffort,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
@@ -1313,6 +1522,10 @@ export default function App() {
         const gluedThisPlacement = Boolean(localRoomState?.superglueArmed);
         const activePlayerName =
           localRoomState?.players[localRoomState.currentTurnIndex]?.name ?? 'Player';
+        const isLocalGroupEffort =
+          localRoomState?.presetMode === 'GROUP_EFFORT' && Boolean(localRoomState.groupEffort);
+        let groupEffortAllDone = false;
+
         setLocalRoomState((prev) => {
           if (!prev || prev.status !== 'PLAYING') return prev;
           const nextPlayers = prev.players.map((p, idx) =>
@@ -1338,6 +1551,78 @@ export default function App() {
                 }
               : b
           );
+
+          if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
+            const curPid = prev.players[prev.currentTurnIndex]?.id;
+            const curPs = curPid ? prev.groupEffort.playerStates[curPid] : null;
+            const nextPlayerStates =
+              curPid && curPs
+                ? {
+                    ...prev.groupEffort.playerStates,
+                    [curPid]: {
+                      ...curPs,
+                      activeBlockId: null,
+                      completedRound: true,
+                      easyExtractActive: false,
+                      blinkPlaceArmed: false,
+                      burningBlock: null,
+                    },
+                  }
+                : prev.groupEffort.playerStates;
+            const { highestLayer } = getHighestOccupiedLayer(nextBlocks);
+            const nextPeakLayers = Math.max(
+              prev.groupEffort.peakLayers,
+              Math.max(INITIAL_LAYERS, highestLayer + 1)
+            );
+            const nextUnplacedIdx = prev.players.findIndex(
+              (p) => nextPlayerStates[p.id] && !nextPlayerStates[p.id].completedRound
+            );
+
+            if (nextUnplacedIdx !== -1) {
+              const nextPid = prev.players[nextUnplacedIdx]?.id;
+              const nextDebuff = nextPid ? nextPlayerStates[nextPid]?.debuff ?? null : null;
+              return {
+                ...prev,
+                status: 'PLAYING',
+                currentTurnIndex: nextUnplacedIdx,
+                activeBlockId: null,
+                burningBlock: null,
+                activeTurnLeadBlock: nextDebuff === 'LEAD_BLOCK',
+                activeTurnBurningHand: nextDebuff === 'BURNING_HAND',
+                superglueArmed: nextDebuff === 'SUPERGLUE',
+                easyExtractActive: false,
+                blinkPlaceArmed: false,
+                blocksMovedCount: prev.blocksMovedCount + 1,
+                players: nextPlayers,
+                blocks: nextBlocks,
+                groupEffort: {
+                  ...prev.groupEffort,
+                  peakLayers: nextPeakLayers,
+                  playerStates: nextPlayerStates,
+                },
+              };
+            }
+
+            groupEffortAllDone = true;
+            return {
+              ...prev,
+              status: 'SETTLING',
+              settlingStartedAt: Date.now(),
+              activeBlockId: null,
+              burningBlock: null,
+              superglueArmed: false,
+              easyExtractActive: false,
+              blinkPlaceArmed: false,
+              blocksMovedCount: prev.blocksMovedCount + 1,
+              players: nextPlayers,
+              blocks: nextBlocks,
+              groupEffort: {
+                ...prev.groupEffort,
+                peakLayers: nextPeakLayers,
+                playerStates: nextPlayerStates,
+              },
+            };
+          }
 
           return {
             ...prev,
@@ -1372,11 +1657,16 @@ export default function App() {
           ]);
         }
 
+        if (isLocalGroupEffort && !groupEffortAllDone) {
+          return;
+        }
+
         if (localSettlingTimeoutRef.current !== null) {
           window.clearTimeout(localSettlingTimeoutRef.current);
         }
         localSettlingTimeoutRef.current = window.setTimeout(() => {
           let doublePullRemainderMsg: string | null = null;
+          let groupEffortNextMsgs: string[] = [];
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'SETTLING') return prev;
             const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
@@ -1397,6 +1687,44 @@ export default function App() {
             const settledBlocks = powerUpsOn
               ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
               : burnStep.blocks;
+
+            if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
+              const now = Date.now();
+              const prevGe = prev.groupEffort;
+              const rolled = rollGroupEffortRound({
+                players: prev.players,
+                blocks: settledBlocks,
+                existingMirage: prev.mirageBlock ?? null,
+                roundNumber: prevGe.roundNumber + 1,
+                roundsSurvived: prevGe.roundsSurvived + 1,
+                peakLayers: prevGe.peakLayers,
+                wheelSpinNonce: prevGe.wheelSpinNonce + 1,
+                nowMs: now,
+              });
+              groupEffortNextMsgs = [
+                `🤝 Round ${prevGe.roundNumber} survived! Starting Round ${rolled.groupEffort.roundNumber} (Peak: ${rolled.groupEffort.peakLayers} layers)!`,
+                ...rolled.announcements,
+              ];
+              const firstDebuff =
+                rolled.groupEffort.playerStates[prev.players[0]?.id]?.debuff ?? null;
+              return {
+                ...prev,
+                ...CLEAR_LOCAL_ABILITIES,
+                status: 'PLAYING',
+                settlingStartedAt: null,
+                currentTurnIndex: 0,
+                turnStartedAt: now + GROUP_EFFORT_WHEEL_DURATION_MS,
+                turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+                activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
+                activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
+                superglueArmed: firstDebuff === 'SUPERGLUE',
+                mirageBlock: rolled.mirageBlock,
+                groupEffort: rolled.groupEffort,
+                burningBlock: null,
+                blocks: cloneBlocks(rolled.blocks),
+                lastStableBlocks: cloneBlocks(rolled.blocks),
+              };
+            }
 
             const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
             const continueSamePlayer = remainingPulls > 1;
@@ -1468,6 +1796,21 @@ export default function App() {
               lastStableBlocks: cloneBlocks(settledBlocks),
             };
           });
+          if (groupEffortNextMsgs.length > 0) {
+            const msgs = groupEffortNextMsgs;
+            setChatMessages((prev) => [
+              ...prev.slice(-55),
+              ...msgs.map((msg, idx) => ({
+                id: `ge-rnd-${Date.now()}-${idx}`,
+                senderId: 'system',
+                senderName: 'Jenga Referee',
+                message: msg,
+                emoji: idx === 0 ? '🤝' : '🎡',
+                system: true,
+                timestamp: Date.now(),
+              })),
+            ]);
+          }
           if (doublePullRemainderMsg) {
             const msg = doublePullRemainderMsg;
             setChatMessages((prev) => [
@@ -1767,6 +2110,24 @@ export default function App() {
       latestLocalSimTransformsRef.current.clear();
       setLocalRoomState((prev) => {
         if (!prev) return prev;
+        if (prev.presetMode === 'GROUP_EFFORT') {
+          const fresh = createLocalRoomState(
+            prev.players.map((p) => p.name),
+            'CLASSIC',
+            'GROUP_EFFORT',
+            prev.customConfig
+          );
+          return {
+            ...fresh,
+            towerRestoreVersion: prev.towerRestoreVersion + 1,
+            groupEffort: fresh.groupEffort
+              ? {
+                  ...fresh.groupEffort,
+                  wheelSpinNonce: (prev.groupEffort?.wheelSpinNonce ?? 0) + 1,
+                }
+              : null,
+          };
+        }
         const nextStarter = (prev.startingPlayerIndex + 1) % prev.players.length;
         const freshBlocks = createInitialBlocks(prev.powerUpsEnabled !== false);
         return {
@@ -1867,24 +2228,131 @@ export default function App() {
   const sceneBlocks = activeRoomState ? activeRoomState.blocks : showcaseBlocks;
   const sceneStatus = activeRoomState ? activeRoomState.status : 'WAITING';
 
+  const isGroupEffort = Boolean(
+    activeRoomState?.presetMode === 'GROUP_EFFORT' && activeRoomState.groupEffort
+  );
+  const myPlayerId = useMemo(() => {
+    if (!activeRoomState) return null;
+    if (mode === 'LOCAL') {
+      return activeRoomState.players[activeRoomState.currentTurnIndex]?.id ?? null;
+    }
+    return mySocketId;
+  }, [activeRoomState, mode, mySocketId]);
+
+  const isPhysicsHost = useMemo(() => {
+    if (mode === 'LOCAL') return true;
+    if (!activeRoomState || !mySocketId) return false;
+    const me = activeRoomState.players.find((p) => p.id === mySocketId);
+    return Boolean(me?.isHost);
+  }, [mode, activeRoomState, mySocketId]);
+
+  // Re-render right when the Group Effort wheel spin finishes so controls unlock immediately
+  useEffect(() => {
+    const ge = activeRoomState?.groupEffort;
+    if (!isGroupEffort || !ge?.wheelSpinStartedAt || activeRoomState?.status !== 'PLAYING') {
+      return;
+    }
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    const remaining = ge.wheelSpinStartedAt + (ge.wheelSpinDurationMs || 3800) - clockNow;
+    if (remaining <= 0) return;
+    const tid = window.setTimeout(() => setWheelTick((t) => t + 1), remaining + 40);
+    return () => window.clearTimeout(tid);
+  }, [
+    isGroupEffort,
+    activeRoomState?.status,
+    activeRoomState?.groupEffort?.wheelSpinStartedAt,
+    activeRoomState?.groupEffort?.wheelSpinDurationMs,
+    activeRoomState?.groupEffort?.wheelSpinNonce,
+    mode,
+  ]);
+
+  const wheelSpinActive = useMemo(() => {
+    void wheelTick;
+    const ge = activeRoomState?.groupEffort;
+    if (!isGroupEffort || !ge?.wheelSpinStartedAt || activeRoomState?.status !== 'PLAYING') {
+      return false;
+    }
+    const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+    return clockNow - ge.wheelSpinStartedAt < (ge.wheelSpinDurationMs || 3800);
+  }, [isGroupEffort, activeRoomState?.status, activeRoomState?.groupEffort, mode, wheelTick]);
+
+  const myGroupEffortState =
+    isGroupEffort && activeRoomState?.groupEffort && myPlayerId
+      ? activeRoomState.groupEffort.playerStates[myPlayerId] ?? null
+      : null;
+
   const isMyTurn = useMemo(() => {
     if (!activeRoomState || activeRoomState.status === 'WAITING' || activeRoomState.status === 'GAME_OVER') {
       return false;
     }
+    if (isGroupEffort) {
+      if (activeRoomState.status !== 'PLAYING' || wheelSpinActive) return false;
+      return Boolean(myGroupEffortState && !myGroupEffortState.completedRound);
+    }
     if (mode === 'LOCAL') return true;
     const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
     return Boolean(mySocketId && activePlayer?.id === mySocketId);
-  }, [activeRoomState, mode, mySocketId]);
+  }, [activeRoomState, mode, mySocketId, isGroupEffort, wheelSpinActive, myGroupEffortState]);
+
+  const effectiveActiveBlockId = isGroupEffort
+    ? myGroupEffortState?.activeBlockId ?? null
+    : activeRoomState?.activeBlockId ?? null;
+
+  const effectiveEasyExtractActive = isGroupEffort
+    ? Boolean(
+        activeRoomState?.groupEffort &&
+          Object.values(activeRoomState.groupEffort.playerStates).some(
+            (ps) => !ps.completedRound && ps.easyExtractActive
+          )
+      )
+    : Boolean(activeRoomState?.easyExtractActive);
+
+  const effectiveBlinkPlaceArmed = isGroupEffort
+    ? Boolean(myGroupEffortState?.blinkPlaceArmed)
+    : Boolean(activeRoomState?.blinkPlaceArmed);
+
+  const effectiveBurningBlockId = isGroupEffort
+    ? myGroupEffortState?.burningBlock?.blockId ?? null
+    : activeRoomState?.burningBlock?.blockId ?? null;
+
+  const handleCoopDragStream = useCallback((payload: RemoteCoopDragPayload) => {
+    supabaseMultiplayer.sendCoopDrag(payload);
+  }, []);
+
+  const handleCoopPlaceRequest = useCallback((payload: CoopPlaceRequestPayload) => {
+    supabaseMultiplayer.sendCoopPlaceRequest(payload);
+  }, []);
+
+  const handleCoopPlayerPlaced = useCallback(
+    (
+      playerId: string,
+      blockId: number,
+      finalTransform: { position: Vec3; quaternion: Quat },
+      targetLayer: number,
+      targetSlot: number,
+      supportBlockIds: number[]
+    ) => {
+      void supabaseMultiplayer.completeGroupEffortPlayerPlacement(
+        playerId,
+        blockId,
+        finalTransform,
+        targetLayer,
+        targetSlot,
+        supportBlockIds
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     if (
       !isMyTurn ||
       activeRoomState?.status !== 'PLAYING' ||
-      (powerUpTargeting === 'KARATE_FLICK' && activeRoomState?.activeBlockId !== null)
+      (powerUpTargeting === 'KARATE_FLICK' && effectiveActiveBlockId !== null)
     ) {
       setPowerUpTargeting(null);
     }
-  }, [isMyTurn, activeRoomState?.status, activeRoomState?.activeBlockId, powerUpTargeting]);
+  }, [isMyTurn, activeRoomState?.status, effectiveActiveBlockId, powerUpTargeting]);
 
   const showLobby = !activeRoomState || activeRoomState.status === 'WAITING';
 
@@ -1901,11 +2369,16 @@ export default function App() {
             blocks={sceneBlocks}
             status={sceneStatus}
             isMyTurn={isMyTurn}
-            activeBlockId={activeRoomState?.activeBlockId ?? null}
+            isGroupEffort={isGroupEffort}
+            isPhysicsHost={isPhysicsHost}
+            myPlayerId={myPlayerId}
+            groupEffort={activeRoomState?.groupEffort ?? null}
+            wheelSpinActive={wheelSpinActive}
+            activeBlockId={effectiveActiveBlockId}
             powerUpTargeting={powerUpTargeting}
-            burningBlockId={activeRoomState?.burningBlock?.blockId ?? null}
-            easyExtractActive={Boolean(activeRoomState?.easyExtractActive)}
-            blinkPlaceArmed={Boolean(activeRoomState?.blinkPlaceArmed)}
+            burningBlockId={effectiveBurningBlockId}
+            easyExtractActive={effectiveEasyExtractActive}
+            blinkPlaceArmed={effectiveBlinkPlaceArmed}
             smokeScreenActive={Boolean(activeRoomState?.activeTurnSmokeScreen)}
             bottomFiveOnly={Boolean(activeRoomState?.activeTurnBottomFiveOnly)}
             tremorQuakeNonce={activeRoomState?.tremorQuakeNonce ?? 0}
@@ -1913,6 +2386,8 @@ export default function App() {
             remoteHoveredBlockId={remoteHoveredBlockId}
             remoteGrabbedBlockId={remoteGrabbedBlockId}
             remotePhysicsFrames={remotePhysicsFrames}
+            remoteCoopDragsRef={remoteCoopDragsRef}
+            pendingCoopReleasesRef={pendingCoopReleasesRef}
             matchResetVersion={matchResetVersion + (activeRoomState?.towerRestoreVersion ?? 0)}
             cameraResetTrigger={cameraResetTrigger}
             onHoverBlock={handleHoverBlock}
@@ -1922,6 +2397,9 @@ export default function App() {
             onApplyPowerUp={handleApplyPowerUp}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}
             onKarateFlickComplete={handleKarateFlickComplete}
+            onCoopDragStream={handleCoopDragStream}
+            onCoopPlaceRequest={handleCoopPlaceRequest}
+            onCoopPlayerPlaced={handleCoopPlayerPlaced}
             onPlaceBlock={handlePlaceBlock}
             onPhysicsSync={handlePhysicsSync}
             onCollapse={handleCollapse}
