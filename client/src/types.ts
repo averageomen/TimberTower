@@ -159,11 +159,22 @@ export interface SmiteEffectState {
   triggeredByName: string;
 }
 
+export interface ThisAintMineState {
+  id: number;
+  blockId: number;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  toPlayerId: string;
+  toPlayerName: string;
+  startedAt: number;
+  durationMs: number;
+}
+
 export interface DramaticBannerState {
   id: number;
   title: string;
   subtitle?: string;
-  tone: 'HEAVENLY' | 'DIVINE' | 'SMITE';
+  tone: 'HEAVENLY' | 'DIVINE' | 'SMITE' | 'HOT_POTATO';
   createdAt: number;
   durationMs: number;
 }
@@ -192,7 +203,8 @@ export type PowerUpType =
   | 'BABY_OIL'
   | 'THE_RAPTURE'
   | 'DIVINE_INTERVENTION'
-  | 'SMITE';
+  | 'SMITE'
+  | 'THIS_AINT_MINE';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -220,6 +232,7 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'THE_RAPTURE',
   'DIVINE_INTERVENTION',
   'SMITE',
+  'THIS_AINT_MINE',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -427,6 +440,13 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     targetPrompt: 'Click any block on the tower to SMITE it with lightning!',
     requiresTarget: true,
   },
+  THIS_AINT_MINE: {
+    name: "This ain't mine",
+    emoji: '🥔',
+    iconPath: './icons/this_aint_mine.png',
+    description: 'Toss your pulled-out floating block to a random opponent — they get 7s to place it!',
+    requiresTarget: false,
+  },
 };
 
 export interface MirageBlockState {
@@ -533,6 +553,7 @@ export interface RoomState {
   divineIntervention?: DivineInterventionState | null;
   divineAscension?: DivineAscensionEffect | null;
   smiteEffect?: SmiteEffectState | null;
+  thisAintMine?: ThisAintMineState | null;
   dramaticBanner?: DramaticBannerState | null;
   nextTurnLeadBlock?: boolean;
   nextTurnBurningHand?: boolean;
@@ -588,6 +609,7 @@ export const BABY_OIL_ROUNDS = 2;
 export const HEAVENLY_BLOCK_TURNS = 10;
 export const RAPTURE_RISE_DURATION_MS = 2_200;
 export const SMITE_PROTECTION_DURATION_MS = 5_000;
+export const THIS_AINT_MINE_DURATION_MS = 7_000;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -602,6 +624,7 @@ export function getActiveBlockingAbilityLabel(
   ) {
     return POWER_UP_META.DISCO_FEVER.name;
   }
+  if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
   if (state.divineIntervention) return POWER_UP_META.DIVINE_INTERVENTION.name;
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
@@ -1101,6 +1124,63 @@ export function findEmptyGapSlot(
 
   if (candidates.length === 0) return null;
   return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+/**
+ * Picks a safe empty slot in the tower for Divine Intervention's replacement block:
+ * - If removing the ascended block left its layer structurally unstable (0 blocks, or 1 outer edge block),
+ *   prioritizes refilling an open slot on that exact layer so the restored tower stands cleanly.
+ * - Otherwise picks a random open internal gap in the tower (or falls back to the top layer).
+ */
+export function pickDivineReplacementSlot(
+  afterAscension: BlockState[],
+  fallenBlock: BlockState | undefined,
+  existingMirages: readonly MirageBlockState[] = []
+): PlacementSlot {
+  if (fallenBlock) {
+    const remainingOnLayer = afterAscension.filter(
+      (b) => !b.isRemoved && b.layer === fallenBlock.layer
+    );
+    const layerUnstable =
+      remainingOnLayer.length === 0 ||
+      (remainingOnLayer.length === 1 && remainingOnLayer[0].slot !== 1);
+    if (layerUnstable) {
+      const occupied = new Set(remainingOnLayer.map((b) => b.slot));
+      const preferredOrder = [fallenBlock.slot, 1, 0, 2];
+      const chosenSlot = preferredOrder.find((s) => !occupied.has(s)) ?? fallenBlock.slot;
+      const nominalPos = getSlotPosition(fallenBlock.layer, chosenSlot);
+      if (remainingOnLayer.length > 0) {
+        const isOdd = fallenBlock.layer % 2 === 1;
+        const avgY =
+          remainingOnLayer.reduce((acc, b) => acc + b.position[1], 0) /
+          remainingOnLayer.length;
+        const avgLong =
+          remainingOnLayer.reduce(
+            (acc, b) => acc + (isOdd ? b.position[0] : b.position[2]),
+            0
+          ) / remainingOnLayer.length;
+        return {
+          layer: fallenBlock.layer,
+          slot: chosenSlot,
+          position: isOdd
+            ? [avgLong, avgY, nominalPos[2]]
+            : [nominalPos[0], avgY, avgLong],
+          quaternion: [...remainingOnLayer[0].quaternion],
+        };
+      }
+      return {
+        layer: fallenBlock.layer,
+        slot: chosenSlot,
+        position: nominalPos,
+        quaternion: getLayerQuaternion(fallenBlock.layer),
+      };
+    }
+  }
+
+  return (
+    findEmptyGapSlot(afterAscension, existingMirages) ??
+    getValidTopPlacements(afterAscension)[0]
+  );
 }
 
 export function getValidTopPlacements(

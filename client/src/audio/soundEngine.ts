@@ -65,6 +65,7 @@ type SoundKey =
   | 'heavenly_disallow'
   | 'meme_divine_intervention'
   | 'meme_smite'
+  | 'meme_this_aint_mine'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -234,6 +235,10 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_smite.mp3',
     remote: 'https://www.myinstants.com/media/sounds/loud-lightning-strike.mp3',
   },
+  meme_this_aint_mine: {
+    local: './sounds/meme_this_aint_mine.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/yeet-sound-effect.mp3',
+  },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
     remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
@@ -289,6 +294,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   THE_RAPTURE: { key: 'meme_the_rapture', volume: 0.78, maxDur: 3.4 },
   DIVINE_INTERVENTION: { key: 'meme_divine_intervention', volume: 0.74, maxDur: 3.2 },
   SMITE: { key: 'meme_smite', volume: 0.78, maxDur: 2.6 },
+  THIS_AINT_MINE: { key: 'meme_this_aint_mine', volume: 0.78, maxDur: 2.4 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {

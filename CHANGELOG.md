@@ -1,5 +1,10 @@
 # Timber Stack Changelog
 
+## v1.0.29
+### New Ability ("This ain't mine") & Divine Intervention Fix
+- **🥔 New Ability — This ain't mine** *(own turn, only after pulling a block out)*: Immediately ends your turn and tosses your pulled-out floating block to a **randomly selected opponent** with a **7-second** window to place it down! When the targeted player places the block and it settles, their turn ends as well and play continues with the next player after them.
+- **😇 Divine Intervention Own-Turn Fix**: Fixed Divine Intervention failing to trigger when a block fell during your own turn's 3-second settling phase or via a stale physics collision callback, added defense-in-depth interception in both Online and Local collapse handlers, and ensured replacement blocks stabilize any layer that would otherwise be left with a single outer block.
+
 ## v1.0.28
 ### 3 New Heavenly & Divine Abilities
 - **✨ New Ability — The Rapture** *(own turn, pre-pull only)*: A radiant beam of heavenly light strikes a random selectable block in the tower, plays a choir chord, and smoothly levitates the block straight up through the solid wood until it reaches level with the top layer where you can click & place it like normal. The block stays blessed with a **Heavenly** golden halo for **10 turns**, making it invulnerable to being pulled or targeted by other abilities — attempting to touch or target it triggers a loud heavenly sound effect and a giant **`"The heavens disallow this"`** banner!

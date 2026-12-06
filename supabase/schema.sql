@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.28',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.29',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.28')
+VALUES (1, '1.0.29')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -108,7 +108,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.28');
+  min_ver := COALESCE(min_ver, '1.0.29');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -217,7 +217,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.28');
+  min_ver := COALESCE(min_ver, '1.0.29');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -249,7 +249,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.28');
+  min_ver := COALESCE(min_ver, '1.0.29');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -281,7 +281,7 @@ BEGIN
   NEW.updated_at := clock_timestamp();
   NEW.status := new_status;
 
-  -- Always stamp the authoritative Postgres server time, canonical durations (Group Effort = 60s, Speedrun Wager = 6s, Shot Clock = 22.5s), and power-up toggle default
+  -- Always stamp the authoritative Postgres server time, canonical durations (Group Effort = 60s, Speedrun Wager = 6s, This ain't mine = 7s, Shot Clock = 22.5s), and power-up toggle default
   NEW.state := jsonb_set(NEW.state, '{serverTimestampMs}', to_jsonb(server_ms), true);
   NEW.state := jsonb_set(
     NEW.state,
@@ -290,6 +290,9 @@ BEGIN
       CASE
         WHEN COALESCE(NEW.state->>'presetMode', '') = 'GROUP_EFFORT'
         THEN 60000
+        WHEN jsonb_typeof(NEW.state->'thisAintMine') = 'object'
+             AND COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = true
+        THEN 7000
         WHEN COALESCE((NEW.state->>'activeTurnSpeedrunWager')::boolean, false) = true
              AND COALESCE((NEW.state->>'powerUpsEnabled')::boolean, true) = true
         THEN 6000

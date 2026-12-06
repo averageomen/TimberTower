@@ -19,6 +19,7 @@ interface JengaBlockProps {
   lockedOutTooltip?: string | null;
   isLoosestPinged?: boolean;
   isPieceOnHandWaiting?: boolean;
+  isThisAintMineWaiting?: boolean;
   isRaptureRising?: boolean;
   isRaptureReady?: boolean;
   iceSelectIndex?: number;
@@ -45,6 +46,7 @@ export function JengaBlock({
   lockedOutTooltip = null,
   isLoosestPinged = false,
   isPieceOnHandWaiting = false,
+  isThisAintMineWaiting = false,
   isRaptureRising = false,
   isRaptureReady = false,
   iceSelectIndex = 0,
@@ -129,6 +131,10 @@ export function JengaBlock({
     tintColor = '#3a3029';
     emissive = '#0a0705';
     emissiveIntensity = 0;
+  } else if (isThisAintMineWaiting) {
+    tintColor = '#fed7aa';
+    emissive = '#ea580c';
+    emissiveIntensity = 0.85;
   } else if (isPieceOnHandWaiting || isRaptureReady || isRaptureRising) {
     tintColor = '#fef9c3';
     emissive = '#facc15';
@@ -190,11 +196,11 @@ export function JengaBlock({
   useFrame(({ clock }) => {
     const mat = materialRef.current;
     if (!mat) return;
-    if (isBurningActive) {
-      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * 2);
-      mat.color.set('#ff4520');
-      mat.emissive.set('#ff0000');
-      mat.emissiveIntensity = 0.35 + 0.85 * pulse;
+    if (isBurningActive || isThisAintMineWaiting) {
+      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * (isThisAintMineWaiting ? 4.5 : 2));
+      mat.color.set(isThisAintMineWaiting ? '#fdba74' : '#ff4520');
+      mat.emissive.set(isThisAintMineWaiting ? '#ea580c' : '#ff0000');
+      mat.emissiveIntensity = 0.4 + 0.85 * pulse;
     } else if (isLoosestPinged) {
       const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * 5);
       mat.color.set('#6ee7b7');
@@ -446,6 +452,23 @@ export function JengaBlock({
           <Html position={[0, 0.56, 0]} center distanceFactor={14} zIndexRange={[18, 0]}>
             <div className="pointer-events-none whitespace-nowrap rounded-full border border-cyan-300 bg-cyan-950/95 px-2 py-0.5 text-[10px] font-black tracking-wide text-cyan-200 shadow-lg">
               ❄️ {iceSelectIndex}/3
+            </div>
+          </Html>
+        </>
+      )}
+
+      {isThisAintMineWaiting && (
+        <>
+          <Sparkles
+            count={24}
+            scale={[2.2, 1.2, 5.2]}
+            size={3.4}
+            speed={1.2}
+            color="#fb923c"
+          />
+          <Html position={[0, 0.72, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
+            <div className="pointer-events-none animate-bounce whitespace-nowrap rounded-full border border-orange-300 bg-orange-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-orange-100 shadow-lg">
+              🥔 THIS AIN&apos;T MINE! CLICK &amp; PLACE!
             </div>
           </Html>
         </>

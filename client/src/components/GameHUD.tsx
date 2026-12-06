@@ -50,6 +50,7 @@ interface GameHUDProps {
   powerUpTargeting: PowerUpType | null;
   selectedIceBlockIds: readonly number[];
   loosestPingActive?: boolean;
+  floatingBlockId?: number | null;
   dramaticBanner?: DramaticBannerState | null;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
@@ -74,6 +75,7 @@ export function GameHUD({
   powerUpTargeting,
   selectedIceBlockIds,
   loosestPingActive = false,
+  floatingBlockId = null,
   dramaticBanner = null,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
@@ -485,8 +487,10 @@ export function GameHUD({
 
             {roomState.status === 'PLAYING' && (
               <div className="mt-1.5 text-[11px] text-stone-400">
-                {roomState.raptureState && isMyTurn
-                  ? '✨ Heavenly beam levitating your block to the top — click & place it once it arrives! (Protected 10 turns)'
+                {roomState.thisAintMine && isMyTurn
+                  ? "🥔 THIS AIN'T MINE! Click & drag the floating block onto the tower before the 7s timer expires! (R: Rotate • F: Flip)"
+                  : roomState.raptureState && isMyTurn
+                    ? '✨ Heavenly beam levitating your block to the top — click & place it once it arrives! (Protected 10 turns)'
                   : ((isGroupEffort
                       ? myGroupState?.pieceOnHandBlockId
                       : roomState.pieceOnHandBlockId) !== null &&
@@ -556,6 +560,7 @@ export function GameHUD({
                 roomState.babyOilPuddle ||
                 roomState.raptureState ||
                 roomState.divineIntervention ||
+                roomState.thisAintMine ||
                 roomState.easyExtractActive ||
                 roomState.blinkPlaceArmed ||
                 roomState.nextTurnLeadBlock ||
@@ -580,6 +585,11 @@ export function GameHUD({
                   {roomState.divineIntervention && (
                     <span className="animate-pulse rounded-lg border border-sky-300/90 bg-sky-950/90 px-2 py-0.5 text-[10px] font-bold text-amber-100 shadow shadow-sky-400/30">
                       😇 Divine Intervention Armed
+                    </span>
+                  )}
+                  {roomState.thisAintMine && (
+                    <span className="animate-pulse rounded-lg border border-orange-400/90 bg-orange-950/95 px-2 py-0.5 text-[10px] font-extrabold text-orange-100 shadow shadow-orange-500/40">
+                      🥔 Hot Potato! {roomState.thisAintMine.toPlayerName} has {turnRemainingSec}s!
                     </span>
                   )}
                   {pullsRemaining > 1 && (
@@ -777,7 +787,9 @@ export function GameHUD({
                 ? 'border-amber-300/95 bg-gradient-to-b from-amber-950/95 via-yellow-950/90 to-stone-950/95 shadow-amber-400/40'
                 : dramaticBanner.tone === 'DIVINE'
                   ? 'border-sky-300/95 bg-gradient-to-b from-sky-950/95 via-indigo-950/90 to-amber-950/95 shadow-sky-300/40'
-                  : 'border-cyan-300/95 bg-gradient-to-b from-cyan-950/95 via-slate-950/95 to-indigo-950/95 shadow-cyan-400/40'
+                  : dramaticBanner.tone === 'HOT_POTATO'
+                    ? 'border-orange-400/95 bg-gradient-to-b from-orange-950/95 via-red-950/90 to-amber-950/95 shadow-orange-500/45'
+                    : 'border-cyan-300/95 bg-gradient-to-b from-cyan-950/95 via-slate-950/95 to-indigo-950/95 shadow-cyan-400/40'
             }`}
           >
             <div
@@ -786,14 +798,18 @@ export function GameHUD({
                   ? 'text-amber-300'
                   : dramaticBanner.tone === 'DIVINE'
                     ? 'text-sky-200'
-                    : 'text-cyan-300'
+                    : dramaticBanner.tone === 'HOT_POTATO'
+                      ? 'text-orange-300'
+                      : 'text-cyan-300'
               }`}
             >
               {dramaticBanner.tone === 'HEAVENLY'
                 ? '✨ Heavenly Decree ✨'
                 : dramaticBanner.tone === 'DIVINE'
                   ? '😇 Divine Intervention 😇'
-                  : '⚡ Smite Reversal ⚡'}
+                  : dramaticBanner.tone === 'HOT_POTATO'
+                    ? '🥔 Hot Potato Toss 🥔'
+                    : '⚡ Smite Reversal ⚡'}
             </div>
             <div className="mt-2 text-3xl font-black tracking-tight text-white drop-shadow-[0_3px_14px_rgba(253,224,71,0.55)] sm:text-4xl">
               {dramaticBanner.title}
@@ -893,6 +909,13 @@ export function GameHUD({
                   myPowerUp === 'BLINK_PLACE' ||
                   myPowerUp === 'BOUNCY_CASTLE') &&
                 myActiveBlockId === null;
+              const requiresPulledOutBlock =
+                myPowerUp === 'THIS_AINT_MINE' && floatingBlockId === null;
+              const needsAnotherPlayer =
+                myPowerUp === 'THIS_AINT_MINE' &&
+                roomState.players.filter(
+                  (p) => p.id !== activePlayer?.id && !p.eliminated && (mode === 'LOCAL' || p.connected)
+                ).length === 0;
               const requiresUnpulledBlock =
                 (myPowerUp === 'KARATE_FLICK' ||
                   myPowerUp === 'EASY_EXTRACT' ||
@@ -926,6 +949,8 @@ export function GameHUD({
                 !canActivateNow ||
                 Boolean(activeBlockingAbility) ||
                 needsLockedBlock ||
+                requiresPulledOutBlock ||
+                needsAnotherPlayer ||
                 requiresUnpulledBlock ||
                 needsEmptyGap;
               const isHighRisk = Boolean(meta.highRiskWarning);
@@ -1010,11 +1035,15 @@ export function GameHUD({
                                   ? "Use during opponent's turn only"
                                   : needsLockedBlock
                                     ? 'Grab & lock a block first'
-                                    : requiresUnpulledBlock
-                                      ? 'Use before pulling a block'
-                                      : needsEmptyGap
-                                        ? 'Wait for an empty gap in the tower'
-                                        : meta.description}
+                                    : requiresPulledOutBlock
+                                      ? 'Pull a block out of the tower first'
+                                      : needsAnotherPlayer
+                                        ? 'Needs another active player'
+                                        : requiresUnpulledBlock
+                                          ? 'Use before pulling a block'
+                                          : needsEmptyGap
+                                            ? 'Wait for an empty gap in the tower'
+                                            : meta.description}
                       </div>
                     </div>
                     {canActivateNow ? (

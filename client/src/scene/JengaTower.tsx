@@ -38,6 +38,7 @@ import {
   RoomStatus,
   ShimWedgeState,
   SmiteEffectState,
+  ThisAintMineState,
   Vec3,
   ZoneCallTarget,
 } from '../types';
@@ -80,6 +81,7 @@ interface JengaTowerProps {
   divineInterventionArmed?: boolean;
   divineAscension?: DivineAscensionEffect | null;
   smiteEffect?: SmiteEffectState | null;
+  thisAintMine?: ThisAintMineState | null;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
@@ -100,6 +102,7 @@ interface JengaTowerProps {
     blockId: number,
     transform: { position: Vec3; quaternion: Quat }
   ) => void;
+  onFloatingBlockChange?: (blockId: number | null) => void;
   onBlinkPlaceFallback: (blockId: number) => void;
   onKarateFlickComplete: (blockId: number) => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
@@ -560,6 +563,7 @@ function TowerPhysicsContent({
   divineInterventionArmed = false,
   divineAscension = null,
   smiteEffect = null,
+  thisAintMine = null,
   mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
@@ -577,6 +581,7 @@ function TowerPhysicsContent({
   onPigeonPoopBlock,
   onHeavenlyDisallow,
   onDivineInterventionTrigger,
+  onFloatingBlockChange,
   onBlinkPlaceFallback,
   onKarateFlickComplete,
   onCoopDragStream,
@@ -611,6 +616,10 @@ function TowerPhysicsContent({
   const dragSessionRef = useRef<DragSession | null>(null);
   const raycasterRef = useRef(new THREE.Raycaster());
   const collapseReportedRef = useRef(false);
+  const divineInterventionArmedRef = useRef(divineInterventionArmed);
+  divineInterventionArmedRef.current = divineInterventionArmed;
+  const onDivineInterventionTriggerRef = useRef(onDivineInterventionTrigger);
+  onDivineInterventionTriggerRef.current = onDivineInterventionTrigger;
   const spawnProtectionUntilRef = useRef(performance.now() + 900);
   const lastSyncSentAtRef = useRef(0);
   const prevDynamicRef = useRef(false);
@@ -748,6 +757,7 @@ function TowerPhysicsContent({
         !b.isRemoved &&
         b.id !== pieceOnHandBlockId &&
         b.id !== raptureState?.blockId &&
+        b.id !== thisAintMine?.blockId &&
         !groupEffortPieceOnHandIds.has(b.id) &&
         b.layer > maxLayer
       ) {
@@ -755,7 +765,7 @@ function TowerPhysicsContent({
       }
     }
     return (maxLayer + 1) * BLOCK_HEIGHT;
-  }, [blocks, pieceOnHandBlockId, raptureState?.blockId, groupEffortPieceOnHandIds]);
+  }, [blocks, pieceOnHandBlockId, raptureState?.blockId, thisAintMine?.blockId, groupEffortPieceOnHandIds]);
 
   useEffect(() => {
     collapseReportedRef.current = false;
@@ -846,7 +856,11 @@ function TowerPhysicsContent({
         if (!body) continue;
         try {
           if (typeof body.isValid === 'function' && !body.isValid()) continue;
-          const remote = remotePhysicsFrames.current.get(block.id);
+          const useAuthoritativeHold =
+            block.id === thisAintMine?.blockId || block.id === pieceOnHandBlockId;
+          const remote = useAuthoritativeHold
+            ? undefined
+            : remotePhysicsFrames.current.get(block.id);
           const pos = remote
             ? { x: remote.pos.x, y: remote.pos.y, z: remote.pos.z }
             : { x: block.position[0], y: block.position[1], z: block.position[2] };
@@ -908,6 +922,78 @@ function TowerPhysicsContent({
     }
     prevEasyExtractRef.current = isEasyExtractAnchoring;
   }, [isEasyExtractAnchoring, isLocalSimulator, blocks, dragBlockId, activeBlockId]);
+
+  // Notify parent whenever a pulled-out block is floating in mid-air (used by "This ain't mine")
+  useEffect(() => {
+    onFloatingBlockChange?.(stashedBlockId);
+  }, [stashedBlockId, onFloatingBlockChange]);
+
+  // Auto-stash a newly received "This ain't mine" hot-potato block for the targeted player (and release it from the previous player)
+  useEffect(() => {
+    if (!thisAintMine || status !== 'PLAYING') return;
+    if (!isMyTurn) {
+      if (stashedBlockId !== null || dragSessionRef.current) {
+        dragSessionRef.current = null;
+        stashedOrientationRef.current = null;
+        setDragBlockId(null);
+        setStashedBlockId(null);
+        setOrbitEnabled(true);
+        soundEngine.stopSlide();
+      }
+      return;
+    }
+    const hotId = thisAintMine.blockId;
+    if (
+      dragSessionRef.current?.blockId === hotId ||
+      pendingPlacementRef.current?.blockId === hotId ||
+      stashedBlockId === hotId
+    ) {
+      return;
+    }
+    const targetBlock = blocks.find((b) => b.id === hotId && !b.isRemoved);
+    if (!targetBlock) return;
+    const topSlot = validTopSlots[0];
+    const holdPos = new THREE.Vector3(
+      targetBlock.position[0],
+      Math.max(targetBlock.position[1], (topSlot?.position[1] ?? 9) + 0.85),
+      targetBlock.position[2]
+    );
+    const holdQuat = new THREE.Quaternion(
+      targetBlock.quaternion[0],
+      targetBlock.quaternion[1],
+      targetBlock.quaternion[2],
+      targetBlock.quaternion[3]
+    );
+    spawnProtectionUntilRef.current = Math.max(
+      spawnProtectionUntilRef.current,
+      performance.now() + 450
+    );
+    const body = bodyRefs.current.get(hotId);
+    if (body) {
+      try {
+        if (typeof body.isValid !== 'function' || body.isValid()) {
+          body.setTranslation({ x: holdPos.x, y: holdPos.y, z: holdPos.z }, true);
+          body.setRotation(
+            { x: holdQuat.x, y: holdQuat.y, z: holdQuat.z, w: holdQuat.w },
+            true
+          );
+          body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        }
+      } catch {
+        // Ignore disposed body
+      }
+    }
+    stashedOrientationRef.current = {
+      blockId: hotId,
+      yawSteps: topSlot ? topSlot.layer % 2 : targetBlock.layer % 2,
+      isOnSide: false,
+      hasCustomRotation: false,
+      holdPos,
+      holdQuat,
+    };
+    setStashedBlockId(hotId);
+  }, [thisAintMine, status, isMyTurn, blocks, stashedBlockId, validTopSlots]);
 
   // Auto-stash a newly conjured "Piece on Hand" extra piece in mid-air ready to drag & place immediately
   useEffect(() => {
@@ -1138,10 +1224,8 @@ function TowerPhysicsContent({
       if (collapseReportedRef.current) return;
       if (status !== 'PLAYING' && status !== 'SETTLING') return;
       if (
-        divineInterventionArmed &&
-        onDivineInterventionTrigger &&
-        status === 'PLAYING' &&
-        typeof fallenBlockId === 'number'
+        divineInterventionArmedRef.current &&
+        onDivineInterventionTriggerRef.current
       ) {
         collapseReportedRef.current = true;
         pendingPlacementRef.current = null;
@@ -1155,8 +1239,12 @@ function TowerPhysicsContent({
         setStashedBlockId(null);
         setOrbitEnabled(true);
         soundEngine.stopSlide();
-        const body = getLiveBody(fallenBlockId);
-        const fallback = blocks.find((b) => b.id === fallenBlockId);
+        const resolvedId =
+          typeof fallenBlockId === 'number'
+            ? fallenBlockId
+            : activeBlockId ?? blocks.find((b) => !b.isRemoved)?.id ?? 0;
+        const body = getLiveBody(resolvedId);
+        const fallback = blocks.find((b) => b.id === resolvedId);
         let pos: Vec3 = fallback ? [...fallback.position] : [0, 0.5, 0];
         let quat: Quat = fallback ? [...fallback.quaternion] : [0, 0, 0, 1];
         if (body) {
@@ -1169,15 +1257,14 @@ function TowerPhysicsContent({
             // Use fallback
           }
         }
-        onDivineInterventionTrigger(fallenBlockId, { position: pos, quaternion: quat });
+        onDivineInterventionTriggerRef.current(resolvedId, { position: pos, quaternion: quat });
         return;
       }
       triggerCollapseOnce();
     },
     [
       status,
-      divineInterventionArmed,
-      onDivineInterventionTrigger,
+      activeBlockId,
       getLiveBody,
       blocks,
       triggerCollapseOnce,
@@ -1688,9 +1775,9 @@ function TowerPhysicsContent({
     }
     mirageCollapseTimeoutRef.current = window.setTimeout(() => {
       mirageCollapseTimeoutRef.current = null;
-      triggerCollapseOnce();
+      triggerCollapseOrDivine();
     }, 680);
-  }, [canActLocally, mirageBlocks.length, blocks, gl.domElement, onGrabMirageBlock, triggerCollapseOnce]);
+  }, [canActLocally, mirageBlocks.length, blocks, gl.domElement, onGrabMirageBlock, triggerCollapseOrDivine]);
 
   const finishRelease = useCallback(() => {
     const session = dragSessionRef.current;
@@ -2277,6 +2364,7 @@ function TowerPhysicsContent({
         stashedBlockId === blockId ||
         pieceOnHandBlockId === blockId ||
         raptureState?.blockId === blockId ||
+        thisAintMine?.blockId === blockId ||
         groupEffortPieceOnHandIds.has(blockId) ||
         karateFlickRef.current?.blockId === blockId ||
         karateFlickRemovedIdsRef.current.has(blockId) ||
@@ -2302,6 +2390,7 @@ function TowerPhysicsContent({
       stashedBlockId,
       pieceOnHandBlockId,
       raptureState?.blockId,
+      thisAintMine?.blockId,
       groupEffortPieceOnHandIds,
       blocks,
       triggerCollapseOrDivine,
@@ -3206,6 +3295,7 @@ function TowerPhysicsContent({
           block.id === dragBlockId ||
           block.id === stashedBlockId ||
           block.id === pieceOnHandBlockId ||
+          block.id === thisAintMine?.blockId ||
           karateFlickRemovedIdsRef.current.has(block.id)
         ) {
           continue;
@@ -3243,6 +3333,7 @@ function TowerPhysicsContent({
             other.id === dragBlockId ||
             other.id === stashedBlockId ||
             other.id === pieceOnHandBlockId ||
+            other.id === thisAintMine?.blockId ||
             karateFlickRemovedIdsRef.current.has(other.id)
           ) {
             continue;
@@ -3383,6 +3474,7 @@ function TowerPhysicsContent({
           block.id === stashedBlockId ||
           block.id === pieceOnHandBlockId ||
           block.id === raptureState?.blockId ||
+          block.id === thisAintMine?.blockId ||
           groupEffortPieceOnHandIds.has(block.id) ||
           heldByRemoteCoop ||
           karateFlickRef.current?.blockId === block.id ||
@@ -3806,6 +3898,12 @@ function TowerPhysicsContent({
                 dragBlockId !== block.id &&
                 status === 'PLAYING'
               }
+              isThisAintMineWaiting={Boolean(
+                thisAintMine &&
+                  thisAintMine.blockId === block.id &&
+                  dragBlockId !== block.id &&
+                  status === 'PLAYING'
+              )}
               isRaptureRising={isRaptureRisingHere}
               isRaptureReady={isRaptureReadyHere}
               iceSelectIndex={iceSelPos}

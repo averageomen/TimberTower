@@ -44,6 +44,7 @@ import {
   isBlockSelectable,
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
+  pickDivineReplacementSlot,
   pickRandomPowerUp,
   POWER_UP_META,
   PowerUpType,
@@ -57,6 +58,7 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
+  THIS_AINT_MINE_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
   ZoneCallTarget,
@@ -87,6 +89,7 @@ const CLEAR_LOCAL_ABILITIES = {
   divineIntervention: null,
   divineAscension: null,
   smiteEffect: null,
+  thisAintMine: null,
   dramaticBanner: null,
   nextTurnLeadBlock: false,
   nextTurnBurningHand: false,
@@ -269,6 +272,7 @@ export default function App() {
   const pendingCoopReleasesRef = useRef<CoopPlaceRequestPayload[]>([]);
   const [powerUpTargeting, setPowerUpTargeting] = useState<PowerUpType | null>(null);
   const [selectedIceBlockIds, setSelectedIceBlockIds] = useState<number[]>([]);
+  const [floatingBlockId, setFloatingBlockId] = useState<number | null>(null);
 
   const remotePhysicsFrames = useRef<
     Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>
@@ -898,6 +902,7 @@ export default function App() {
         if (!committed || !localRoomState || localRoomState.status !== 'PLAYING') return;
         if (localRoomState.pieceOnHandBlockId === blockId) return;
         if (localRoomState.raptureState?.blockId === blockId) return;
+        if (localRoomState.thisAintMine?.blockId === blockId) return;
 
         const activePlayer = localRoomState.players[localRoomState.currentTurnIndex];
         const target = localRoomState.blocks.find((b) => b.id === blockId);
@@ -1178,6 +1183,7 @@ export default function App() {
             prev.lastStableBlocks.length > 0 ? prev.lastStableBlocks : prev.blocks,
             prev.lastStableBlocks
           );
+          const fallenStable = baseStable.find((b) => b.id === fallenBlockId);
           const afterAscension = baseStable.map((b) =>
             b.id === fallenBlockId
               ? {
@@ -1189,8 +1195,11 @@ export default function App() {
                 }
               : b
           );
-          const gapSlot = findEmptyGapSlot(afterAscension, getActiveMirageBlocks(prev));
-          const spawnSlot = gapSlot ?? getValidTopPlacements(afterAscension)[0];
+          const spawnSlot = pickDivineReplacementSlot(
+            afterAscension,
+            fallenStable,
+            getActiveMirageBlocks(prev)
+          );
           spawnedLayer = spawnSlot.layer;
           const newBlockId =
             afterAscension.reduce((max, b) => Math.max(max, b.id), -1) + 1;
@@ -1212,6 +1221,14 @@ export default function App() {
             heavenlyTurnsRemaining: null,
           };
           const nextBlocks = [...afterAscension, replacementBlock];
+          const wasSettling = prev.status === 'SETTLING';
+          const nextPlayers = wasSettling
+            ? prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex
+                  ? { ...p, score: Math.max(0, p.score - 1) }
+                  : p
+              )
+            : prev.players;
           return {
             ...prev,
             status: 'PLAYING',
@@ -1219,9 +1236,14 @@ export default function App() {
             activeBlockId: null,
             pieceOnHandBlockId: null,
             raptureState: null,
+            thisAintMine: null,
             burningBlock: null,
             divineIntervention: null,
             smiteEffect: null,
+            players: nextPlayers,
+            blocksMovedCount: wasSettling
+              ? Math.max(0, prev.blocksMovedCount - 1)
+              : prev.blocksMovedCount,
             divineAscension: {
               id: Date.now() + Math.floor(Math.random() * 1000),
               position: [...transform.position],
@@ -1861,6 +1883,92 @@ export default function App() {
           return;
         }
 
+        if (powerUp === 'THIS_AINT_MINE') {
+          const pulledBlockId =
+            typeof blockId === 'number' ? blockId : localRoomState.activeBlockId;
+          if (pulledBlockId === null) return;
+          const otherAliveIndices = localRoomState.players
+            .map((p, idx) => ({ p, idx }))
+            .filter(({ p, idx }) => idx !== localRoomState.currentTurnIndex && !p.eliminated);
+          if (otherAliveIndices.length === 0) return;
+          const chosenEntry =
+            otherAliveIndices[Math.floor(Math.random() * otherAliveIndices.length)];
+          const targetIdx = chosenEntry.idx;
+          const targetPlayer = chosenEntry.p;
+          const now = Date.now();
+          const topSlot = getValidTopPlacements(localRoomState.blocks, pulledBlockId)[0];
+          const floatingPos: Vec3 = [5.85, topSlot.position[1] + 0.85, 0];
+          const floatingQuat: Quat = [...topSlot.quaternion];
+
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING') return prev;
+            const nextBlocks = prev.blocks.map((b) => {
+              if (b.id === pulledBlockId) {
+                return {
+                  ...b,
+                  position: floatingPos,
+                  quaternion: floatingQuat,
+                };
+              }
+              const live = latestLocalSimTransformsRef.current.get(b.id);
+              return live && !b.isRemoved
+                ? { ...b, position: live.position, quaternion: live.quaternion }
+                : b;
+            });
+            return {
+              ...prev,
+              status: 'PLAYING',
+              settlingStartedAt: null,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              currentTurnIndex: targetIdx,
+              turnStartedAt: now,
+              turnDurationMs: THIS_AINT_MINE_DURATION_MS,
+              pullsRemainingThisTurn: 1,
+              activeBlockId: pulledBlockId,
+              pieceOnHandBlockId: null,
+              raptureState: null,
+              burningBlock: null,
+              superglueArmed: false,
+              bouncyCastleArmed: false,
+              easyExtractActive: false,
+              blinkPlaceArmed: false,
+              divineIntervention: null,
+              activeTurnZoneCall: null,
+              activeTurnSpeedrunWager: false,
+              activeTurnShotClock: false,
+              blocks: nextBlocks,
+              thisAintMine: {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                blockId: pulledBlockId,
+                fromPlayerId: activePlayer?.id ?? 'local',
+                fromPlayerName: activePlayer?.name ?? 'Player',
+                toPlayerId: targetPlayer.id,
+                toPlayerName: targetPlayer.name,
+                startedAt: now,
+                durationMs: THIS_AINT_MINE_DURATION_MS,
+              },
+              dramaticBanner: {
+                id: Date.now() + Math.floor(Math.random() * 1000) + 1,
+                title: "This ain't mine!",
+                subtitle: `${activePlayer?.name ?? 'Player'} tossed Block #${pulledBlockId + 1} to ${targetPlayer.name} — 7 SECONDS to place it!`,
+                tone: 'HOT_POTATO',
+                createdAt: now,
+                durationMs: 2800,
+              },
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('THIS_AINT_MINE', false);
+          pushSystemMsg(
+            `🥔 THIS AIN'T MINE! ${activePlayer?.name ?? 'Player'} tossed Block #${pulledBlockId + 1} to ${targetPlayer.name} — 7 SECONDS to place it!`,
+            '🥔'
+          );
+          return;
+        }
+
         if (powerUp === 'THE_RAPTURE') {
           if (localRoomState.activeBlockId !== null) return;
           const candidates = localRoomState.blocks.filter((b) =>
@@ -2249,6 +2357,7 @@ export default function App() {
             activeBlockId: null,
             pieceOnHandBlockId: null,
             raptureState: null,
+            thisAintMine: null,
             burningBlock: null,
             superglueArmed: false,
             bouncyCastleArmed: false,
@@ -2419,6 +2528,7 @@ export default function App() {
               raptureState: null,
               divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
               smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
+              thisAintMine: null,
               easyExtractActive: false,
               blinkPlaceArmed: false,
               burningBlock: null,
@@ -2498,6 +2608,7 @@ export default function App() {
             activeBlockId: null,
             pieceOnHandBlockId: null,
             raptureState: null,
+            thisAintMine: null,
             burningBlock: null,
             superglueArmed: false,
             bouncyCastleArmed: false,
@@ -2605,6 +2716,7 @@ export default function App() {
               raptureState: null,
               divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
               smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
+              thisAintMine: null,
               easyExtractActive: false,
               blinkPlaceArmed: false,
               burningBlock: null,
@@ -2669,6 +2781,7 @@ export default function App() {
             raptureState: null,
             divineIntervention: null,
             smiteEffect: null,
+            thisAintMine: null,
             easyExtractActive: false,
             blinkPlaceArmed: false,
             blocks: cloneBlocks(restored),
@@ -2720,6 +2833,21 @@ export default function App() {
 
   const handleCollapse = useCallback(() => {
     if (mode === 'LOCAL') {
+      if (localRoomState?.divineIntervention) {
+        const fallbackBlock =
+          (localRoomState.activeBlockId !== null
+            ? localRoomState.blocks.find((b) => b.id === localRoomState.activeBlockId)
+            : null) ??
+          localRoomState.blocks.find((b) => !b.isRemoved);
+        if (fallbackBlock) {
+          const live = latestLocalSimTransformsRef.current.get(fallbackBlock.id);
+          handleDivineInterventionTrigger(fallbackBlock.id, {
+            position: live ? [...live.position] : [...fallbackBlock.position],
+            quaternion: live ? [...live.quaternion] : [...fallbackBlock.quaternion],
+          });
+          return;
+        }
+      }
       clearLocalTimers();
       const activeName =
         localRoomState?.players[localRoomState.currentTurnIndex]?.name ?? 'Player';
@@ -2744,7 +2872,14 @@ export default function App() {
 
     if (!onlineRoomState) return;
     void supabaseMultiplayer.reportCollapse();
-  }, [mode, localRoomState, onlineRoomState, clearLocalTimers, applyLocalElimination]);
+  }, [
+    mode,
+    localRoomState,
+    onlineRoomState,
+    clearLocalTimers,
+    applyLocalElimination,
+    handleDivineInterventionTrigger,
+  ]);
 
   const handleRematch = useCallback(() => {
     soundEngine.unlock();
@@ -3268,6 +3403,7 @@ export default function App() {
             divineInterventionArmed={Boolean(activeRoomState?.divineIntervention)}
             divineAscension={activeRoomState?.divineAscension ?? null}
             smiteEffect={activeRoomState?.smiteEffect ?? null}
+            thisAintMine={activeRoomState?.thisAintMine ?? null}
             mirageBlocks={getActiveMirageBlocks(activeRoomState)}
             remoteHoveredBlockId={remoteHoveredBlockId}
             remoteGrabbedBlockId={remoteGrabbedBlockId}
@@ -3285,6 +3421,7 @@ export default function App() {
             onPigeonPoopBlock={handlePigeonPoopBlock}
             onHeavenlyDisallow={handleHeavenlyDisallow}
             onDivineInterventionTrigger={handleDivineInterventionTrigger}
+            onFloatingBlockChange={setFloatingBlockId}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}
             onKarateFlickComplete={handleKarateFlickComplete}
             onCoopDragStream={handleCoopDragStream}
@@ -3332,6 +3469,7 @@ export default function App() {
           powerUpTargeting={powerUpTargeting}
           selectedIceBlockIds={selectedIceBlockIds}
           loosestPingActive={effectiveLoosestPingBlockId !== null}
+          floatingBlockId={floatingBlockId}
           dramaticBanner={activeDramaticBanner}
           onSelectZoneCall={handleSelectZoneCall}
           onTogglePowerUpTargeting={() => {
@@ -3388,6 +3526,20 @@ export default function App() {
             ) {
               setPowerUpTargeting(null);
               setSelectedIceBlockIds([]);
+              return;
+            }
+            if (pw === 'THIS_AINT_MINE') {
+              const aliveOthers = activeRoomState.players.filter(
+                (p) => p.id !== activePlayer?.id && !p.eliminated && (mode === 'LOCAL' || p.connected)
+              );
+              if (!isMyTurn || floatingBlockId === null || aliveOthers.length === 0) {
+                setPowerUpTargeting(null);
+                setSelectedIceBlockIds([]);
+                return;
+              }
+              setPowerUpTargeting(null);
+              setSelectedIceBlockIds([]);
+              handleApplyPowerUp(floatingBlockId);
               return;
             }
             const meta = POWER_UP_META[pw];
