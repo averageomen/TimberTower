@@ -447,7 +447,9 @@ export function GameHUD({
             <div className="flex w-full items-center justify-between gap-4 text-xs font-semibold">
               <span className={isMyTurn ? 'text-amber-300' : 'text-emerald-300'}>
                 {roomState.status === 'SETTLING'
-                  ? 'Settling Tower for Next Round...'
+                  ? roomState.settlingStartedAt === null
+                    ? 'Tower Moving — Settling Paused!'
+                    : 'Settling Tower for Next Round...'
                   : isGroupEffort
                     ? wheelSpinActive
                       ? '🎡 Spinning Debuff Wheel...'
@@ -747,15 +749,27 @@ export function GameHUD({
       {/* Center Overlay: Settling Tower Countdown */}
       {roomState.status === 'SETTLING' && (
         <div className="pointer-events-none flex items-center justify-center">
-          <div className="rounded-2xl border border-amber-400/50 bg-stone-950/85 px-6 py-4 text-center shadow-2xl backdrop-blur-md">
-            <div className="text-xs font-bold uppercase tracking-[0.2em] text-amber-300">
-              Settling Tower...
+          <div
+            className={`rounded-2xl border px-6 py-4 text-center shadow-2xl backdrop-blur-md ${
+              roomState.settlingStartedAt === null
+                ? 'animate-pulse border-orange-400/75 bg-orange-950/85'
+                : 'border-amber-400/50 bg-stone-950/85'
+            }`}
+          >
+            <div
+              className={`text-xs font-bold uppercase tracking-[0.2em] ${
+                roomState.settlingStartedAt === null ? 'text-orange-300' : 'text-amber-300'
+              }`}
+            >
+              {roomState.settlingStartedAt === null ? 'Tower Still Moving!' : 'Settling Tower...'}
             </div>
             <div className="mt-1 font-mono text-3xl font-extrabold text-amber-100">
-              {settlingSec}s
+              {roomState.settlingStartedAt === null ? 'Paused' : `${settlingSec}s`}
             </div>
-            <div className="mt-1 text-xs text-stone-400">
-              Hands off while checking stability
+            <div className="mt-1 text-xs text-stone-300">
+              {roomState.settlingStartedAt === null
+                ? 'Waiting for all blocks to stay still again...'
+                : 'Hands off while checking stability'}
             </div>
           </div>
         </div>

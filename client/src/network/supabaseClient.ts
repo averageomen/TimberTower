@@ -772,6 +772,7 @@ class SupabaseRoomController {
     if (
       !this.roomState ||
       this.roomState.status !== 'SETTLING' ||
+      !this.roomState.settlingStartedAt ||
       (!this.isCoordinator() && !allowBackup)
     ) {
       return;
@@ -1131,7 +1132,10 @@ class SupabaseRoomController {
     // Ensure freshly transitioned timers never have future start timestamps due to residual clock skew
     const isFreshSettling =
       normalized.status === 'SETTLING' &&
-      (!prev || prev.status !== 'SETTLING' || prev.blocksMovedCount !== normalized.blocksMovedCount);
+      (!prev ||
+        prev.status !== 'SETTLING' ||
+        prev.settlingStartedAt === null ||
+        prev.blocksMovedCount !== normalized.blocksMovedCount);
     if (normalized.status === 'SETTLING' && normalized.settlingStartedAt) {
       if (isFreshSettling && Math.abs(serverNow - normalized.settlingStartedAt) > 600) {
         normalized.settlingStartedAt = serverNow;
@@ -3956,6 +3960,24 @@ class SupabaseRoomController {
         '🧴'
       );
     }
+  }
+
+  public async setSettlingPaused(paused: boolean): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'SETTLING') return;
+    if (this.roomState.presetMode === 'GROUP_EFFORT') {
+      if (!this.isCoordinator()) return;
+    } else {
+      const active = this.roomState.players[this.roomState.currentTurnIndex];
+      if (active?.id !== this.clientId) return;
+    }
+    const currentlyPaused = this.roomState.settlingStartedAt === null;
+    if (paused === currentlyPaused) return;
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      settlingStartedAt: paused ? null : this.getServerNow(),
+    };
+    await this.commitAndBroadcastState(nextState);
   }
 
   public async completeKarateFlick(blockId: number): Promise<void> {

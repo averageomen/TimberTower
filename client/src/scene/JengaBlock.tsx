@@ -79,6 +79,39 @@ export function JengaBlock({
   const heavenlyTurns = block.heavenlyTurnsRemaining ?? 0;
   const isHeavenly = heavenlyTurns > 0;
 
+  // Compute Baby Oil coating patch strictly clipped away from BOTH the far ends of the block
+  // AND the outer edges of the tower top (so ends & tower edges remain dry wood with full grip).
+  const babyOilPatch = useMemo(() => {
+    if (!isBabyOiled) return null;
+    const invQuat = new THREE.Quaternion(
+      block.quaternion[0],
+      block.quaternion[1],
+      block.quaternion[2],
+      block.quaternion[3]
+    ).invert();
+    const toCenterLocal = new THREE.Vector3(-block.position[0], 0, -block.position[2]).applyQuaternion(
+      invQuat
+    );
+    const halfW = BLOCK_WIDTH / 2;
+    const halfL = BLOCK_LENGTH / 2;
+    const towerInnerHalf = 1.35; // Outer ~0.9u rim of the 4.5x4.5 tower top stays completely dry
+    const blockEndDryMargin = 1.05; // Far ~1.05u ends of every block stay completely dry
+
+    const minX = Math.max(-halfW + 0.05, toCenterLocal.x - towerInnerHalf);
+    const maxX = Math.min(halfW - 0.05, toCenterLocal.x + towerInnerHalf);
+    const minZ = Math.max(-halfL + blockEndDryMargin, toCenterLocal.z - towerInnerHalf);
+    const maxZ = Math.min(halfL - blockEndDryMargin, toCenterLocal.z + towerInnerHalf);
+    const width = maxX - minX;
+    const length = maxZ - minZ;
+    if (width <= 0.12 || length <= 0.18) return null;
+    return {
+      width,
+      length,
+      centerX: (minX + maxX) / 2,
+      centerZ: (minZ + maxZ) / 2,
+    };
+  }, [isBabyOiled, block.position, block.quaternion]);
+
   const handleBodyRef = useCallback(
     (body: RapierRigidBody | null) => {
       localBodyRef.current = body;
@@ -155,10 +188,6 @@ export function JengaBlock({
     tintColor = '#67e8f9';
     emissive = '#0284c7';
     emissiveIntensity = isHovered || isBeingDragged ? 0.65 : 0.4;
-  } else if (isBabyOiled) {
-    tintColor = '#fce7f3';
-    emissive = '#f472b6';
-    emissiveIntensity = isHovered || isBeingDragged ? 0.5 : 0.3;
   } else if (isBurnBlock) {
     tintColor = '#fb923c';
     emissive = '#ea580c';
@@ -235,10 +264,10 @@ export function JengaBlock({
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isIceBlock ? 0.09 : isBabyOiled ? 0.17 : isPooped ? 0.2 : isGlued ? 1.4 : 0.65}
-      restitution={isBouncy ? 0.78 : 0.05}
-      linearDamping={isIceBlock ? 0.16 : isBabyOiled ? 0.26 : isPooped ? 0.28 : 0.45}
-      angularDamping={isIceBlock ? 0.25 : isBabyOiled ? 0.36 : isPooped ? 0.4 : 0.65}
+      friction={isIceBlock ? 0.09 : isPooped ? 0.2 : isBabyOiled ? 0.54 : isGlued ? 1.4 : 0.65}
+      restitution={isBouncy ? 0.92 : 0.05}
+      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : isBabyOiled ? 0.4 : 0.45}
+      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : isBabyOiled ? 0.58 : 0.65}
       canSleep={!isIceBlock && !isRaptureRising}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
@@ -246,8 +275,8 @@ export function JengaBlock({
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
         sensor={isRaptureRising}
-        friction={isIceBlock ? 0.09 : isBabyOiled ? 0.17 : isPooped ? 0.2 : isGlued ? 1.4 : 0.65}
-        restitution={isBouncy ? 0.78 : 0.05}
+        friction={isIceBlock ? 0.09 : isPooped ? 0.2 : isBabyOiled ? 0.54 : isGlued ? 1.4 : 0.65}
+        restitution={isBouncy ? 0.92 : 0.05}
       />
 
       <RoundedBox
@@ -280,15 +309,13 @@ export function JengaBlock({
               ? 0.88
               : isIceBlock
                 ? 0.08
-                : isBabyOiled
-                  ? 0.06
-                  : isHeavy
-                    ? 0.28
-                    : isGlued
-                      ? 0.22
-                      : 0.62
+                : isHeavy
+                  ? 0.28
+                  : isGlued
+                    ? 0.22
+                    : 0.62
           }
-          metalness={isIceBlock ? 0.35 : isBabyOiled ? 0.26 : isHeavy ? 0.78 : 0.03}
+          metalness={isIceBlock ? 0.35 : isHeavy ? 0.78 : 0.03}
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -410,21 +437,54 @@ export function JengaBlock({
         </group>
       )}
 
-      {isBabyOiled && !isBeingDragged && (
-        <>
-          <Sparkles
-            count={14}
-            scale={[1.85, 0.75, 4.75]}
-            size={2.3}
-            speed={0.45}
-            color="#fbcfe8"
-          />
-          <Html position={[0, 0.38, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
-            <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-100 shadow-md">
-              🛢️
-            </div>
-          </Html>
-        </>
+      {babyOilPatch && (
+        <group position={[babyOilPatch.centerX, BLOCK_HEIGHT / 2 + 0.008, babyOilPatch.centerZ]}>
+          {/* Glossy Baby Oil sheen strictly in the inner center area (leaving far ends & tower edges dry) */}
+          <RoundedBox
+            args={[babyOilPatch.width, 0.016, babyOilPatch.length]}
+            radius={0.007}
+            smoothness={2}
+            raycast={() => null}
+          >
+            <meshStandardMaterial
+              color="#fbcfe8"
+              emissive="#f472b6"
+              emissiveIntensity={0.34}
+              roughness={0.04}
+              metalness={0.36}
+              transparent
+              opacity={0.78}
+              depthWrite={false}
+            />
+          </RoundedBox>
+          {/* Specular wet oil highlight strip */}
+          <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+            <planeGeometry args={[babyOilPatch.width * 0.62, babyOilPatch.length * 0.76]} />
+            <meshBasicMaterial
+              color="#fef9c3"
+              transparent
+              opacity={0.36}
+              depthWrite={false}
+            />
+          </mesh>
+          {!isBeingDragged && (
+            <>
+              <Sparkles
+                count={10}
+                scale={[babyOilPatch.width, 0.35, babyOilPatch.length]}
+                position={[0, 0.14, 0]}
+                size={2.1}
+                speed={0.45}
+                color="#fbcfe8"
+              />
+              <Html position={[0, 0.24, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+                <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-100 shadow-md">
+                  🛢️
+                </div>
+              </Html>
+            </>
+          )}
+        </group>
       )}
 
       {isBouncy && (

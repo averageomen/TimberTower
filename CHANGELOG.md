@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.31
+### Balance & Settling Stability Improvements
+- **🛢️ Baby Oil Nerf**: Baby Oil coating and slippery physics now apply strictly to the inner center area of the top layer — keeping the **far ends of every block** and all **4 outer edges of the tower top** completely dry wood with full grip.
+- **🏰 Bouncy Castle Buff**: Increased Bouncy Castle restitution (`0.92`) and upgraded impact response to a lively **3-hop decaying trampoline bounce** so blocks bounce noticeably higher and livelier before settling cleanly.
+- **⚖️ Settling Phase Stability Fix**: If any block starts moving, sliding, or rocking again during the 3-second settling phase, the settling countdown now cancels and pauses (**"Tower Still Moving!"**) until all blocks stay still again, then restarts a fresh 3-second countdown.
+
 ## v1.0.30
 ### Baby Oil Rework
 - **🛢️ Per-Block Baby Oil Coating**: Reworked **Baby Oil** so instead of spawning a puddle on top, the bottle coats the top layer of blocks themselves in a glossy, slippery sheen for the duration (2 rounds).

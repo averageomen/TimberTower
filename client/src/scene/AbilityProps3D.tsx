@@ -332,7 +332,7 @@ export function BabyOilEffect3D({
       Array.from({ length: 14 }, (_, i) => ({
         phase: (i / 14) * Math.PI * 2,
         angle: (i * 2.39996) % (Math.PI * 2),
-        spread: 0.14 + (i % 4) * 0.09,
+        spread: 0.1 + (i % 4) * 0.065,
         speed: 1.55 + (i % 3) * 0.25,
         size: 0.07 + (i % 3) * 0.025,
       })),

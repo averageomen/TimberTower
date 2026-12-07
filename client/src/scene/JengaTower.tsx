@@ -123,6 +123,7 @@ interface JengaTowerProps {
     supportBlockIds: number[]
   ) => void;
   onPhysicsSync: (compactBlocks: CompactBlockTuple[]) => void;
+  onSettlingStabilityChange?: (isStill: boolean) => void;
   onCollapse: () => void;
 }
 
@@ -589,6 +590,7 @@ function TowerPhysicsContent({
   onCoopPlayerPlaced,
   onPlaceBlock,
   onPhysicsSync,
+  onSettlingStabilityChange,
   onCollapse,
 }: JengaTowerProps) {
   const { camera, pointer, gl } = useThree();
@@ -647,7 +649,11 @@ function TowerPhysicsContent({
   } | null>(null);
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
   const lastCoopDragSentAtRef = useRef<number>(0);
-  const bouncyBounceCooldownRef = useRef<Map<number, number>>(new Map());
+  const bouncyBounceCooldownRef = useRef<Map<number, { lastAt: number; hops: number }>>(new Map());
+  const settlingEnteredAtRef = useRef<number>(0);
+  const settlingPausedRef = useRef<boolean>(false);
+  const settlingStillSinceRef = useRef<number | null>(null);
+  const settlingLastToggleAtRef = useRef<number>(0);
   const placementWatchdogRef = useRef<number | null>(null);
   const hostCoopClearanceRef = useRef<
     Map<
@@ -1048,6 +1054,19 @@ function TowerPhysicsContent({
       );
     }
   }, [raptureState]);
+
+  // Track settling phase entry/exit for movement-triggered settling pause & resume
+  useEffect(() => {
+    if (status === 'SETTLING') {
+      settlingEnteredAtRef.current = performance.now();
+      settlingPausedRef.current = false;
+      settlingStillSinceRef.current = null;
+      settlingLastToggleAtRef.current = 0;
+    } else {
+      settlingPausedRef.current = false;
+      settlingStillSinceRef.current = null;
+    }
+  }, [status, matchResetVersion]);
 
   // Ensure stashed block state clears cleanly whenever turn resets / times out / transitions out of PLAYING
   useEffect(() => {
@@ -2314,28 +2333,50 @@ function TowerPhysicsContent({
         }
       }
 
-      // Bouncy Castle mini-trampoline: any block dropped/placed onto a bouncy block bounces slightly before settling
+      // Bouncy Castle mini-trampoline: lively 3-hop bounce that decays cleanly so the block can still settle
       if (isLocalSimulator && otherName.startsWith('jenga-block-') && targetBody) {
         const otherId = Number(otherName.slice('jenga-block-'.length));
         const otherBlock = blocks.find((b) => b.id === otherId);
         if (otherBlock?.isBouncy) {
           const nowMs = performance.now();
-          const lastBounce = bouncyBounceCooldownRef.current.get(blockId) ?? 0;
-          if (nowMs - lastBounce > 380) {
+          const prevBounce = bouncyBounceCooldownRef.current.get(blockId);
+          const staleSequence = !prevBounce || nowMs - prevBounce.lastAt > 2600;
+          const hops = staleSequence ? 0 : prevBounce.hops;
+          const cooledDown = !prevBounce || nowMs - prevBounce.lastAt > 240;
+          if (cooledDown && hops < 3) {
             try {
               if (typeof targetBody.isValid !== 'function' || targetBody.isValid()) {
                 const tv = targetBody.linvel();
                 const tt = targetBody.translation();
                 const otherBody = getLiveBody(otherId);
                 const otherY = otherBody ? otherBody.translation().y : otherBlock.position[1];
-                // Only bounce blocks landing on top of the bouncy block (moving downward/impacting)
-                if (tt.y > otherY + BLOCK_HEIGHT * 0.45 && (tv.y < -0.18 || Math.abs(tv.y) > 0.22)) {
-                  bouncyBounceCooldownRef.current.set(blockId, nowMs);
+                // Bounce blocks landing on top of the bouncy block
+                if (tt.y > otherY + BLOCK_HEIGHT * 0.42 && (tv.y < -0.12 || Math.abs(tv.y) > 0.16)) {
+                  const nextHop = hops + 1;
+                  bouncyBounceCooldownRef.current.set(blockId, { lastAt: nowMs, hops: nextHop });
                   targetBody.wakeUp();
+                  const bounceVy =
+                    nextHop === 1
+                      ? Math.min(4.1, Math.max(3.05, Math.abs(tv.y) * 1.55))
+                      : nextHop === 2
+                        ? Math.min(2.6, Math.max(2.05, Math.abs(tv.y) * 0.9))
+                        : 1.2;
+                  const lateralScale = nextHop === 1 ? 0.95 : 0.72;
                   targetBody.setLinvel(
-                    { x: tv.x * 0.8, y: Math.min(2.15, Math.max(1.35, Math.abs(tv.y) * 1.15)), z: tv.z * 0.8 },
+                    { x: tv.x * lateralScale, y: bounceVy, z: tv.z * lateralScale },
                     true
                   );
+                  if (nextHop === 1) {
+                    const aw = targetBody.angvel();
+                    targetBody.setAngvel(
+                      {
+                        x: aw.x + (Math.random() - 0.5) * 0.55,
+                        y: aw.y + (Math.random() - 0.5) * 0.35,
+                        z: aw.z + (Math.random() - 0.5) * 0.55,
+                      },
+                      true
+                    );
+                  }
                   soundEngine.playBouncyBounce(true);
                 }
               }
@@ -3280,7 +3321,67 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1c. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
+    // 1c. Monitor tower stability during SETTLING: if any block starts moving again, cancel the
+    // settling timer until all blocks stay still again, then restart a fresh 3.0s countdown!
+    if (
+      isLocalSimulator &&
+      status === 'SETTLING' &&
+      !collapseReportedRef.current &&
+      onSettlingStabilityChange
+    ) {
+      const nowMs = performance.now();
+      if (nowMs - settlingEnteredAtRef.current >= 180) {
+        let maxLin = 0;
+        let maxAng = 0;
+        for (const block of blocks) {
+          if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
+          const b = getLiveBody(block.id);
+          if (!b) continue;
+          try {
+            const v = b.linvel();
+            const w = b.angvel();
+            const lin = discoFeverActive
+              ? Math.hypot(v.x, v.z)
+              : Math.hypot(v.x, v.y, v.z);
+            const ang = Math.hypot(w.x, w.y, w.z);
+            if (lin > maxLin) maxLin = lin;
+            if (ang > maxAng) maxAng = ang;
+          } catch {
+            bodyRefs.current.delete(block.id);
+          }
+        }
+
+        const moveLinThresh = discoFeverActive ? 0.28 : 0.16;
+        const moveAngThresh = discoFeverActive ? 0.34 : 0.24;
+        const stillLinThresh = discoFeverActive ? 0.14 : 0.09;
+        const stillAngThresh = discoFeverActive ? 0.2 : 0.15;
+
+        if (!settlingPausedRef.current) {
+          if (maxLin > moveLinThresh || maxAng > moveAngThresh) {
+            settlingPausedRef.current = true;
+            settlingStillSinceRef.current = null;
+            settlingLastToggleAtRef.current = nowMs;
+            onSettlingStabilityChange(false);
+          }
+        } else if (maxLin < stillLinThresh && maxAng < stillAngThresh) {
+          if (settlingStillSinceRef.current === null) {
+            settlingStillSinceRef.current = nowMs;
+          } else if (
+            nowMs - settlingStillSinceRef.current >= 220 &&
+            nowMs - settlingLastToggleAtRef.current >= 260
+          ) {
+            settlingPausedRef.current = false;
+            settlingStillSinceRef.current = null;
+            settlingLastToggleAtRef.current = nowMs;
+            onSettlingStabilityChange(true);
+          }
+        } else {
+          settlingStillSinceRef.current = null;
+        }
+      }
+    }
+
+    // 1d. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
     if (
       discoFeverActive &&
       isLocalSimulator &&
@@ -3376,25 +3477,38 @@ function TowerPhysicsContent({
               const ov = otherBody.linvel();
               const speed = Math.hypot(ov.x, ov.z);
               if (isBabyOiledSurface) {
-                // Slippery Baby Oil coating on the block surface
-                if (speed > 0.18 && speed < 0.72) {
-                  otherBody.wakeUp();
-                  otherBody.setLinvel({ x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 }, true);
-                } else if (speed <= 0.12) {
-                  const dx = otherT.x - iceT.x;
-                  const dz = otherT.z - iceT.z;
-                  const offsetDist = Math.hypot(dx, dz);
-                  if (offsetDist > 0.65) {
-                    otherBody.wakeUp();
-                    const push = 0.006;
-                    otherBody.setLinvel(
-                      {
-                        x: ov.x + (dx / offsetDist) * push,
-                        y: ov.y,
-                        z: ov.z + (dz / offsetDist) * push,
-                      },
-                      true
-                    );
+                // Baby Oil only coats the inner center zone — NOT the far ends of the block and NOT the outer edges of the tower!
+                const insideTowerInner =
+                  Math.abs(otherT.x) < 1.35 && Math.abs(otherT.z) < 1.35;
+                if (insideTowerInner) {
+                  tempVecA
+                    .set(otherT.x - iceT.x, 0, otherT.z - iceT.z)
+                    .applyQuaternion(tempQuatB.copy(tempQuatA).invert());
+                  const insideBlockMiddle = Math.abs(tempVecA.z) < 1.2;
+                  if (insideBlockMiddle) {
+                    if (speed > 0.16 && speed < 0.75) {
+                      otherBody.wakeUp();
+                      otherBody.setLinvel(
+                        { x: ov.x * 1.005, y: ov.y, z: ov.z * 1.005 },
+                        true
+                      );
+                    } else if (speed <= 0.12) {
+                      const dx = otherT.x - iceT.x;
+                      const dz = otherT.z - iceT.z;
+                      const offsetDist = Math.hypot(dx, dz);
+                      if (offsetDist > 0.55) {
+                        otherBody.wakeUp();
+                        const push = 0.0055;
+                        otherBody.setLinvel(
+                          {
+                            x: ov.x + (dx / offsetDist) * push,
+                            y: ov.y,
+                            z: ov.z + (dz / offsetDist) * push,
+                          },
+                          true
+                        );
+                      }
+                    }
                   }
                 }
               } else if (isPoopSurface) {

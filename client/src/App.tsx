@@ -2232,6 +2232,215 @@ export default function App() {
     ]
   );
 
+  const scheduleLocalSettlingCompletion = useCallback(() => {
+    if (localSettlingTimeoutRef.current !== null) {
+      window.clearTimeout(localSettlingTimeoutRef.current);
+    }
+    localSettlingTimeoutRef.current = window.setTimeout(() => {
+      localSettlingTimeoutRef.current = null;
+      let doublePullRemainderMsg: string | null = null;
+      let groupEffortNextMsgs: string[] = [];
+      setLocalRoomState((prev) => {
+        if (!prev || prev.status !== 'SETTLING' || prev.settlingStartedAt === null) {
+          return prev;
+        }
+        const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
+          const live = latestLocalSimTransformsRef.current.get(b.id);
+          return live && !b.isRemoved
+            ? { ...b, position: live.position, quaternion: live.quaternion }
+            : b;
+        });
+        const sanitized = sanitizeStableBlocks(candidateBlocks, prev.lastStableBlocks);
+        const powerUpsOn = prev.powerUpsEnabled !== false;
+        const burnStep =
+          powerUpsOn || prev.presetMode === 'HOT_TOWER'
+            ? advanceBurningBlocksOnTurn(sanitized)
+            : { blocks: sanitized, extinguishedCount: 0 };
+        const settledBlocks = powerUpsOn
+          ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
+          : burnStep.blocks;
+
+        if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
+          const now = Date.now();
+          const prevGe = prev.groupEffort;
+          const rolled = rollGroupEffortRound({
+            players: prev.players,
+            blocks: settledBlocks,
+            existingMirages: getActiveMirageBlocks(prev),
+            existingBabyOil: prev.babyOilPuddle ?? null,
+            roundNumber: prevGe.roundNumber + 1,
+            roundsSurvived: prevGe.roundsSurvived + 1,
+            peakLayers: prevGe.peakLayers,
+            wheelSpinNonce: prevGe.wheelSpinNonce + 1,
+            nowMs: now,
+          });
+          groupEffortNextMsgs = [
+            `🤝 Round ${prevGe.roundNumber} survived! Starting Round ${rolled.groupEffort.roundNumber} (Peak: ${rolled.groupEffort.peakLayers} layers)!`,
+            ...rolled.announcements,
+          ];
+          const firstDebuff =
+            rolled.groupEffort.playerStates[prev.players[0]?.id]?.debuff ?? null;
+          return {
+            ...prev,
+            ...CLEAR_LOCAL_ABILITIES,
+            status: 'PLAYING',
+            settlingStartedAt: null,
+            currentTurnIndex: 0,
+            turnStartedAt: now + GROUP_EFFORT_WHEEL_DURATION_MS,
+            turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
+            activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
+            activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
+            superglueArmed: firstDebuff === 'SUPERGLUE',
+            bouncyCastleArmed: firstDebuff === 'BOUNCY_CASTLE',
+            mirageBlock: null,
+            mirageBlocks: rolled.mirageBlocks,
+            pigeonLanding: rolled.pigeonLanding,
+            babyOilPuddle: rolled.babyOilPuddle,
+            groupEffort: rolled.groupEffort,
+            burningBlock: null,
+            blocks: cloneBlocks(rolled.blocks),
+            lastStableBlocks: cloneBlocks(rolled.blocks),
+          };
+        }
+
+        const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
+        const continueSamePlayer = remainingPulls > 1;
+        const nextTurnIndex = continueSamePlayer
+          ? prev.currentTurnIndex
+          : findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
+
+        if (continueSamePlayer) {
+          const curName = prev.players[prev.currentTurnIndex]?.name ?? 'Player';
+          doublePullRemainderMsg = `✌️ Double Pull! ${curName} must extract & stack ${remainingPulls - 1} more block!`;
+        }
+
+        const applySpeedrunNext =
+          !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
+        const applyShotClockNext =
+          !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
+        return {
+          ...prev,
+          status: 'PLAYING',
+          settlingStartedAt: null,
+          turnStartedAt: Date.now(),
+          turnDurationMs: continueSamePlayer
+            ? prev.turnDurationMs
+            : applySpeedrunNext
+              ? SPEEDRUN_WAGER_DURATION_MS
+              : applyShotClockNext
+                ? SHOT_CLOCK_TURN_DURATION_MS
+                : TURN_DURATION_MS,
+          currentTurnIndex: nextTurnIndex,
+          pullsRemainingThisTurn: continueSamePlayer
+            ? remainingPulls - 1
+            : prev.nextTurnDoublePull
+              ? 2
+              : 1,
+          activeTurnLeadBlock: continueSamePlayer
+            ? Boolean(prev.activeTurnLeadBlock)
+            : Boolean(prev.nextTurnLeadBlock),
+          activeTurnBurningHand: continueSamePlayer
+            ? Boolean(prev.activeTurnBurningHand)
+            : Boolean(prev.nextTurnBurningHand),
+          activeTurnShotClock: continueSamePlayer
+            ? Boolean(prev.activeTurnShotClock)
+            : applyShotClockNext,
+          activeTurnSpeedrunWager: continueSamePlayer
+            ? Boolean(prev.activeTurnSpeedrunWager)
+            : applySpeedrunNext,
+          activeTurnSmokeScreen: continueSamePlayer
+            ? Boolean(prev.activeTurnSmokeScreen)
+            : Boolean(prev.nextTurnSmokeScreen),
+          activeTurnZoneCall: continueSamePlayer
+            ? prev.activeTurnZoneCall ?? null
+            : prev.nextTurnZoneCall ?? null,
+          pieceOnHandBlockId: null,
+          nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
+          nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
+          nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
+          nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
+          nextTurnSpeedrunWager: continueSamePlayer
+            ? Boolean(prev.nextTurnSpeedrunWager)
+            : false,
+          nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
+          nextTurnZoneCall: continueSamePlayer ? prev.nextTurnZoneCall ?? null : null,
+          superglueArmed: false,
+          bouncyCastleArmed: false,
+          pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
+          raptureState: null,
+          divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
+          smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
+          thisAintMine: null,
+          easyExtractActive: false,
+          blinkPlaceArmed: false,
+          burningBlock: null,
+          blocks: cloneBlocks(settledBlocks),
+          lastStableBlocks: cloneBlocks(settledBlocks),
+        };
+      });
+      if (groupEffortNextMsgs.length > 0) {
+        const msgs = groupEffortNextMsgs;
+        setChatMessages((prev) => [
+          ...prev.slice(-55),
+          ...msgs.map((msg, idx) => ({
+            id: `ge-rnd-${Date.now()}-${idx}`,
+            senderId: 'system',
+            senderName: 'Jenga Referee',
+            message: msg,
+            emoji: idx === 0 ? '🤝' : '🎡',
+            system: true,
+            timestamp: Date.now(),
+          })),
+        ]);
+      }
+      if (doublePullRemainderMsg) {
+        const msg = doublePullRemainderMsg;
+        setChatMessages((prev) => [
+          ...prev.slice(-60),
+          {
+            id: `dp-rem-${Date.now()}`,
+            senderId: 'system',
+            senderName: 'Jenga Referee',
+            message: msg,
+            emoji: '✌️',
+            system: true,
+            timestamp: Date.now(),
+          },
+        ]);
+      }
+    }, SETTLING_DURATION_MS);
+  }, []);
+
+  const handleSettlingStabilityChange = useCallback(
+    (isStill: boolean) => {
+      if (mode === 'LOCAL') {
+        if (!isStill) {
+          if (localSettlingTimeoutRef.current !== null) {
+            window.clearTimeout(localSettlingTimeoutRef.current);
+            localSettlingTimeoutRef.current = null;
+          }
+          setLocalRoomState((prev) =>
+            prev && prev.status === 'SETTLING' && prev.settlingStartedAt !== null
+              ? { ...prev, settlingStartedAt: null }
+              : prev
+          );
+          return;
+        }
+        setLocalRoomState((prev) =>
+          prev && prev.status === 'SETTLING' && prev.settlingStartedAt === null
+            ? { ...prev, settlingStartedAt: Date.now() }
+            : prev
+        );
+        scheduleLocalSettlingCompletion();
+        return;
+      }
+
+      if (!onlineRoomState) return;
+      void supabaseMultiplayer.setSettlingPaused(!isStill);
+    },
+    [mode, onlineRoomState, scheduleLocalSettlingCompletion]
+  );
+
   const handlePlaceBlock = useCallback(
     (
       blockId: number,
@@ -2399,182 +2608,7 @@ export default function App() {
           return;
         }
 
-        if (localSettlingTimeoutRef.current !== null) {
-          window.clearTimeout(localSettlingTimeoutRef.current);
-        }
-        localSettlingTimeoutRef.current = window.setTimeout(() => {
-          let doublePullRemainderMsg: string | null = null;
-          let groupEffortNextMsgs: string[] = [];
-          setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'SETTLING') return prev;
-            const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
-              const live = latestLocalSimTransformsRef.current.get(b.id);
-              return live
-                ? { ...b, position: live.position, quaternion: live.quaternion }
-                : b;
-            });
-            const sanitized = sanitizeStableBlocks(
-              candidateBlocks,
-              prev.lastStableBlocks
-            );
-            const powerUpsOn = prev.powerUpsEnabled !== false;
-            const burnStep =
-              powerUpsOn || prev.presetMode === 'HOT_TOWER'
-                ? advanceBurningBlocksOnTurn(sanitized)
-                : { blocks: sanitized, extinguishedCount: 0 };
-            const settledBlocks = powerUpsOn
-              ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
-              : burnStep.blocks;
-
-            if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
-              const now = Date.now();
-              const prevGe = prev.groupEffort;
-              const rolled = rollGroupEffortRound({
-                players: prev.players,
-                blocks: settledBlocks,
-                existingMirages: getActiveMirageBlocks(prev),
-                existingBabyOil: prev.babyOilPuddle ?? null,
-                roundNumber: prevGe.roundNumber + 1,
-                roundsSurvived: prevGe.roundsSurvived + 1,
-                peakLayers: prevGe.peakLayers,
-                wheelSpinNonce: prevGe.wheelSpinNonce + 1,
-                nowMs: now,
-              });
-              groupEffortNextMsgs = [
-                `🤝 Round ${prevGe.roundNumber} survived! Starting Round ${rolled.groupEffort.roundNumber} (Peak: ${rolled.groupEffort.peakLayers} layers)!`,
-                ...rolled.announcements,
-              ];
-              const firstDebuff =
-                rolled.groupEffort.playerStates[prev.players[0]?.id]?.debuff ?? null;
-              return {
-                ...prev,
-                ...CLEAR_LOCAL_ABILITIES,
-                status: 'PLAYING',
-                settlingStartedAt: null,
-                currentTurnIndex: 0,
-                turnStartedAt: now + GROUP_EFFORT_WHEEL_DURATION_MS,
-                turnDurationMs: GROUP_EFFORT_ROUND_DURATION_MS,
-                activeTurnLeadBlock: firstDebuff === 'LEAD_BLOCK',
-                activeTurnBurningHand: firstDebuff === 'BURNING_HAND',
-                superglueArmed: firstDebuff === 'SUPERGLUE',
-                bouncyCastleArmed: firstDebuff === 'BOUNCY_CASTLE',
-                mirageBlock: null,
-                mirageBlocks: rolled.mirageBlocks,
-                pigeonLanding: rolled.pigeonLanding,
-                babyOilPuddle: rolled.babyOilPuddle,
-                groupEffort: rolled.groupEffort,
-                burningBlock: null,
-                blocks: cloneBlocks(rolled.blocks),
-                lastStableBlocks: cloneBlocks(rolled.blocks),
-              };
-            }
-
-            const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
-            const continueSamePlayer = remainingPulls > 1;
-            const nextTurnIndex = continueSamePlayer
-              ? prev.currentTurnIndex
-              : findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
-
-            if (continueSamePlayer) {
-              const curName = prev.players[prev.currentTurnIndex]?.name ?? 'Player';
-              doublePullRemainderMsg = `✌️ Double Pull! ${curName} must extract & stack ${remainingPulls - 1} more block!`;
-            }
-
-            const applySpeedrunNext =
-              !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
-            const applyShotClockNext =
-              !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
-            return {
-              ...prev,
-              status: 'PLAYING',
-              settlingStartedAt: null,
-              turnStartedAt: Date.now(),
-              turnDurationMs: continueSamePlayer
-                ? prev.turnDurationMs
-                : applySpeedrunNext
-                  ? SPEEDRUN_WAGER_DURATION_MS
-                  : applyShotClockNext
-                    ? SHOT_CLOCK_TURN_DURATION_MS
-                    : TURN_DURATION_MS,
-              currentTurnIndex: nextTurnIndex,
-              pullsRemainingThisTurn: continueSamePlayer
-                ? remainingPulls - 1
-                : prev.nextTurnDoublePull
-                  ? 2
-                  : 1,
-              activeTurnLeadBlock: continueSamePlayer
-                ? Boolean(prev.activeTurnLeadBlock)
-                : Boolean(prev.nextTurnLeadBlock),
-              activeTurnBurningHand: continueSamePlayer
-                ? Boolean(prev.activeTurnBurningHand)
-                : Boolean(prev.nextTurnBurningHand),
-              activeTurnShotClock: continueSamePlayer
-                ? Boolean(prev.activeTurnShotClock)
-                : applyShotClockNext,
-              activeTurnSpeedrunWager: continueSamePlayer
-                ? Boolean(prev.activeTurnSpeedrunWager)
-                : applySpeedrunNext,
-              activeTurnSmokeScreen: continueSamePlayer
-                ? Boolean(prev.activeTurnSmokeScreen)
-                : Boolean(prev.nextTurnSmokeScreen),
-              activeTurnZoneCall: continueSamePlayer
-                ? prev.activeTurnZoneCall ?? null
-                : prev.nextTurnZoneCall ?? null,
-              pieceOnHandBlockId: null,
-              nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
-              nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
-              nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
-              nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
-              nextTurnSpeedrunWager: continueSamePlayer
-                ? Boolean(prev.nextTurnSpeedrunWager)
-                : false,
-              nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
-              nextTurnZoneCall: continueSamePlayer ? prev.nextTurnZoneCall ?? null : null,
-              superglueArmed: false,
-              bouncyCastleArmed: false,
-              pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
-              raptureState: null,
-              divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
-              smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
-              thisAintMine: null,
-              easyExtractActive: false,
-              blinkPlaceArmed: false,
-              burningBlock: null,
-              blocks: cloneBlocks(settledBlocks),
-              lastStableBlocks: cloneBlocks(settledBlocks),
-            };
-          });
-          if (groupEffortNextMsgs.length > 0) {
-            const msgs = groupEffortNextMsgs;
-            setChatMessages((prev) => [
-              ...prev.slice(-55),
-              ...msgs.map((msg, idx) => ({
-                id: `ge-rnd-${Date.now()}-${idx}`,
-                senderId: 'system',
-                senderName: 'Jenga Referee',
-                message: msg,
-                emoji: idx === 0 ? '🤝' : '🎡',
-                system: true,
-                timestamp: Date.now(),
-              })),
-            ]);
-          }
-          if (doublePullRemainderMsg) {
-            const msg = doublePullRemainderMsg;
-            setChatMessages((prev) => [
-              ...prev.slice(-60),
-              {
-                id: `dp-rem-${Date.now()}`,
-                senderId: 'system',
-                senderName: 'Jenga Referee',
-                message: msg,
-                emoji: '✌️',
-                system: true,
-                timestamp: Date.now(),
-              },
-            ]);
-          }
-        }, SETTLING_DURATION_MS);
+        scheduleLocalSettlingCompletion();
         return;
       }
 
@@ -2587,7 +2621,7 @@ export default function App() {
         supportBlockIds
       );
     },
-    [mode, localRoomState, onlineRoomState]
+    [mode, localRoomState, onlineRoomState, scheduleLocalSettlingCompletion]
   );
 
   const handleKarateFlickComplete = useCallback(
@@ -2642,104 +2676,14 @@ export default function App() {
           },
         ]);
 
-        if (localSettlingTimeoutRef.current !== null) {
-          window.clearTimeout(localSettlingTimeoutRef.current);
-        }
-        localSettlingTimeoutRef.current = window.setTimeout(() => {
-          setLocalRoomState((prev) => {
-            if (!prev || prev.status !== 'SETTLING') return prev;
-            const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
-              const live = latestLocalSimTransformsRef.current.get(b.id);
-              return live && !b.isRemoved
-                ? { ...b, position: live.position, quaternion: live.quaternion }
-                : b;
-            });
-            const sanitized = sanitizeStableBlocks(candidateBlocks, prev.lastStableBlocks);
-            const powerUpsOn = prev.powerUpsEnabled !== false;
-            const burnStep =
-              powerUpsOn || prev.presetMode === 'HOT_TOWER'
-                ? advanceBurningBlocksOnTurn(sanitized)
-                : { blocks: sanitized, extinguishedCount: 0 };
-            const settledBlocks = powerUpsOn
-              ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
-              : burnStep.blocks;
-            const remainingPulls = prev.pullsRemainingThisTurn ?? 1;
-            const continueSamePlayer = remainingPulls > 1;
-            const nextTurnIndex = continueSamePlayer
-              ? prev.currentTurnIndex
-              : findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
-            const applySpeedrunNext =
-              !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
-            const applyShotClockNext =
-              !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
-            return {
-              ...prev,
-              status: 'PLAYING',
-              settlingStartedAt: null,
-              turnStartedAt: Date.now(),
-              turnDurationMs: continueSamePlayer
-                ? prev.turnDurationMs
-                : applySpeedrunNext
-                  ? SPEEDRUN_WAGER_DURATION_MS
-                  : applyShotClockNext
-                    ? SHOT_CLOCK_TURN_DURATION_MS
-                    : TURN_DURATION_MS,
-              currentTurnIndex: nextTurnIndex,
-              pullsRemainingThisTurn: continueSamePlayer
-                ? remainingPulls - 1
-                : prev.nextTurnDoublePull
-                  ? 2
-                  : 1,
-              activeTurnLeadBlock: continueSamePlayer
-                ? Boolean(prev.activeTurnLeadBlock)
-                : Boolean(prev.nextTurnLeadBlock),
-              activeTurnBurningHand: continueSamePlayer
-                ? Boolean(prev.activeTurnBurningHand)
-                : Boolean(prev.nextTurnBurningHand),
-              activeTurnShotClock: continueSamePlayer
-                ? Boolean(prev.activeTurnShotClock)
-                : applyShotClockNext,
-              activeTurnSpeedrunWager: continueSamePlayer
-                ? Boolean(prev.activeTurnSpeedrunWager)
-                : applySpeedrunNext,
-              activeTurnSmokeScreen: continueSamePlayer
-                ? Boolean(prev.activeTurnSmokeScreen)
-                : Boolean(prev.nextTurnSmokeScreen),
-              activeTurnZoneCall: continueSamePlayer
-                ? prev.activeTurnZoneCall ?? null
-                : prev.nextTurnZoneCall ?? null,
-              pieceOnHandBlockId: null,
-              nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
-              nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
-              nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
-              nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
-              nextTurnSpeedrunWager: continueSamePlayer
-                ? Boolean(prev.nextTurnSpeedrunWager)
-                : false,
-              nextTurnSmokeScreen: continueSamePlayer ? Boolean(prev.nextTurnSmokeScreen) : false,
-              nextTurnZoneCall: continueSamePlayer ? prev.nextTurnZoneCall ?? null : null,
-              superglueArmed: false,
-              bouncyCastleArmed: false,
-              pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
-              raptureState: null,
-              divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
-              smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
-              thisAintMine: null,
-              easyExtractActive: false,
-              blinkPlaceArmed: false,
-              burningBlock: null,
-              blocks: cloneBlocks(settledBlocks),
-              lastStableBlocks: cloneBlocks(settledBlocks),
-            };
-          });
-        }, SETTLING_DURATION_MS);
+        scheduleLocalSettlingCompletion();
         return;
       }
 
       if (!onlineRoomState) return;
       void supabaseMultiplayer.completeKarateFlick(blockId);
     },
-    [mode, onlineRoomState]
+    [mode, onlineRoomState, scheduleLocalSettlingCompletion]
   );
 
   const handleBlinkPlaceFallback = useCallback(
@@ -3437,6 +3381,7 @@ export default function App() {
             onCoopPlayerPlaced={handleCoopPlayerPlaced}
             onPlaceBlock={handlePlaceBlock}
             onPhysicsSync={handlePhysicsSync}
+            onSettlingStabilityChange={handleSettlingStabilityChange}
             onCollapse={handleCollapse}
           />
         </Suspense>
