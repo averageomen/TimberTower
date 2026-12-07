@@ -79,8 +79,8 @@ export function JengaBlock({
   const heavenlyTurns = block.heavenlyTurnsRemaining ?? 0;
   const isHeavenly = heavenlyTurns > 0;
 
-  // Compute Baby Oil coating patch strictly clipped away from BOTH the far ends of the block
-  // AND the outer edges of the tower top (so ends & tower edges remain dry wood with full grip).
+  // Compute Baby Oil coating across a wide central area of the tower top (3.6 x 3.6 out of 4.5 x 4.5),
+  // leaving a dry wood safety rim around the outer edges of the tower so blocks don't slip straight off.
   const babyOilPatch = useMemo(() => {
     if (!isBabyOiled) return null;
     const invQuat = new THREE.Quaternion(
@@ -94,13 +94,12 @@ export function JengaBlock({
     );
     const halfW = BLOCK_WIDTH / 2;
     const halfL = BLOCK_LENGTH / 2;
-    const towerInnerHalf = 1.35; // Outer ~0.9u rim of the 4.5x4.5 tower top stays completely dry
-    const blockEndDryMargin = 1.05; // Far ~1.05u ends of every block stay completely dry
+    const towerInnerHalf = 1.8; // Wide 3.6x3.6 oiled top zone with a ~0.45u dry wood safety rim on all 4 outer edges
 
     const minX = Math.max(-halfW + 0.05, toCenterLocal.x - towerInnerHalf);
     const maxX = Math.min(halfW - 0.05, toCenterLocal.x + towerInnerHalf);
-    const minZ = Math.max(-halfL + blockEndDryMargin, toCenterLocal.z - towerInnerHalf);
-    const maxZ = Math.min(halfL - blockEndDryMargin, toCenterLocal.z + towerInnerHalf);
+    const minZ = Math.max(-halfL + 0.05, toCenterLocal.z - towerInnerHalf);
+    const maxZ = Math.min(halfL - 0.05, toCenterLocal.z + towerInnerHalf);
     const width = maxX - minX;
     const length = maxZ - minZ;
     if (width <= 0.12 || length <= 0.18) return null;

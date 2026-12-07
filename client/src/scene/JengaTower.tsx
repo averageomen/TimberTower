@@ -2333,17 +2333,17 @@ function TowerPhysicsContent({
         }
       }
 
-      // Bouncy Castle mini-trampoline: lively 3-hop bounce that decays cleanly so the block can still settle
+      // Bouncy Castle mini-trampoline: lively up-to-7-hop bounce that decays cleanly so the block can still settle
       if (isLocalSimulator && otherName.startsWith('jenga-block-') && targetBody) {
         const otherId = Number(otherName.slice('jenga-block-'.length));
         const otherBlock = blocks.find((b) => b.id === otherId);
         if (otherBlock?.isBouncy) {
           const nowMs = performance.now();
           const prevBounce = bouncyBounceCooldownRef.current.get(blockId);
-          const staleSequence = !prevBounce || nowMs - prevBounce.lastAt > 2600;
+          const staleSequence = !prevBounce || nowMs - prevBounce.lastAt > 3200;
           const hops = staleSequence ? 0 : prevBounce.hops;
-          const cooledDown = !prevBounce || nowMs - prevBounce.lastAt > 240;
-          if (cooledDown && hops < 3) {
+          const cooledDown = !prevBounce || nowMs - prevBounce.lastAt > 140;
+          if (cooledDown && hops < 7) {
             try {
               if (typeof targetBody.isValid !== 'function' || targetBody.isValid()) {
                 const tv = targetBody.linvel();
@@ -2351,31 +2351,37 @@ function TowerPhysicsContent({
                 const otherBody = getLiveBody(otherId);
                 const otherY = otherBody ? otherBody.translation().y : otherBlock.position[1];
                 // Bounce blocks landing on top of the bouncy block
-                if (tt.y > otherY + BLOCK_HEIGHT * 0.42 && (tv.y < -0.12 || Math.abs(tv.y) > 0.16)) {
+                if (tt.y > otherY + BLOCK_HEIGHT * 0.42 && (tv.y < -0.1 || Math.abs(tv.y) > 0.14)) {
                   const nextHop = hops + 1;
                   bouncyBounceCooldownRef.current.set(blockId, { lastAt: nowMs, hops: nextHop });
                   targetBody.wakeUp();
+                  const hopVelocities = [0, 3.65, 3.05, 2.55, 2.1, 1.65, 1.25, 0.88];
+                  const baseVy = hopVelocities[nextHop] ?? 0.88;
                   const bounceVy =
                     nextHop === 1
-                      ? Math.min(4.1, Math.max(3.05, Math.abs(tv.y) * 1.55))
-                      : nextHop === 2
-                        ? Math.min(2.6, Math.max(2.05, Math.abs(tv.y) * 0.9))
-                        : 1.2;
-                  const lateralScale = nextHop === 1 ? 0.95 : 0.72;
+                      ? Math.min(4.2, Math.max(baseVy, Math.abs(tv.y) * 1.55))
+                      : baseVy;
+                  const lateralScale = nextHop === 1 ? 0.94 : nextHop <= 3 ? 0.8 : 0.68;
                   targetBody.setLinvel(
                     { x: tv.x * lateralScale, y: bounceVy, z: tv.z * lateralScale },
                     true
                   );
-                  if (nextHop === 1) {
+                  if (nextHop <= 2) {
                     const aw = targetBody.angvel();
+                    const wobble = nextHop === 1 ? 0.55 : 0.25;
                     targetBody.setAngvel(
                       {
-                        x: aw.x + (Math.random() - 0.5) * 0.55,
-                        y: aw.y + (Math.random() - 0.5) * 0.35,
-                        z: aw.z + (Math.random() - 0.5) * 0.55,
+                        x: aw.x + (Math.random() - 0.5) * wobble,
+                        y: aw.y + (Math.random() - 0.5) * (wobble * 0.65),
+                        z: aw.z + (Math.random() - 0.5) * wobble,
                       },
                       true
                     );
+                  }
+                  // Extend placement watchdog while the block is actively hopping so it finishes bouncing before settling
+                  if (pendingPlacementRef.current?.blockId === blockId) {
+                    pendingPlacementRef.current.stillSince = null;
+                    schedulePlacementWatchdog(2600);
                   }
                   soundEngine.playBouncyBounce(true);
                 }
@@ -2434,6 +2440,7 @@ function TowerPhysicsContent({
       thisAintMine?.blockId,
       groupEffortPieceOnHandIds,
       blocks,
+      schedulePlacementWatchdog,
       triggerCollapseOrDivine,
     ]
   );
@@ -3477,37 +3484,32 @@ function TowerPhysicsContent({
               const ov = otherBody.linvel();
               const speed = Math.hypot(ov.x, ov.z);
               if (isBabyOiledSurface) {
-                // Baby Oil only coats the inner center zone — NOT the far ends of the block and NOT the outer edges of the tower!
-                const insideTowerInner =
-                  Math.abs(otherT.x) < 1.35 && Math.abs(otherT.z) < 1.35;
-                if (insideTowerInner) {
-                  tempVecA
-                    .set(otherT.x - iceT.x, 0, otherT.z - iceT.z)
-                    .applyQuaternion(tempQuatB.copy(tempQuatA).invert());
-                  const insideBlockMiddle = Math.abs(tempVecA.z) < 1.2;
-                  if (insideBlockMiddle) {
-                    if (speed > 0.16 && speed < 0.75) {
+                // Wide central Baby Oil zone (3.6 x 3.6) leaving a ~0.45u dry wood safety rim on the outer edges
+                // so a single Baby Oil won't slide a well-placed block completely off the tower.
+                const insideTowerOiledZone =
+                  Math.abs(otherT.x) < 1.8 && Math.abs(otherT.z) < 1.8;
+                if (insideTowerOiledZone) {
+                  if (speed > 0.16 && speed < 0.68) {
+                    otherBody.wakeUp();
+                    otherBody.setLinvel(
+                      { x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 },
+                      true
+                    );
+                  } else if (speed <= 0.12) {
+                    const dx = otherT.x - iceT.x;
+                    const dz = otherT.z - iceT.z;
+                    const offsetDist = Math.hypot(dx, dz);
+                    if (offsetDist > 0.6) {
                       otherBody.wakeUp();
+                      const push = 0.005;
                       otherBody.setLinvel(
-                        { x: ov.x * 1.005, y: ov.y, z: ov.z * 1.005 },
+                        {
+                          x: ov.x + (dx / offsetDist) * push,
+                          y: ov.y,
+                          z: ov.z + (dz / offsetDist) * push,
+                        },
                         true
                       );
-                    } else if (speed <= 0.12) {
-                      const dx = otherT.x - iceT.x;
-                      const dz = otherT.z - iceT.z;
-                      const offsetDist = Math.hypot(dx, dz);
-                      if (offsetDist > 0.55) {
-                        otherBody.wakeUp();
-                        const push = 0.0055;
-                        otherBody.setLinvel(
-                          {
-                            x: ov.x + (dx / offsetDist) * push,
-                            y: ov.y,
-                            z: ov.z + (dz / offsetDist) * push,
-                          },
-                          true
-                        );
-                      }
                     }
                   }
                 }

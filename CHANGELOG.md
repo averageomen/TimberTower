@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.32
+### Baby Oil Spread, 7-Hop Bouncy Castle & Divine Intervention QoL
+- **🛢️ Baby Oil Coverage Tune**: Removed the far-end block clipping and widened Baby Oil's central top-layer spread (`3.6 × 3.6` out of `4.5 × 4.5`), keeping a dry wood safety rim around the outer tower edges so a single Baby Oil won't slide a well-placed block completely off.
+- **🏰 7-Hop Bouncy Castle Buff**: Upgraded Bouncy Castle blocks to bounce landing blocks up to **7 decaying hops** in a row (with extended placement watchdog protection while hopping).
+- **😇 Abilities Usable During Divine Intervention**: Other abilities can now be activated freely while **Divine Intervention** is armed.
+
 ## v1.0.31
 ### Balance & Settling Stability Improvements
 - **🛢️ Baby Oil Nerf**: Baby Oil coating and slippery physics now apply strictly to the inner center area of the top layer — keeping the **far ends of every block** and all **4 outer edges of the tower top** completely dry wood with full grip.

@@ -628,7 +628,6 @@ export function getActiveBlockingAbilityLabel(
   }
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
-  if (state.divineIntervention) return POWER_UP_META.DIVINE_INTERVENTION.name;
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
   if (state.burningBlock || state.activeTurnBurningHand) {
     return POWER_UP_META.BURNING_HAND.name;
