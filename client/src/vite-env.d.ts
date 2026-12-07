@@ -21,6 +21,13 @@ interface JengaUpdaterBridge {
     patchNotes?: JengaReleasePatchNote[];
     releasePageUrl: string;
   }>;
+  findVersionRelease?: (targetVersion: string) => Promise<{
+    found: boolean;
+    version: string;
+    downloadUrl: string | null;
+    releaseNotes: string;
+    releasePageUrl: string;
+  }>;
   startUpdate: (downloadUrl: string) => Promise<void>;
   onProgress: (callback: (percent: number) => void) => () => void;
   onError: (callback: (message: string) => void) => () => void;

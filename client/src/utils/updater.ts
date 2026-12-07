@@ -38,7 +38,7 @@ export const GITHUB_RELEASES_PAGE =
   'https://github.com/averageomen/TimberTower/releases';
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.33';
+  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.34';
 
 export function compareSemver(a: string, b: string): number {
   const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -260,6 +260,89 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       canSelfUpdate: false,
     };
   }
+}
+
+export interface SpecificVersionReleaseInfo {
+  found: boolean;
+  version: string;
+  downloadUrl: string | null;
+  releaseNotes: string;
+  releasePageUrl: string;
+  canSelfUpdate: boolean;
+}
+
+export async function findReleaseForVersion(
+  targetVersion: string
+): Promise<SpecificVersionReleaseInfo> {
+  const cleanVer = targetVersion.trim().replace(/^v/i, '');
+  if (!cleanVer) {
+    return {
+      found: false,
+      version: '',
+      downloadUrl: null,
+      releaseNotes: '',
+      releasePageUrl: GITHUB_RELEASES_PAGE,
+      canSelfUpdate: false,
+    };
+  }
+
+  if (typeof window !== 'undefined' && window.jengaUpdater?.findVersionRelease) {
+    try {
+      const info = await window.jengaUpdater.findVersionRelease(cleanVer);
+      return {
+        ...info,
+        canSelfUpdate: true,
+      };
+    } catch {
+      // Fall through to direct GitHub fetch
+    }
+  }
+
+  const isMacBrowser =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+
+  for (const tag of [`v${cleanVer}`, cleanVer]) {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/averageomen/TimberTower/releases/tags/${encodeURIComponent(tag)}`,
+        {
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (!res.ok) continue;
+      const release = (await res.json()) as GitHubReleasePayload;
+      if (!release || release.draft) continue;
+      const asset = isMacBrowser
+        ? release.assets?.find((a) => /\.dmg$/i.test(a.name ?? '') && /arm64/i.test(a.name ?? '')) ??
+          release.assets?.find((a) => /\.dmg$/i.test(a.name ?? '')) ??
+          release.assets?.find((a) => /mac.*\.zip$/i.test(a.name ?? '')) ??
+          null
+        : release.assets?.find((a) => /portable.*\.exe$/i.test(a.name ?? '')) ??
+          release.assets?.find((a) => /\.exe$/i.test(a.name ?? '')) ??
+          null;
+      return {
+        found: Boolean(asset?.browser_download_url),
+        version: cleanVer,
+        downloadUrl: asset?.browser_download_url ?? null,
+        releaseNotes: String(release.body ?? ''),
+        releasePageUrl: String(release.html_url ?? GITHUB_RELEASES_PAGE),
+        canSelfUpdate: Boolean(typeof window !== 'undefined' && window.jengaUpdater),
+      };
+    } catch {
+      // Try next tag format
+    }
+  }
+
+  return {
+    found: false,
+    version: cleanVer,
+    downloadUrl: null,
+    releaseNotes: '',
+    releasePageUrl: GITHUB_RELEASES_PAGE,
+    canSelfUpdate: false,
+  };
 }
 
 export async function startAppSelfUpdate(

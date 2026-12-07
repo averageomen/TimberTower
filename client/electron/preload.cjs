@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('jengaUpdater', {
   getVersion: () => ipcRenderer.invoke('updater:get-version'),
   checkForUpdate: () => ipcRenderer.invoke('updater:check'),
+  findVersionRelease: (targetVersion) => ipcRenderer.invoke('updater:find-version', targetVersion),
   startUpdate: (downloadUrl) => ipcRenderer.invoke('updater:start', downloadUrl),
   onProgress: (callback) => {
     const listener = (_event, percent) => callback(percent);

@@ -318,6 +318,54 @@ ipcMain.handle('updater:check', async () => {
   }
 });
 
+ipcMain.handle('updater:find-version', async (_event, targetVersion) => {
+  const cleanVer = String(targetVersion || '').trim().replace(/^v/i, '');
+  if (!cleanVer) {
+    return {
+      found: false,
+      version: '',
+      downloadUrl: null,
+      releaseNotes: '',
+      releasePageUrl: GITHUB_RELEASES_PAGE,
+    };
+  }
+
+  const tagCandidates = [`v${cleanVer}`, cleanVer];
+  for (const tag of tagCandidates) {
+    try {
+      const url = `https://api.github.com/repos/averageomen/TimberTower/releases/tags/${encodeURIComponent(tag)}`;
+      const res = await net.fetch(url, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'TimberStack-Jenga-Updater',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) continue;
+      const release = await res.json();
+      if (!release || release.draft) continue;
+      const asset = selectAssetForCurrentMode(release.assets);
+      return {
+        found: Boolean(asset?.browser_download_url),
+        version: cleanVer,
+        downloadUrl: asset?.browser_download_url ?? null,
+        releaseNotes: String(release.body || ''),
+        releasePageUrl: String(release.html_url || GITHUB_RELEASES_PAGE),
+      };
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return {
+    found: false,
+    version: cleanVer,
+    downloadUrl: null,
+    releaseNotes: '',
+    releasePageUrl: GITHUB_RELEASES_PAGE,
+  };
+});
+
 ipcMain.handle('updater:start', async (_event, downloadUrl) => {
   if (!downloadUrl || typeof downloadUrl !== 'string') {
     throw new Error('Missing update download URL.');

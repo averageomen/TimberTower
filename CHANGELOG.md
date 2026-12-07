@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.34
+### Custom & Test Supabase Server Mode + Exact-Version Switcher
+- **🧪 Custom / Test Supabase Server Support**: Connecting to any Supabase server other than the default server disables the default latest-release update gate so you can play and test freely on your own server.
+- **🔄 Exact-Version Upgrade & Downgrade Lookup**: Even on custom servers, the client checks that server's configured `min_client_version`. If your client version differs (older or newer), it automatically looks up that exact release tag on GitHub Releases and offers a 1-click **Upgrade** or **Downgrade** — or prompts you to install that version manually if it isn't published on GitHub.
+- **⚙️ Always-Accessible Server Switcher**: Moved the Supabase Backend Setup panel above the update screen and added a cyan **Test Server** status pill plus a 1-click **Reset to Default** button so you can switch servers anytime.
+
 ## v1.0.33
 ### Update Screen & Server Maintenance Flow
 - **🛠️ Servers Offline Pending-Update Screen**: When the Supabase server is already patched for an upcoming version that isn't live on GitHub yet, the update screen now displays **"Servers Offline — Update Incoming"** advising players to check for updates periodically, swaps the download button for a live **"Check for Update"** button, and keeps **Play Offline** (Local Mode) available.

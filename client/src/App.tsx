@@ -437,6 +437,7 @@ export default function App() {
 
   const handleSaveSupabaseConfig = useCallback((url: string, anonKey: string) => {
     setLobbyError(null);
+    setServerRequiredUpdate(null);
     setOnlineRoomState(null);
     setChatMessages([]);
     remotePhysicsFrames.current.clear();

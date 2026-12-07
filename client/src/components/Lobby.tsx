@@ -24,7 +24,11 @@ import {
   VolumeX,
   Wifi,
 } from 'lucide-react';
-import { SupabaseConfig, supabaseMultiplayer } from '../network/supabaseClient';
+import {
+  DEFAULT_SUPABASE_URL,
+  SupabaseConfig,
+  supabaseMultiplayer,
+} from '../network/supabaseClient';
 import {
   ALL_POWER_UPS,
   createDefaultCustomConfig,
@@ -40,9 +44,11 @@ import {
   AppUpdateInfo,
   checkForAppUpdate,
   compareSemver,
+  findReleaseForVersion,
   getCurrentAppVersion,
   GITHUB_RELEASES_PAGE,
   ReleasePatchNote,
+  SpecificVersionReleaseInfo,
   startAppSelfUpdate,
   subscribeUpdateEvents,
 } from '../utils/updater';
@@ -605,6 +611,8 @@ export function Lobby({
   const [recheckingUpdate, setRecheckingUpdate] = useState(false);
   const [recheckStatusMessage, setRecheckStatusMessage] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [customTargetRelease, setCustomTargetRelease] =
+    useState<SpecificVersionReleaseInfo | null>(null);
   const [serverVersionCheck, setServerVersionCheck] = useState<{
     allowed: boolean;
     minVersion: string;
@@ -618,6 +626,8 @@ export function Lobby({
   const [showPatchNotes, setShowPatchNotes] = useState(true);
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
 
+  const isCustomServer = Boolean(supabaseConfig.isCustomServer);
+
   useEffect(() => {
     setUrlDraft(supabaseConfig.url);
     setKeyDraft(supabaseConfig.anonKey);
@@ -627,15 +637,6 @@ export function Lobby({
     let active = true;
     void getCurrentAppVersion().then((v) => {
       if (active) setAppVersion(v);
-    });
-    void Promise.all([
-      checkForAppUpdate(),
-      supabaseMultiplayer.checkServerVersion(),
-    ]).then(([info, serverCheck]) => {
-      if (!active) return;
-      setUpdateInfo(info);
-      setServerVersionCheck(serverCheck);
-      setCheckingUpdate(false);
     });
 
     const unsub = subscribeUpdateEvents(
@@ -656,8 +657,59 @@ export function Lobby({
     };
   }, []);
 
+  // Default server: checks latest GitHub release against Supabase's min_client_version.
+  // Custom / test server: skips default update checks, checks ONLY the custom server's installed
+  // version in Supabase, and if our client differs (older OR newer), searches GitHub for that exact
+  // version so the user can upgrade/downgrade directly (or install manually if not on GitHub).
   useEffect(() => {
-    if (!serverRequiredUpdate) return;
+    let active = true;
+    setRecheckStatusMessage(null);
+    setUpdateError(null);
+    setOfflineDismissedUpdate(false);
+
+    if (isCustomServer) {
+      setUpdateInfo(null);
+      setCustomTargetRelease(null);
+      setCheckingUpdate(true);
+      void supabaseMultiplayer.checkServerVersion().then(async (serverCheck) => {
+        if (!active) return;
+        setServerVersionCheck(serverCheck);
+        if (
+          serverCheck.serverKnown &&
+          compareSemver(serverCheck.currentVersion, serverCheck.minVersion) !== 0
+        ) {
+          const exactRel = await findReleaseForVersion(serverCheck.minVersion);
+          if (!active) return;
+          setCustomTargetRelease(exactRel);
+        } else {
+          setCustomTargetRelease(null);
+        }
+        setCheckingUpdate(false);
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    setCustomTargetRelease(null);
+    setCheckingUpdate(true);
+    void Promise.all([
+      checkForAppUpdate(),
+      supabaseMultiplayer.checkServerVersion(),
+    ]).then(([info, serverCheck]) => {
+      if (!active) return;
+      setUpdateInfo(info);
+      setServerVersionCheck(serverCheck);
+      setCheckingUpdate(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isCustomServer, supabaseConfig.url, supabaseConfig.anonKey]);
+
+  useEffect(() => {
+    if (!serverRequiredUpdate || isCustomServer) return;
     let active = true;
     setOfflineDismissedUpdate(false);
     setTab('LOCAL');
@@ -674,23 +726,42 @@ export function Lobby({
     return () => {
       active = false;
     };
-  }, [serverRequiredUpdate]);
+  }, [serverRequiredUpdate, isCustomServer]);
 
-  // Evaluate update gate strictly against Supabase's required version:
-  // - Only show a GitHub download update when GitHub's latest downloadable version MATCHES Supabase's version.
-  // - If Supabase is patched for a newer version that isn't on GitHub yet, show "Servers Offline" + "Check for Update".
-  // - If Supabase still accepts our current version (even if GitHub has a newer release), do NOT show an update yet.
+  // Evaluate version gate:
+  // - Default server: only show a GitHub update if GitHub's downloadable version matches Supabase's version;
+  //   otherwise if Supabase requires a newer version not yet on GitHub, show "Servers Offline".
+  // - Custom / test server: compare client version against custom Supabase version (exact match required);
+  //   if mismatched, offer Upgrade/Downgrade from GitHub if found, or prompt manual installation.
   const effectiveServerMin =
     (serverVersionCheck?.serverKnown ? serverVersionCheck.minVersion : null) ??
-    serverRequiredUpdate?.minVersion ??
-    null;
+    (!isCustomServer ? serverRequiredUpdate?.minVersion ?? null : null);
   const effectiveCurrentVer =
     serverVersionCheck?.currentVersion ||
-    serverRequiredUpdate?.currentVersion ||
+    (!isCustomServer ? serverRequiredUpdate?.currentVersion : null) ||
     updateInfo?.currentVersion ||
     appVersion;
+
+  const customVersionCmp =
+    isCustomServer && effectiveServerMin
+      ? compareSemver(effectiveCurrentVer, effectiveServerMin)
+      : 0;
+  const isCustomServerMismatch = Boolean(
+    isCustomServer && effectiveServerMin && customVersionCmp !== 0
+  );
+  const isCustomDowngrade = isCustomServerMismatch && customVersionCmp > 0;
+  const isCustomReleaseOnGithub = Boolean(
+    isCustomServerMismatch &&
+      customTargetRelease &&
+      customTargetRelease.found &&
+      customTargetRelease.downloadUrl &&
+      effectiveServerMin &&
+      compareSemver(customTargetRelease.version, effectiveServerMin) === 0
+  );
+
   const serverBlocksClient = Boolean(
-    effectiveServerMin &&
+    !isCustomServer &&
+      effectiveServerMin &&
       (serverVersionCheck?.allowed === false ||
         Boolean(serverRequiredUpdate) ||
         compareSemver(effectiveServerMin, effectiveCurrentVer) > 0)
@@ -705,25 +776,49 @@ export function Lobby({
     serverBlocksClient && githubMatchesServer && updateInfo?.updateAvailable
   );
   const isServerOfflinePendingUpdate = Boolean(serverBlocksClient && !isGithubUpdateReady);
-  const hasUpdateGate = isGithubUpdateReady || isServerOfflinePendingUpdate;
+  const hasUpdateGate = isCustomServer
+    ? isCustomServerMismatch
+    : isGithubUpdateReady || isServerOfflinePendingUpdate;
 
-  const effectiveUpdateInfo: AppUpdateInfo | null = hasUpdateGate
+  const effectiveUpdateInfo: AppUpdateInfo | null = isCustomServerMismatch
     ? {
-        updateAvailable: isGithubUpdateReady,
+        updateAvailable: isCustomReleaseOnGithub,
         currentVersion: effectiveCurrentVer,
-        latestVersion: effectiveServerMin || githubVersion || effectiveCurrentVer,
-        downloadUrl: isGithubUpdateReady ? updateInfo?.downloadUrl ?? null : null,
-        releaseNotes: isGithubUpdateReady ? updateInfo?.releaseNotes ?? '' : '',
-        patchNotes: isGithubUpdateReady ? updateInfo?.patchNotes : [],
-        releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
-        canSelfUpdate: Boolean(isGithubUpdateReady && updateInfo?.canSelfUpdate),
+        latestVersion: effectiveServerMin || effectiveCurrentVer,
+        downloadUrl: isCustomReleaseOnGithub ? customTargetRelease?.downloadUrl ?? null : null,
+        releaseNotes: isCustomReleaseOnGithub ? customTargetRelease?.releaseNotes ?? '' : '',
+        patchNotes:
+          isCustomReleaseOnGithub && customTargetRelease
+            ? [
+                {
+                  version: customTargetRelease.version,
+                  title: `v${customTargetRelease.version}`,
+                  publishedAt: '',
+                  body: customTargetRelease.releaseNotes,
+                  url: customTargetRelease.releasePageUrl,
+                },
+              ]
+            : [],
+        releasePageUrl: customTargetRelease?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
+        canSelfUpdate: Boolean(isCustomReleaseOnGithub && customTargetRelease?.canSelfUpdate),
       }
-    : updateInfo;
+    : hasUpdateGate
+      ? {
+          updateAvailable: isGithubUpdateReady,
+          currentVersion: effectiveCurrentVer,
+          latestVersion: effectiveServerMin || githubVersion || effectiveCurrentVer,
+          downloadUrl: isGithubUpdateReady ? updateInfo?.downloadUrl ?? null : null,
+          releaseNotes: isGithubUpdateReady ? updateInfo?.releaseNotes ?? '' : '',
+          patchNotes: isGithubUpdateReady ? updateInfo?.patchNotes : [],
+          releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
+          canSelfUpdate: Boolean(isGithubUpdateReady && updateInfo?.canSelfUpdate),
+        }
+      : updateInfo;
 
   const hasUpdateAvailable = hasUpdateGate;
 
   const resolvedPatchNotes: ReleasePatchNote[] = (() => {
-    if (!effectiveUpdateInfo || !isGithubUpdateReady) return [];
+    if (!effectiveUpdateInfo || (!isGithubUpdateReady && !isCustomReleaseOnGithub)) return [];
     if (effectiveUpdateInfo.patchNotes && effectiveUpdateInfo.patchNotes.length > 0) {
       return effectiveUpdateInfo.patchNotes;
     }
@@ -744,6 +839,32 @@ export function Lobby({
     setRecheckStatusMessage(null);
     setUpdateError(null);
     try {
+      if (isCustomServer) {
+        const serverCheck = await supabaseMultiplayer.checkServerVersion();
+        setServerVersionCheck(serverCheck);
+        if (
+          serverCheck.serverKnown &&
+          compareSemver(serverCheck.currentVersion, serverCheck.minVersion) !== 0
+        ) {
+          const exactRel = await findReleaseForVersion(serverCheck.minVersion);
+          setCustomTargetRelease(exactRel);
+          if (!exactRel.found) {
+            const timeStr = new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            });
+            setRecheckStatusMessage(
+              `Checked at ${timeStr} — v${serverCheck.minVersion} was not found on GitHub Releases.`
+            );
+          }
+        } else {
+          setCustomTargetRelease(null);
+          setOfflineDismissedUpdate(false);
+        }
+        return;
+      }
+
       const [info, serverCheck] = await Promise.all([
         checkForAppUpdate(),
         supabaseMultiplayer.checkServerVersion(),
@@ -781,7 +902,7 @@ export function Lobby({
 
   const handleStartUpdate = async () => {
     if (!effectiveUpdateInfo) return;
-    if (isServerOfflinePendingUpdate) {
+    if (isServerOfflinePendingUpdate || (isCustomServerMismatch && !isCustomReleaseOnGithub)) {
       setOfflineDismissedUpdate(false);
       await handleRecheckForUpdate();
       return;
@@ -818,6 +939,23 @@ export function Lobby({
     }
     setCheckingOnlineUpdate(true);
     try {
+      if (isCustomServer) {
+        const serverCheck = await supabaseMultiplayer.checkServerVersion();
+        setServerVersionCheck(serverCheck);
+        if (
+          serverCheck.serverKnown &&
+          compareSemver(serverCheck.currentVersion, serverCheck.minVersion) !== 0
+        ) {
+          const exactRel = await findReleaseForVersion(serverCheck.minVersion);
+          setCustomTargetRelease(exactRel);
+          setOfflineDismissedUpdate(false);
+          setTab('LOCAL');
+          return false;
+        }
+        setCustomTargetRelease(null);
+        return true;
+      }
+
       const [info, serverCheck] = await Promise.all([
         checkForAppUpdate(),
         supabaseMultiplayer.checkServerVersion(),
@@ -946,13 +1084,17 @@ export function Lobby({
                 title="Configure Supabase connection"
                 className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110 ${
                   connected
-                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                    ? isCustomServer
+                      ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-400/35'
+                      : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
                     : 'bg-stone-800 text-stone-400 ring-1 ring-stone-700'
                 }`}
               >
                 <Wifi className="h-3 w-3" />
                 {connected
-                  ? 'Supabase Online'
+                  ? isCustomServer
+                    ? 'Test Server'
+                    : 'Supabase Online'
                   : supabaseConfig.isConfigured
                     ? 'Connecting...'
                     : 'Setup Supabase'}
@@ -962,8 +1104,148 @@ export function Lobby({
         </div>
 
         <div className="p-6">
+          {(showServerConfig ||
+            (!hasUpdateAvailable &&
+              !checkingUpdate &&
+              !supabaseConfig.isConfigured &&
+              tab === 'ONLINE' &&
+              !roomState)) && (
+            <div className="mb-4 space-y-2.5 rounded-xl border border-stone-700/80 bg-stone-950/75 p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                <span className="flex items-center gap-1.5">
+                  <Server className="h-3.5 w-3.5 text-amber-400" />
+                  Supabase Backend Setup
+                  {isCustomServer && (
+                    <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-sans text-[9px] font-bold text-cyan-300">
+                      Custom Server
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono text-[10px] text-stone-500">
+                  {connected ? 'Connected' : 'Not Connected'}
+                </span>
+              </div>
+              <input
+                type="text"
+                value={urlDraft}
+                onChange={(e) => setUrlDraft(e.target.value)}
+                placeholder="https://your-project-ref.supabase.co"
+                className="w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 font-mono text-xs text-stone-100 outline-none focus:border-amber-400"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && urlDraft.trim() && keyDraft.trim()) {
+                      onSaveSupabaseConfig(urlDraft, keyDraft);
+                      setShowServerConfig(false);
+                    }
+                  }}
+                  placeholder="Supabase Anon Public Key"
+                  className="flex-1 rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 font-mono text-xs text-stone-100 outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveSupabaseConfig(urlDraft, keyDraft);
+                    setShowServerConfig(false);
+                  }}
+                  className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+                >
+                  Save &amp; Connect
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-stone-400">
+                  Run <span className="font-mono text-amber-300/90">supabase/schema.sql</span> in your Supabase SQL Editor first.
+                </p>
+                {isCustomServer && DEFAULT_SUPABASE_URL && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveSupabaseConfig('', '');
+                      setShowServerConfig(false);
+                    }}
+                    className="shrink-0 rounded-md border border-stone-700 bg-stone-900 px-2 py-1 text-[10px] font-semibold text-stone-300 transition hover:border-amber-400/50 hover:text-amber-200"
+                  >
+                    Reset to Default
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {hasUpdateAvailable && effectiveUpdateInfo && !offlineDismissedUpdate ? (
-            isServerOfflinePendingUpdate ? (
+            isCustomServerMismatch && !isCustomReleaseOnGithub ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-cyan-400/45 bg-gradient-to-br from-cyan-950/60 to-stone-950/90 p-5 text-center">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/45">
+                    <Server className="h-6 w-6" />
+                  </div>
+                  <h2 className="text-lg font-bold text-cyan-50">
+                    Custom Server Requires v{effectiveUpdateInfo.latestVersion}
+                  </h2>
+                  <p className="mt-1 text-xs text-stone-300">
+                    Installed:{' '}
+                    <span className="font-mono text-stone-400">
+                      v{effectiveUpdateInfo.currentVersion}
+                    </span>
+                    {' • '}
+                    Server:{' '}
+                    <span className="font-mono font-semibold text-cyan-300">
+                      v{effectiveUpdateInfo.latestVersion}
+                    </span>
+                  </p>
+                  <p className="mt-2.5 text-xs leading-relaxed text-cyan-100/85">
+                    This custom Supabase server is running{' '}
+                    <span className="font-mono font-semibold text-cyan-200">
+                      v{effectiveUpdateInfo.latestVersion}
+                    </span>
+                    , which could not be found on GitHub Releases. Please install{' '}
+                    <span className="font-mono font-semibold text-cyan-200">
+                      v{effectiveUpdateInfo.latestVersion}
+                    </span>{' '}
+                    manually to play on this server, or play offline in Local Mode.
+                  </p>
+
+                  {recheckStatusMessage && (
+                    <div className="mt-3 rounded-xl border border-cyan-400/35 bg-stone-950/80 px-3 py-2 text-xs text-cyan-200/90">
+                      {recheckStatusMessage}
+                    </div>
+                  )}
+
+                  {updateError && (
+                    <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/70 px-3 py-2 text-xs text-red-200">
+                      {updateError}
+                    </div>
+                  )}
+
+                  <div className="mt-5 space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={recheckingUpdate}
+                      onClick={() => void handleRecheckForUpdate()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:opacity-65"
+                    >
+                      <RefreshCw
+                        className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
+                      />
+                      {recheckingUpdate ? 'Checking GitHub & Server...' : 'Check Again'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePlayOffline}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                    >
+                      <Gamepad2 className="h-4 w-4 text-amber-400" />
+                      Play Offline
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : isServerOfflinePendingUpdate ? (
               <div className="space-y-4">
                 <div className="rounded-2xl border border-orange-400/45 bg-gradient-to-br from-orange-950/60 to-stone-950/90 p-5 text-center">
                   <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-orange-500/20 text-orange-300 ring-1 ring-orange-400/45">
@@ -1031,15 +1313,24 @@ export function Lobby({
                   <ArrowUpCircle className="h-6 w-6" />
                 </div>
                 <h2 className="text-lg font-bold text-amber-50">
-                  New Update Available (v{effectiveUpdateInfo.latestVersion})
+                  {isCustomServerMismatch
+                    ? isCustomDowngrade
+                      ? `Downgrade Required for Custom Server (v${effectiveUpdateInfo.latestVersion})`
+                      : `Upgrade Required for Custom Server (v${effectiveUpdateInfo.latestVersion})`
+                    : `New Update Available (v${effectiveUpdateInfo.latestVersion})`}
                 </h2>
                 <p className="mt-1 text-xs text-stone-300">
                   Installed: <span className="font-mono text-stone-400">v{effectiveUpdateInfo.currentVersion}</span>
                   {' → '}
-                  Latest: <span className="font-mono font-semibold text-emerald-300">v{effectiveUpdateInfo.latestVersion}</span>
+                  {isCustomServerMismatch ? 'Server: ' : 'Latest: '}
+                  <span className="font-mono font-semibold text-emerald-300">v{effectiveUpdateInfo.latestVersion}</span>
                 </p>
                 <p className="mt-2 text-xs text-amber-200/80">
-                  Update to play online with the newest features, or play offline in Local Mode.
+                  {isCustomServerMismatch
+                    ? isCustomDowngrade
+                      ? `This custom server runs v${effectiveUpdateInfo.latestVersion}. Downgrade from GitHub to join it, or play offline in Local Mode.`
+                      : `This custom server runs v${effectiveUpdateInfo.latestVersion}. Upgrade from GitHub to join it, or play offline in Local Mode.`
+                    : 'Update to play online with the newest features, or play offline in Local Mode.'}
                 </p>
 
                 {/* Patch Notes Viewer */}
@@ -1137,7 +1428,11 @@ export function Lobby({
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110"
                     >
                       <Download className="h-4 w-4" />
-                      Download Update (v{effectiveUpdateInfo.latestVersion})
+                      {isCustomServerMismatch
+                        ? isCustomDowngrade
+                          ? `Downgrade to v${effectiveUpdateInfo.latestVersion}`
+                          : `Upgrade to v${effectiveUpdateInfo.latestVersion}`
+                        : `Download Update (v${effectiveUpdateInfo.latestVersion})`}
                     </button>
                     <button
                       type="button"
@@ -1164,51 +1459,6 @@ export function Lobby({
             </div>
           ) : (
             <>
-          {(showServerConfig || (!supabaseConfig.isConfigured && tab === 'ONLINE' && !roomState)) && (
-            <div className="mb-4 space-y-2.5 rounded-xl border border-stone-700/80 bg-stone-950/75 p-3.5">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                <span className="flex items-center gap-1.5">
-                  <Server className="h-3.5 w-3.5 text-amber-400" />
-                  Supabase Backend Setup
-                </span>
-                <span className="font-mono text-[10px] text-stone-500">
-                  {connected ? 'Connected' : 'Not Connected'}
-                </span>
-              </div>
-              <input
-                type="text"
-                value={urlDraft}
-                onChange={(e) => setUrlDraft(e.target.value)}
-                placeholder="https://your-project-ref.supabase.co"
-                className="w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 font-mono text-xs text-stone-100 outline-none focus:border-amber-400"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={keyDraft}
-                  onChange={(e) => setKeyDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && urlDraft.trim() && keyDraft.trim()) {
-                      onSaveSupabaseConfig(urlDraft, keyDraft);
-                    }
-                  }}
-                  placeholder="Supabase Anon Public Key"
-                  className="flex-1 rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 font-mono text-xs text-stone-100 outline-none focus:border-amber-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => onSaveSupabaseConfig(urlDraft, keyDraft)}
-                  className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
-                >
-                  Save &amp; Connect
-                </button>
-              </div>
-              <p className="text-[11px] text-stone-400">
-                Run <span className="font-mono text-amber-300/90">supabase/schema.sql</span> in your Supabase SQL Editor first.
-              </p>
-            </div>
-          )}
-
           {errorMessage && (
             <div className="mb-4 flex items-center justify-between rounded-xl border border-red-500/40 bg-red-950/70 px-3.5 py-2.5 text-xs text-red-200">
               <span>{errorMessage}</span>
@@ -1353,12 +1603,14 @@ export function Lobby({
                     type="button"
                     onClick={() => void handleStartUpdate()}
                     className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-stone-950 shadow transition hover:brightness-110 ${
-                      isServerOfflinePendingUpdate
+                      isServerOfflinePendingUpdate ||
+                      (isCustomServerMismatch && !isCustomReleaseOnGithub)
                         ? 'bg-gradient-to-r from-amber-400 to-orange-400'
                         : 'bg-gradient-to-r from-emerald-400 to-amber-400'
                     }`}
                   >
-                    {isServerOfflinePendingUpdate ? (
+                    {isServerOfflinePendingUpdate ||
+                    (isCustomServerMismatch && !isCustomReleaseOnGithub) ? (
                       <>
                         <RefreshCw
                           className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
@@ -1368,7 +1620,11 @@ export function Lobby({
                     ) : (
                       <>
                         <Download className="h-4 w-4" />
-                        Update to v{effectiveUpdateInfo.latestVersion}
+                        {isCustomServerMismatch
+                          ? isCustomDowngrade
+                            ? `Downgrade to v${effectiveUpdateInfo.latestVersion}`
+                            : `Upgrade to v${effectiveUpdateInfo.latestVersion}`
+                          : `Update to v${effectiveUpdateInfo.latestVersion}`}
                       </>
                     )}
                   </button>

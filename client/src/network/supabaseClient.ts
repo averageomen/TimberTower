@@ -142,6 +142,7 @@ export interface SupabaseConfig {
   url: string;
   anonKey: string;
   isConfigured: boolean;
+  isCustomServer: boolean;
 }
 
 export interface SupabaseRoomCallbacks {
@@ -184,6 +185,18 @@ export function normalizeSupabaseUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
+export const DEFAULT_SUPABASE_URL = normalizeSupabaseUrl(
+  typeof import.meta.env.VITE_SUPABASE_URL === 'string'
+    ? import.meta.env.VITE_SUPABASE_URL
+    : ''
+);
+
+export function isCustomSupabaseUrl(url: string): boolean {
+  const normalized = normalizeSupabaseUrl(url);
+  if (!normalized || !DEFAULT_SUPABASE_URL) return false;
+  return normalized.toLowerCase() !== DEFAULT_SUPABASE_URL.toLowerCase();
+}
+
 export function loadSupabaseConfig(): SupabaseConfig {
   let storedUrl = '';
   let storedKey = '';
@@ -209,8 +222,9 @@ export function loadSupabaseConfig(): SupabaseConfig {
   const url = normalizeSupabaseUrl(storedUrl || envUrl);
   const anonKey = (storedKey || envKey).trim();
   const isConfigured = /^https?:\/\/.+/.test(url) && anonKey.length > 16;
+  const isCustomServer = isConfigured && isCustomSupabaseUrl(url);
 
-  return { url, anonKey, isConfigured };
+  return { url, anonKey, isConfigured, isCustomServer };
 }
 
 export function saveSupabaseConfig(rawUrl: string, rawAnonKey: string): SupabaseConfig {
@@ -234,10 +248,16 @@ export function saveSupabaseConfig(rawUrl: string, rawAnonKey: string): Supabase
     }
   }
 
+  if (!url && !anonKey) {
+    return loadSupabaseConfig();
+  }
+
+  const isConfigured = /^https?:\/\/.+/.test(url) && anonKey.length > 16;
   return {
     url,
     anonKey,
-    isConfigured: /^https?:\/\/.+/.test(url) && anonKey.length > 16,
+    isConfigured,
+    isCustomServer: isConfigured && isCustomSupabaseUrl(url),
   };
 }
 
@@ -424,7 +444,7 @@ class SupabaseRoomController {
         };
         const minVersion = String(res.minClientVersion || currentVersion);
         const allowed = Boolean(res.allowed);
-        if (!allowed) {
+        if (!allowed && !this.config.isCustomServer) {
           this.callbacks?.onUpdateRequired?.({ minVersion, currentVersion });
         }
         return { allowed, minVersion, currentVersion, serverKnown: Boolean(res.minClientVersion) };
@@ -439,7 +459,7 @@ class SupabaseRoomController {
       const minVer = (cfg as { min_client_version?: string } | null)?.min_client_version;
       if (minVer) {
         const allowed = compareSemver(currentVersion, minVer) >= 0;
-        if (!allowed) {
+        if (!allowed && !this.config.isCustomServer) {
           this.callbacks?.onUpdateRequired?.({ minVersion: minVer, currentVersion });
         }
         return { allowed, minVersion: minVer, currentVersion, serverKnown: true };
@@ -514,14 +534,16 @@ class SupabaseRoomController {
     if (error) {
       this.callbacks?.onConnectionChange(false);
       if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
-        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
-        const minVersion = matched ? matched[1] : 'latest';
-        this.callbacks?.onUpdateRequired?.({
-          minVersion,
-          currentVersion: this.clientVersion,
-        });
+        if (!this.config.isCustomServer) {
+          const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+          const minVersion = matched ? matched[1] : 'latest';
+          this.callbacks?.onUpdateRequired?.({
+            minVersion,
+            currentVersion: this.clientVersion,
+          });
+        }
         this.callbacks?.onError(
-          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+          `Your game version (v${this.clientVersion}) is outdated on this server.`
         );
         return;
       }
@@ -1255,14 +1277,16 @@ class SupabaseRoomController {
 
     if (error) {
       if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
-        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
-        const minVersion = matched ? matched[1] : 'latest';
-        this.callbacks?.onUpdateRequired?.({
-          minVersion,
-          currentVersion: this.clientVersion,
-        });
+        if (!this.config.isCustomServer) {
+          const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+          const minVersion = matched ? matched[1] : 'latest';
+          this.callbacks?.onUpdateRequired?.({
+            minVersion,
+            currentVersion: this.clientVersion,
+          });
+        }
         this.callbacks?.onError(
-          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+          `Your game version (v${this.clientVersion}) is outdated on this server.`
         );
         throw new Error(error.message);
       }
@@ -1834,14 +1858,16 @@ class SupabaseRoomController {
 
     if (error) {
       if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
-        const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
-        const minVersion = matched ? matched[1] : 'latest';
-        this.callbacks?.onUpdateRequired?.({
-          minVersion,
-          currentVersion: this.clientVersion,
-        });
+        if (!this.config.isCustomServer) {
+          const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+          const minVersion = matched ? matched[1] : 'latest';
+          this.callbacks?.onUpdateRequired?.({
+            minVersion,
+            currentVersion: this.clientVersion,
+          });
+        }
         this.callbacks?.onError(
-          `Your game version (v${this.clientVersion}) is outdated. Please update${matched ? ` to v${minVersion}` : ''} to play online.`
+          `Your game version (v${this.clientVersion}) is outdated on this server.`
         );
         return;
       }
