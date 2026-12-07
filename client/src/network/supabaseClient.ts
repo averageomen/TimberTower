@@ -796,6 +796,7 @@ class SupabaseRoomController {
       !this.roomState ||
       this.roomState.status !== 'SETTLING' ||
       !this.roomState.settlingStartedAt ||
+      Date.now() - this.lastRestoreOrCollapseAt < 2500 ||
       (!this.isCoordinator() && !allowBackup)
     ) {
       return;
@@ -844,7 +845,8 @@ class SupabaseRoomController {
         blocks: cloneBlocks(rolled.blocks),
         lastStableBlocks: cloneBlocks(rolled.blocks),
       };
-      await this.commitAndBroadcastState(nextState);
+      const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
+      if (!committed) return;
       await this.broadcastSystemChat(
         `🤝 Round ${prevGe.roundNumber} survived! Starting Round ${rolled.groupEffort.roundNumber} (Peak: ${rolled.groupEffort.peakLayers} layers)!`,
         '🤝'
@@ -875,7 +877,8 @@ class SupabaseRoomController {
         blocks: cloneBlocks(sanitized),
         lastStableBlocks: cloneBlocks(sanitized),
       };
-      await this.commitAndBroadcastState(nextState);
+      const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
+      if (!committed) return;
       await this.broadcastSystemChat(
         `✌️ Double Pull! ${samePlayer?.name ?? 'Player'} must stack 1 more block!`,
         '✌️'
@@ -953,7 +956,8 @@ class SupabaseRoomController {
       blocks: cloneBlocks(stableBlocks),
       lastStableBlocks: cloneBlocks(stableBlocks),
     };
-    await this.commitAndBroadcastState(nextState);
+    const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
+    if (!committed) return;
     if (burnStep.extinguishedCount > 0) {
       await this.broadcastSystemChat(
         `💨 ${burnStep.extinguishedCount} burning block${burnStep.extinguishedCount > 1 ? 's' : ''} burned out!`,
@@ -1147,8 +1151,23 @@ class SupabaseRoomController {
     };
   }
 
+  private isStaleOverGameOver(local: RoomState | null, incoming: RoomState): boolean {
+    if (!local || local.status !== 'GAME_OVER') return false;
+    if (incoming.status === 'SETTLING') return true;
+    if (incoming.status === 'PLAYING') {
+      const isRematch =
+        (incoming.towerRestoreVersion ?? 1) > (local.towerRestoreVersion ?? 1) ||
+        incoming.blocksMovedCount === 0;
+      if (!isRematch) return true;
+    }
+    return false;
+  }
+
   private applyLocalRoomState(nextState: RoomState): void {
     const prev = this.roomState;
+    if (this.isStaleOverGameOver(prev, nextState)) {
+      return;
+    }
     const normalized: RoomState = { ...nextState };
     const serverNow = this.getServerNow();
 
@@ -1311,12 +1330,79 @@ class SupabaseRoomController {
     return state;
   }
 
+  private async persistStateIfStatus(
+    state: RoomState,
+    expectedStatus: RoomState['status'],
+    throwOnError = false
+  ): Promise<RoomState | null> {
+    if (!this.client) return state;
+    const t0 = Date.now();
+    const { data, error } = await this.client
+      .from('jenga_rooms')
+      .update({
+        status: state.status,
+        state,
+        writer_client_version: this.clientVersion,
+        updated_at: new Date(this.getServerNow()).toISOString(),
+      })
+      .eq('room_id', state.roomId)
+      .eq('status', expectedStatus)
+      .select('state, updated_at')
+      .maybeSingle();
+    const t1 = Date.now();
+
+    if (error) {
+      if (/CLIENT_UPDATE_REQUIRED/i.test(error.message)) {
+        if (!this.config.isCustomServer) {
+          const matched = error.message.match(/v(\d+\.\d+\.\d+)/i);
+          const minVersion = matched ? matched[1] : 'latest';
+          this.callbacks?.onUpdateRequired?.({
+            minVersion,
+            currentVersion: this.clientVersion,
+          });
+        }
+        this.callbacks?.onError(
+          `Your game version (v${this.clientVersion}) is outdated on this server.`
+        );
+        throw new Error(error.message);
+      }
+      this.callbacks?.onError(`Failed to sync room state: ${error.message}`);
+      if (throwOnError) {
+        throw new Error(error.message);
+      }
+      return null;
+    }
+
+    const row = data as { state?: RoomState; updated_at?: string } | null;
+    if (!row?.state) {
+      // Conditional UPDATE matched 0 rows because the room already left `expectedStatus` (e.g. SETTLING -> GAME_OVER).
+      return null;
+    }
+    const midpoint = t0 + (t1 - t0) / 2;
+    if (
+      typeof row.state.serverTimestampMs === 'number' &&
+      row.state.serverTimestampMs !== state.serverTimestampMs
+    ) {
+      this.calibrateServerClock(row.state.serverTimestampMs, null, midpoint);
+    }
+    return row.state;
+  }
+
   private async commitAndBroadcastState(
     state: RoomState,
-    throwOnError = false
-  ): Promise<void> {
+    throwOnError = false,
+    expectedStatus?: RoomState['status']
+  ): Promise<boolean> {
     // Persist to Supabase Postgres first so the DB trigger enforces client version & stamps authoritative server timestamps
-    const authoritativeState = await this.persistState(state, throwOnError);
+    const authoritativeState = expectedStatus
+      ? await this.persistStateIfStatus(state, expectedStatus, throwOnError)
+      : await this.persistState(state, throwOnError);
+    if (!authoritativeState) {
+      return false;
+    }
+    if (expectedStatus && this.roomState && this.roomState.status !== expectedStatus) {
+      return false;
+    }
     this.applyLocalRoomState(authoritativeState);
     if (this.channel) {
       await this.channel.send({
@@ -1325,6 +1411,7 @@ class SupabaseRoomController {
         payload: authoritativeState,
       });
     }
+    return true;
   }
 
   private async broadcastSystemChat(message: string, emoji?: string): Promise<void> {
@@ -1517,6 +1604,7 @@ class SupabaseRoomController {
   }
 
   private shouldAdoptDbState(local: RoomState, incoming: RoomState): boolean {
+    if (this.isStaleOverGameOver(local, incoming)) return false;
     if ((incoming.towerRestoreVersion ?? 1) > (local.towerRestoreVersion ?? 1)) return true;
     if (incoming.rulesMode !== local.rulesMode) return true;
     if (Boolean(incoming.powerUpsEnabled ?? true) !== Boolean(local.powerUpsEnabled ?? true)) {
@@ -1625,6 +1713,7 @@ class SupabaseRoomController {
           Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy) ||
           Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped) ||
           (b.babyOilTurnsRemaining ?? 0) !== (local.blocks[i]?.babyOilTurnsRemaining ?? 0) ||
+          (b.babyOilZones?.length ?? 0) !== (local.blocks[i]?.babyOilZones?.length ?? 0) ||
           (b.heavenlyTurnsRemaining ?? 0) !== (local.blocks[i]?.heavenlyTurnsRemaining ?? 0)
       )
     ) {
@@ -2603,6 +2692,7 @@ class SupabaseRoomController {
             effect: null,
             burnTurnsRemaining: null,
             babyOilTurnsRemaining: inheritedOilTurns,
+            babyOilZones: null,
             isGlued: applyGlue ? true : Boolean(b.isGlued),
             gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
             isBouncy: applyBouncy ? true : Boolean(b.isBouncy),
@@ -3952,6 +4042,7 @@ class SupabaseRoomController {
             effect: null,
             burnTurnsRemaining: null,
             babyOilTurnsRemaining: inheritedOilTurns,
+            babyOilZones: null,
             isGlued: applyGlue ? true : Boolean(b.isGlued),
             gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
             isBouncy: applyBouncy ? true : Boolean(b.isBouncy),
@@ -3991,6 +4082,7 @@ class SupabaseRoomController {
 
   public async setSettlingPaused(paused: boolean): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'SETTLING') return;
+    if (Date.now() - this.lastRestoreOrCollapseAt < 2500) return;
     if (this.roomState.presetMode === 'GROUP_EFFORT') {
       if (!this.isCoordinator()) return;
     } else {
@@ -4004,7 +4096,7 @@ class SupabaseRoomController {
       ...this.roomState,
       settlingStartedAt: paused ? null : this.getServerNow(),
     };
-    await this.commitAndBroadcastState(nextState);
+    await this.commitAndBroadcastState(nextState, false, 'SETTLING');
   }
 
   public async completeKarateFlick(blockId: number): Promise<void> {

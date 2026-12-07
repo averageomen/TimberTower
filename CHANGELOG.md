@@ -1,5 +1,10 @@
 # Timber Stack Changelog
 
+## v1.0.35
+### Baby Oil Underlayer Spill & Settling/Game-Over Race Fix
+- **🛢️ Baby Oil Exposed Underlayer Coverage**: When the top layer is incomplete (1 or 2 blocks), **Baby Oil** now also coats the exposed sticking-out sections of the layer immediately below within the `3.6 × 3.6` inner top zone (preserving the dry outer rim and never slipping blocks that were already sitting on the top layer). Newly placed blocks automatically cover the underlayer sheen cleanly and inherit Baby Oil on top.
+- **🛡️ Settling Pause vs. Game Over Race Fix**: Fixed a race condition where a block falling during the settling phase could trigger a late `SETTLING (Paused)` update that overwrote `GAME_OVER` and hid the Game Over screen. Settling pause/completion updates are now status-guarded in Postgres (`.eq('status', 'SETTLING')`), fall detection runs before settling-movement detection, and stale `SETTLING` packets can never revert `GAME_OVER`.
+
 ## v1.0.34
 ### Custom & Test Supabase Server Mode + Exact-Version Switcher
 - **🧪 Custom / Test Supabase Server Support**: Connecting to any Supabase server other than the default server disables the default latest-release update gate so you can play and test freely on your own server.

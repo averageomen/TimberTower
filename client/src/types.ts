@@ -507,6 +507,8 @@ export interface BlockState {
   isBouncy?: boolean;
   isPooped?: boolean;
   babyOilTurnsRemaining?: number | null;
+  /** Local [minX, maxX, minZ, maxZ] oiled patches for underlayer blocks exposed beneath an incomplete top layer. */
+  babyOilZones?: Array<[number, number, number, number]> | null;
   heavenlyTurnsRemaining?: number | null;
 }
 
@@ -608,6 +610,7 @@ export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
 export const ICE_BLOCK_MAX_TARGETS = 3;
 export const BABY_OIL_ROUNDS = 2;
+export const BABY_OIL_TOWER_INNER_HALF = 1.8;
 export const HEAVENLY_BLOCK_TURNS = 10;
 export const RAPTURE_RISE_DURATION_MS = 2_200;
 export const SMITE_PROTECTION_DURATION_MS = 5_000;
@@ -747,6 +750,7 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
         burnTurnsRemaining: null,
         heavenlyTurnsRemaining: null,
         babyOilTurnsRemaining: null,
+        babyOilZones: null,
         hasMysteryPowerUp: false,
       };
     }
@@ -772,6 +776,7 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
       updated = {
         ...updated,
         babyOilTurnsRemaining: nextOil > 0 ? nextOil : null,
+        ...(nextOil > 0 ? {} : { babyOilZones: null }),
       };
     }
     return updated;
@@ -783,7 +788,131 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   };
 }
 
-/** Coats all non-removed, non-heavenly blocks on the current top layer with Baby Oil for `durationTurns`. */
+function rotateVecByQuat(v: Vec3, q: Quat): Vec3 {
+  const [vx, vy, vz] = v;
+  const len = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  const qx = q[0] / len;
+  const qy = q[1] / len;
+  const qz = q[2] / len;
+  const qw = q[3] / len;
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  return [
+    vx + qw * tx + (qy * tz - qz * ty),
+    vy + qw * ty + (qz * tx - qx * tz),
+    vz + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+function invertQuat(q: Quat): Quat {
+  const len = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [-q[0] / len, -q[1] / len, -q[2] / len, q[3] / len];
+}
+
+export type BabyOilLocalRect = [number, number, number, number];
+
+/** Computes a block's base local [minX, maxX, minZ, maxZ] Baby Oil patch inside the tower's 3.6x3.6 top zone. */
+export function getBaseBabyOilLocalRect(block: BlockState): BabyOilLocalRect | null {
+  const invQ = invertQuat(block.quaternion);
+  const toCenterLocal = rotateVecByQuat([-block.position[0], 0, -block.position[2]], invQ);
+  const halfW = BLOCK_WIDTH / 2;
+  const halfL = BLOCK_LENGTH / 2;
+  const minX = Math.max(-halfW + 0.05, toCenterLocal[0] - BABY_OIL_TOWER_INNER_HALF);
+  const maxX = Math.min(halfW - 0.05, toCenterLocal[0] + BABY_OIL_TOWER_INNER_HALF);
+  const minZ = Math.max(-halfL + 0.05, toCenterLocal[2] - BABY_OIL_TOWER_INNER_HALF);
+  const maxZ = Math.min(halfL - 0.05, toCenterLocal[2] + BABY_OIL_TOWER_INNER_HALF);
+  if (maxX - minX <= 0.14 || maxZ - minZ <= 0.18) return null;
+  return [minX, maxX, minZ, maxZ];
+}
+
+/**
+ * Clips local Baby Oil rectangles on `block` by subtracting the horizontal footprints of any
+ * `coveringBlocks` resting above it so only exposed top-facing wood is coated/rendered.
+ */
+export function clipBabyOilZonesByCoveringBlocks(
+  block: BlockState,
+  initialRects: readonly BabyOilLocalRect[],
+  coveringBlocks: readonly BlockState[]
+): BabyOilLocalRect[] {
+  if (initialRects.length === 0) return [];
+  if (coveringBlocks.length === 0) return initialRects.map((r) => [...r] as BabyOilLocalRect);
+
+  const invQ = invertQuat(block.quaternion);
+  const halfW = BLOCK_WIDTH / 2;
+  const halfL = BLOCK_LENGTH / 2;
+  const pad = 0.03;
+  const minDim = 0.18;
+
+  let rects: BabyOilLocalRect[] = initialRects.map((r) => [...r] as BabyOilLocalRect);
+
+  for (const cover of coveringBlocks) {
+    if (cover.id === block.id || cover.isRemoved) continue;
+    let cMinX = Infinity;
+    let cMaxX = -Infinity;
+    let cMinZ = Infinity;
+    let cMaxZ = -Infinity;
+
+    for (const sx of [-halfW, halfW]) {
+      for (const sz of [-halfL, halfL]) {
+        const wOff = rotateVecByQuat([sx, 0, sz], cover.quaternion);
+        const relWorld: Vec3 = [
+          cover.position[0] + wOff[0] - block.position[0],
+          0,
+          cover.position[2] + wOff[2] - block.position[2],
+        ];
+        const local = rotateVecByQuat(relWorld, invQ);
+        if (local[0] < cMinX) cMinX = local[0];
+        if (local[0] > cMaxX) cMaxX = local[0];
+        if (local[2] < cMinZ) cMinZ = local[2];
+        if (local[2] > cMaxZ) cMaxZ = local[2];
+      }
+    }
+
+    cMinX -= pad;
+    cMaxX += pad;
+    cMinZ -= pad;
+    cMaxZ += pad;
+
+    const nextRects: BabyOilLocalRect[] = [];
+    for (const [rMinX, rMaxX, rMinZ, rMaxZ] of rects) {
+      const ix0 = Math.max(rMinX, cMinX);
+      const ix1 = Math.min(rMaxX, cMaxX);
+      const iz0 = Math.max(rMinZ, cMinZ);
+      const iz1 = Math.min(rMaxZ, cMaxZ);
+      if (ix0 >= ix1 || iz0 >= iz1) {
+        nextRects.push([rMinX, rMaxX, rMinZ, rMaxZ]);
+        continue;
+      }
+      // Left strip
+      if (ix0 - rMinX >= minDim && rMaxZ - rMinZ >= minDim) {
+        nextRects.push([rMinX, ix0, rMinZ, rMaxZ]);
+      }
+      // Right strip
+      if (rMaxX - ix1 >= minDim && rMaxZ - rMinZ >= minDim) {
+        nextRects.push([ix1, rMaxX, rMinZ, rMaxZ]);
+      }
+      // Bottom strip (between ix0 and ix1)
+      if (ix1 - ix0 >= minDim && iz0 - rMinZ >= minDim) {
+        nextRects.push([ix0, ix1, rMinZ, iz0]);
+      }
+      // Top strip (between ix0 and ix1)
+      if (ix1 - ix0 >= minDim && rMaxZ - iz1 >= minDim) {
+        nextRects.push([ix0, ix1, iz1, rMaxZ]);
+      }
+    }
+    rects = nextRects;
+    if (rects.length === 0) break;
+  }
+
+  return rects;
+}
+
+/**
+ * Coats all non-removed, non-heavenly blocks on the current top layer with Baby Oil for `durationTurns`.
+ * If the top layer is incomplete, also coats the exposed sticking-out sections of the layer immediately
+ * below so the entire 3.6x3.6 top of the tower is covered without greasing underneath existing top blocks.
+ */
 export function coatTopLayerWithBabyOil(
   blocks: BlockState[],
   durationTurns: number,
@@ -791,6 +920,10 @@ export function coatTopLayerWithBabyOil(
 ): BlockState[] {
   if (durationTurns <= 0) return blocks;
   const { highestLayer } = getHighestOccupiedLayer(blocks, excludeBlockId);
+  const topLayerBlocks = blocks.filter(
+    (b) => !b.isRemoved && b.id !== excludeBlockId && b.layer >= highestLayer
+  );
+
   return blocks.map((b) => {
     if (b.isRemoved || b.id === excludeBlockId) return b;
     if ((b.heavenlyTurnsRemaining ?? 0) > 0) return b;
@@ -798,7 +931,21 @@ export function coatTopLayerWithBabyOil(
       return {
         ...b,
         babyOilTurnsRemaining: Math.max(b.babyOilTurnsRemaining ?? 0, durationTurns),
+        babyOilZones: null,
       };
+    }
+    if (highestLayer > 0 && b.layer === highestLayer - 1) {
+      const baseRect = getBaseBabyOilLocalRect(b);
+      if (!baseRect) return b;
+      const exposedZones = clipBabyOilZonesByCoveringBlocks(b, [baseRect], topLayerBlocks);
+      if (exposedZones.length > 0) {
+        const hadFullCoating = (b.babyOilTurnsRemaining ?? 0) > 0 && !b.babyOilZones;
+        return {
+          ...b,
+          babyOilTurnsRemaining: Math.max(b.babyOilTurnsRemaining ?? 0, durationTurns),
+          babyOilZones: hadFullCoating ? null : exposedZones,
+        };
+      }
     }
     return b;
   });
@@ -843,6 +990,7 @@ export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
     burnTurnsRemaining: null,
     heavenlyTurnsRemaining: null,
     babyOilTurnsRemaining: null,
+    babyOilZones: null,
     isHeavy: false,
     isGlued: false,
     gluedToBlockIds: [],

@@ -8,7 +8,14 @@ import {
   RigidBody,
 } from '@react-three/rapier';
 import * as THREE from 'three';
-import { BLOCK_HEIGHT, BLOCK_LENGTH, BLOCK_WIDTH, BlockState } from '../types';
+import {
+  BabyOilLocalRect,
+  BLOCK_HEIGHT,
+  BLOCK_LENGTH,
+  BLOCK_WIDTH,
+  BlockState,
+  getBaseBabyOilLocalRect,
+} from '../types';
 import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 
 interface JengaBlockProps {
@@ -30,6 +37,8 @@ interface JengaBlockProps {
   isBeingDragged: boolean;
   isBurningActive: boolean;
   isTargetingPowerUp: boolean;
+  babyOilVisiblePatches?: readonly BabyOilLocalRect[];
+  showBabyOilBadge?: boolean;
   registerBody: (blockId: number, body: RapierRigidBody | null) => void;
   onPointerOverBlock: (blockId: number, event: ThreeEvent<PointerEvent>) => void;
   onPointerOutBlock: (blockId: number) => void;
@@ -56,6 +65,8 @@ export function JengaBlock({
   isBeingDragged,
   isBurningActive,
   isTargetingPowerUp,
+  babyOilVisiblePatches,
+  showBabyOilBadge = true,
   registerBody,
   onPointerOverBlock,
   onPointerOutBlock,
@@ -76,40 +87,53 @@ export function JengaBlock({
   const isPooped = Boolean(block.isPooped);
   const babyOilTurns = block.babyOilTurnsRemaining ?? 0;
   const isBabyOiled = babyOilTurns > 0;
+  const hasPartialBabyOilZones = Boolean(block.babyOilZones && block.babyOilZones.length > 0);
+  const useLowerOilFriction = isBabyOiled && !hasPartialBabyOilZones;
   const heavenlyTurns = block.heavenlyTurnsRemaining ?? 0;
   const isHeavenly = heavenlyTurns > 0;
 
-  // Compute Baby Oil coating across a wide central area of the tower top (3.6 x 3.6 out of 4.5 x 4.5),
-  // leaving a dry wood safety rim around the outer edges of the tower so blocks don't slip straight off.
-  const babyOilPatch = useMemo(() => {
-    if (!isBabyOiled) return null;
-    const invQuat = new THREE.Quaternion(
-      block.quaternion[0],
-      block.quaternion[1],
-      block.quaternion[2],
-      block.quaternion[3]
-    ).invert();
-    const toCenterLocal = new THREE.Vector3(-block.position[0], 0, -block.position[2]).applyQuaternion(
-      invQuat
-    );
-    const halfW = BLOCK_WIDTH / 2;
-    const halfL = BLOCK_LENGTH / 2;
-    const towerInnerHalf = 1.8; // Wide 3.6x3.6 oiled top zone with a ~0.45u dry wood safety rim on all 4 outer edges
+  // Compute visible Baby Oil coating patches across the wide central 3.6 x 3.6 top zone,
+  // including exposed sticking-out sections on the layer immediately below an incomplete top layer.
+  const babyOilPatches = useMemo(() => {
+    if (!isBabyOiled) return [];
+    const rects: readonly BabyOilLocalRect[] =
+      babyOilVisiblePatches !== undefined
+        ? babyOilVisiblePatches
+        : block.babyOilZones && block.babyOilZones.length > 0
+          ? block.babyOilZones
+          : (() => {
+              const base = getBaseBabyOilLocalRect(block);
+              return base ? [base] : [];
+            })();
+    return rects
+      .map(([minX, maxX, minZ, maxZ]) => {
+        const width = maxX - minX;
+        const length = maxZ - minZ;
+        if (width <= 0.12 || length <= 0.16) return null;
+        return {
+          width,
+          length,
+          centerX: (minX + maxX) / 2,
+          centerZ: (minZ + maxZ) / 2,
+        };
+      })
+      .filter(
+        (p): p is { width: number; length: number; centerX: number; centerZ: number } => p !== null
+      );
+  }, [isBabyOiled, babyOilVisiblePatches, block]);
 
-    const minX = Math.max(-halfW + 0.05, toCenterLocal.x - towerInnerHalf);
-    const maxX = Math.min(halfW - 0.05, toCenterLocal.x + towerInnerHalf);
-    const minZ = Math.max(-halfL + 0.05, toCenterLocal.z - towerInnerHalf);
-    const maxZ = Math.min(halfL - 0.05, toCenterLocal.z + towerInnerHalf);
-    const width = maxX - minX;
-    const length = maxZ - minZ;
-    if (width <= 0.12 || length <= 0.18) return null;
-    return {
-      width,
-      length,
-      centerX: (minX + maxX) / 2,
-      centerZ: (minZ + maxZ) / 2,
-    };
-  }, [isBabyOiled, block.position, block.quaternion]);
+  const largestBabyOilPatchIndex = useMemo(() => {
+    let bestIdx = -1;
+    let bestArea = 0;
+    for (let i = 0; i < babyOilPatches.length; i++) {
+      const area = babyOilPatches[i].width * babyOilPatches[i].length;
+      if (area > bestArea) {
+        bestArea = area;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }, [babyOilPatches]);
 
   const handleBodyRef = useCallback(
     (body: RapierRigidBody | null) => {
@@ -263,10 +287,12 @@ export function JengaBlock({
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
-      friction={isIceBlock ? 0.09 : isPooped ? 0.2 : isBabyOiled ? 0.54 : isGlued ? 1.4 : 0.65}
+      friction={
+        isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.54 : isGlued ? 1.4 : 0.65
+      }
       restitution={isBouncy ? 0.92 : 0.05}
-      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : isBabyOiled ? 0.4 : 0.45}
-      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : isBabyOiled ? 0.58 : 0.65}
+      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : useLowerOilFriction ? 0.4 : 0.45}
+      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : useLowerOilFriction ? 0.58 : 0.65}
       canSleep={!isIceBlock && !isRaptureRising}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
@@ -274,7 +300,9 @@ export function JengaBlock({
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
         sensor={isRaptureRising}
-        friction={isIceBlock ? 0.09 : isPooped ? 0.2 : isBabyOiled ? 0.54 : isGlued ? 1.4 : 0.65}
+        friction={
+          isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.54 : isGlued ? 1.4 : 0.65
+        }
         restitution={isBouncy ? 0.92 : 0.05}
       />
 
@@ -436,55 +464,66 @@ export function JengaBlock({
         </group>
       )}
 
-      {babyOilPatch && (
-        <group position={[babyOilPatch.centerX, BLOCK_HEIGHT / 2 + 0.008, babyOilPatch.centerZ]}>
-          {/* Glossy Baby Oil sheen strictly in the inner center area (leaving far ends & tower edges dry) */}
-          <RoundedBox
-            args={[babyOilPatch.width, 0.016, babyOilPatch.length]}
-            radius={0.007}
-            smoothness={2}
-            raycast={() => null}
+      {babyOilPatches.map((patch, idx) => {
+        const sparkleCount = Math.max(
+          3,
+          Math.round(10 * Math.min(1, (patch.width * patch.length) / 3.5))
+        );
+        return (
+          <group
+            key={idx}
+            position={[patch.centerX, BLOCK_HEIGHT / 2 + 0.008, patch.centerZ]}
           >
-            <meshStandardMaterial
-              color="#fbcfe8"
-              emissive="#f472b6"
-              emissiveIntensity={0.34}
-              roughness={0.04}
-              metalness={0.36}
-              transparent
-              opacity={0.78}
-              depthWrite={false}
-            />
-          </RoundedBox>
-          {/* Specular wet oil highlight strip */}
-          <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
-            <planeGeometry args={[babyOilPatch.width * 0.62, babyOilPatch.length * 0.76]} />
-            <meshBasicMaterial
-              color="#fef9c3"
-              transparent
-              opacity={0.36}
-              depthWrite={false}
-            />
-          </mesh>
-          {!isBeingDragged && (
-            <>
-              <Sparkles
-                count={10}
-                scale={[babyOilPatch.width, 0.35, babyOilPatch.length]}
-                position={[0, 0.14, 0]}
-                size={2.1}
-                speed={0.45}
+            {/* Glossy Baby Oil sheen across the inner oiled top zone (and exposed underlayer overhang) */}
+            <RoundedBox
+              args={[patch.width, 0.016, patch.length]}
+              radius={0.007}
+              smoothness={2}
+              raycast={() => null}
+            >
+              <meshStandardMaterial
                 color="#fbcfe8"
+                emissive="#f472b6"
+                emissiveIntensity={0.34}
+                roughness={0.04}
+                metalness={0.36}
+                transparent
+                opacity={0.78}
+                depthWrite={false}
               />
-              <Html position={[0, 0.24, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
-                <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-100 shadow-md">
-                  🛢️
-                </div>
-              </Html>
-            </>
-          )}
-        </group>
-      )}
+            </RoundedBox>
+            {/* Specular wet oil highlight strip */}
+            <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+              <planeGeometry args={[patch.width * 0.62, patch.length * 0.76]} />
+              <meshBasicMaterial
+                color="#fef9c3"
+                transparent
+                opacity={0.36}
+                depthWrite={false}
+              />
+            </mesh>
+            {!isBeingDragged && (
+              <>
+                <Sparkles
+                  count={sparkleCount}
+                  scale={[patch.width, 0.35, patch.length]}
+                  position={[0, 0.14, 0]}
+                  size={2.1}
+                  speed={0.45}
+                  color="#fbcfe8"
+                />
+                {showBabyOilBadge && idx === largestBabyOilPatchIndex && (
+                  <Html position={[0, 0.24, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+                    <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-100 shadow-md">
+                      🛢️
+                    </div>
+                  </Html>
+                )}
+              </>
+            )}
+          </group>
+        );
+      })}
 
       {isBouncy && (
         <>

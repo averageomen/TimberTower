@@ -13,15 +13,19 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { BlockSoundMaterial, soundEngine } from '../audio/soundEngine';
 import {
+  BABY_OIL_TOWER_INNER_HALF,
+  BabyOilLocalRect,
   BabyOilPuddleState,
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
   BLOCK_WIDTH,
   BLOCKS_PER_LAYER,
   BlockState,
+  clipBabyOilZonesByCoveringBlocks,
   CompactBlockTuple,
   CoopPlaceRequestPayload,
   DivineAscensionEffect,
+  getBaseBabyOilLocalRect,
   getHighestOccupiedLayer,
   getValidTopPlacements,
   getZoneCallLayerRange,
@@ -150,6 +154,8 @@ interface DragSession {
 }
 
 const _rotMatrix = new THREE.Matrix4();
+const _oilInvQuat = new THREE.Quaternion();
+const _oilContactLocal = new THREE.Vector3();
 
 function getBlockSoundMaterial(block?: BlockState): BlockSoundMaterial {
   if (!block) return 'WOOD';
@@ -3328,66 +3334,6 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1c. Monitor tower stability during SETTLING: if any block starts moving again, cancel the
-    // settling timer until all blocks stay still again, then restart a fresh 3.0s countdown!
-    if (
-      isLocalSimulator &&
-      status === 'SETTLING' &&
-      !collapseReportedRef.current &&
-      onSettlingStabilityChange
-    ) {
-      const nowMs = performance.now();
-      if (nowMs - settlingEnteredAtRef.current >= 180) {
-        let maxLin = 0;
-        let maxAng = 0;
-        for (const block of blocks) {
-          if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
-          const b = getLiveBody(block.id);
-          if (!b) continue;
-          try {
-            const v = b.linvel();
-            const w = b.angvel();
-            const lin = discoFeverActive
-              ? Math.hypot(v.x, v.z)
-              : Math.hypot(v.x, v.y, v.z);
-            const ang = Math.hypot(w.x, w.y, w.z);
-            if (lin > maxLin) maxLin = lin;
-            if (ang > maxAng) maxAng = ang;
-          } catch {
-            bodyRefs.current.delete(block.id);
-          }
-        }
-
-        const moveLinThresh = discoFeverActive ? 0.28 : 0.16;
-        const moveAngThresh = discoFeverActive ? 0.34 : 0.24;
-        const stillLinThresh = discoFeverActive ? 0.14 : 0.09;
-        const stillAngThresh = discoFeverActive ? 0.2 : 0.15;
-
-        if (!settlingPausedRef.current) {
-          if (maxLin > moveLinThresh || maxAng > moveAngThresh) {
-            settlingPausedRef.current = true;
-            settlingStillSinceRef.current = null;
-            settlingLastToggleAtRef.current = nowMs;
-            onSettlingStabilityChange(false);
-          }
-        } else if (maxLin < stillLinThresh && maxAng < stillAngThresh) {
-          if (settlingStillSinceRef.current === null) {
-            settlingStillSinceRef.current = nowMs;
-          } else if (
-            nowMs - settlingStillSinceRef.current >= 220 &&
-            nowMs - settlingLastToggleAtRef.current >= 260
-          ) {
-            settlingPausedRef.current = false;
-            settlingStillSinceRef.current = null;
-            settlingLastToggleAtRef.current = nowMs;
-            onSettlingStabilityChange(true);
-          }
-        } else {
-          settlingStillSinceRef.current = null;
-        }
-      }
-    }
-
     // 1d. Disco Fever: keep blocks awake so the entire tower rides smoothly on the bouncing kinematic table + subtle groove shimmy
     if (
       discoFeverActive &&
@@ -3486,13 +3432,43 @@ function TowerPhysicsContent({
               if (isBabyOiledSurface) {
                 // Wide central Baby Oil zone (3.6 x 3.6) leaving a ~0.45u dry wood safety rim on the outer edges
                 // so a single Baby Oil won't slide a well-placed block completely off the tower.
-                const insideTowerOiledZone =
-                  Math.abs(otherT.x) < 1.8 && Math.abs(otherT.z) < 1.8;
+                let insideTowerOiledZone =
+                  Math.abs(otherT.x) < BABY_OIL_TOWER_INNER_HALF &&
+                  Math.abs(otherT.z) < BABY_OIL_TOWER_INNER_HALF;
+
+                const partialZones = iceBlock.babyOilZones;
+                const hasPartialZones = Boolean(partialZones && partialZones.length > 0);
+                if (insideTowerOiledZone && hasPartialZones && partialZones) {
+                  // Underlayer blocks caught by Baby Oil only slip blocks contacting their exposed oiled zones,
+                  // never disturbing blocks that were already resting on the dry covered side.
+                  const overlapCenterX =
+                    (Math.max(iceT.x - iceExt.hx, otherT.x - otherExt.hx) +
+                      Math.min(iceT.x + iceExt.hx, otherT.x + otherExt.hx)) /
+                    2;
+                  const overlapCenterZ =
+                    (Math.max(iceT.z - iceExt.hz, otherT.z - otherExt.hz) +
+                      Math.min(iceT.z + iceExt.hz, otherT.z + otherExt.hz)) /
+                    2;
+                  _oilInvQuat.copy(tempQuatA).invert();
+                  _oilContactLocal
+                    .set(overlapCenterX - iceT.x, 0, overlapCenterZ - iceT.z)
+                    .applyQuaternion(_oilInvQuat);
+                  const tol = 0.08;
+                  insideTowerOiledZone = partialZones.some(
+                    ([minX, maxX, minZ, maxZ]) =>
+                      _oilContactLocal.x >= minX - tol &&
+                      _oilContactLocal.x <= maxX + tol &&
+                      _oilContactLocal.z >= minZ - tol &&
+                      _oilContactLocal.z <= maxZ + tol
+                  );
+                }
+
                 if (insideTowerOiledZone) {
+                  const glideBoost = hasPartialZones ? 1.006 : 1.004;
                   if (speed > 0.16 && speed < 0.68) {
                     otherBody.wakeUp();
                     otherBody.setLinvel(
-                      { x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 },
+                      { x: ov.x * glideBoost, y: ov.y, z: ov.z * glideBoost },
                       true
                     );
                   } else if (speed <= 0.12) {
@@ -3501,7 +3477,7 @@ function TowerPhysicsContent({
                     const offsetDist = Math.hypot(dx, dz);
                     if (offsetDist > 0.6) {
                       otherBody.wakeUp();
-                      const push = 0.005;
+                      const push = hasPartialZones ? 0.006 : 0.005;
                       otherBody.setLinvel(
                         {
                           x: ov.x + (dx / offsetDist) * push,
@@ -3606,6 +3582,66 @@ function TowerPhysicsContent({
         ) {
           triggerCollapseOrDivine(block.id);
           break;
+        }
+      }
+    }
+
+    // 2b. Monitor tower stability during SETTLING (runs AFTER fall-collapse detection so a falling
+    // block triggers collapse first and never sends a settling pause after the game has already ended).
+    if (
+      isLocalSimulator &&
+      status === 'SETTLING' &&
+      !collapseReportedRef.current &&
+      onSettlingStabilityChange
+    ) {
+      const nowMs = performance.now();
+      if (nowMs - settlingEnteredAtRef.current >= 180) {
+        let maxLin = 0;
+        let maxAng = 0;
+        for (const block of blocks) {
+          if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
+          const b = getLiveBody(block.id);
+          if (!b) continue;
+          try {
+            const v = b.linvel();
+            const w = b.angvel();
+            const lin = discoFeverActive
+              ? Math.hypot(v.x, v.z)
+              : Math.hypot(v.x, v.y, v.z);
+            const ang = Math.hypot(w.x, w.y, w.z);
+            if (lin > maxLin) maxLin = lin;
+            if (ang > maxAng) maxAng = ang;
+          } catch {
+            bodyRefs.current.delete(block.id);
+          }
+        }
+
+        const moveLinThresh = discoFeverActive ? 0.28 : 0.16;
+        const moveAngThresh = discoFeverActive ? 0.34 : 0.24;
+        const stillLinThresh = discoFeverActive ? 0.14 : 0.09;
+        const stillAngThresh = discoFeverActive ? 0.2 : 0.15;
+
+        if (!settlingPausedRef.current) {
+          if (maxLin > moveLinThresh || maxAng > moveAngThresh) {
+            settlingPausedRef.current = true;
+            settlingStillSinceRef.current = null;
+            settlingLastToggleAtRef.current = nowMs;
+            onSettlingStabilityChange(false);
+          }
+        } else if (maxLin < stillLinThresh && maxAng < stillAngThresh) {
+          if (settlingStillSinceRef.current === null) {
+            settlingStillSinceRef.current = nowMs;
+          } else if (
+            nowMs - settlingStillSinceRef.current >= 220 &&
+            nowMs - settlingLastToggleAtRef.current >= 260
+          ) {
+            settlingPausedRef.current = false;
+            settlingStillSinceRef.current = null;
+            settlingLastToggleAtRef.current = nowMs;
+            onSettlingStabilityChange(true);
+          }
+        } else {
+          settlingStillSinceRef.current = null;
         }
       }
     }
@@ -3932,9 +3968,46 @@ function TowerPhysicsContent({
                 ? 'Top'
                 : null;
 
-        return blocks
-          .filter((block) => !block.isRemoved)
-          .map((block) => {
+        const activeBlocks = blocks.filter((block) => !block.isRemoved);
+        const hasOiledTopLayerBlock = activeBlocks.some(
+          (b) => b.layer >= highestLayer && (b.babyOilTurnsRemaining ?? 0) > 0
+        );
+        let assignedFallbackOilBadge = false;
+
+        return activeBlocks.map((block) => {
+          let babyOilVisiblePatches: BabyOilLocalRect[] | undefined;
+          let showBabyOilBadge = true;
+          if ((block.babyOilTurnsRemaining ?? 0) > 0) {
+            const initialZones: BabyOilLocalRect[] =
+              block.babyOilZones && block.babyOilZones.length > 0
+                ? block.babyOilZones
+                : (() => {
+                    const base = getBaseBabyOilLocalRect(block);
+                    return base ? [base] : [];
+                  })();
+            const coveringBlocksAbove = activeBlocks.filter(
+              (other) =>
+                other.id !== block.id &&
+                other.layer > block.layer &&
+                other.id !== dragBlockId &&
+                other.id !== stashedBlockId &&
+                other.id !== pieceOnHandBlockId &&
+                other.id !== thisAintMine?.blockId
+            );
+            babyOilVisiblePatches = clipBabyOilZonesByCoveringBlocks(
+              block,
+              initialZones,
+              coveringBlocksAbove
+            );
+            if (block.layer < highestLayer) {
+              if (!hasOiledTopLayerBlock && !assignedFallbackOilBadge && babyOilVisiblePatches.length > 0) {
+                showBabyOilBadge = true;
+                assignedFallbackOilBadge = true;
+              } else {
+                showBabyOilBadge = false;
+              }
+            }
+          }
           const isHovered =
             status === 'PLAYING' &&
             (isMyTurn || powerUpTargeting === 'SMITE') &&
@@ -4019,6 +4092,8 @@ function TowerPhysicsContent({
                 burningBlockId === block.id || groupEffortBurningIds.has(block.id)
               }
               isTargetingPowerUp={isTargeting}
+              babyOilVisiblePatches={babyOilVisiblePatches}
+              showBabyOilBadge={showBabyOilBadge}
               registerBody={registerBody}
               onPointerOverBlock={handlePointerOver}
               onPointerOutBlock={handlePointerOut}

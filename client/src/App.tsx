@@ -2436,7 +2436,7 @@ export default function App() {
         return;
       }
 
-      if (!onlineRoomState) return;
+      if (!onlineRoomState || onlineRoomState.status !== 'SETTLING') return;
       void supabaseMultiplayer.setSettlingPaused(!isStill);
     },
     [mode, onlineRoomState, scheduleLocalSettlingCompletion]
@@ -2482,6 +2482,7 @@ export default function App() {
                   effect: null,
                   burnTurnsRemaining: null,
                   babyOilTurnsRemaining: inheritedOilTurns,
+                  babyOilZones: null,
                   ...(applySuperglue
                     ? {
                         isGlued: true,
