@@ -34,6 +34,7 @@ import {
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
+  getInheritedBabyOilTurns,
   getValidTopPlacements,
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
@@ -2254,6 +2255,12 @@ export default function App() {
           );
           const applySuperglue = Boolean(prev.superglueArmed);
           const applyBouncy = Boolean(prev.bouncyCastleArmed);
+          const inheritedOilTurns = getInheritedBabyOilTurns(
+            prev.blocks,
+            blockId,
+            targetLayer,
+            supportBlockIds
+          );
           const nextBlocks = prev.blocks.map((b) =>
             b.id === blockId
               ? {
@@ -2264,6 +2271,7 @@ export default function App() {
                   quaternion: finalTransform.quaternion,
                   effect: null,
                   burnTurnsRemaining: null,
+                  babyOilTurnsRemaining: inheritedOilTurns,
                   ...(applySuperglue
                     ? {
                         isGlued: true,

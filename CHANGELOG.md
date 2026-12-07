@@ -1,5 +1,11 @@
 # Timber Stack Changelog
 
+## v1.0.30
+### Baby Oil Rework
+- **🛢️ Per-Block Baby Oil Coating**: Reworked **Baby Oil** so instead of spawning a puddle on top, the bottle coats the top layer of blocks themselves in a glossy, slippery sheen for the duration (2 rounds).
+- **🔁 Inherited Duration on New Top Blocks**: Any new block placed onto or alongside Baby-Oiled top blocks during the duration inherits those blocks' exact remaining Baby Oil duration so all coated blocks dry up together.
+- **✨ Non-Blocking Ability**: Other abilities can now be activated freely while Baby Oil is active.
+
 ## v1.0.29
 ### New Ability ("This ain't mine") & Divine Intervention Fix
 - **🥔 New Ability — This ain't mine** *(own turn, only after pulling a block out)*: Immediately ends your turn and tosses your pulled-out floating block to a **randomly selected opponent** with a **7-second** window to place it down! When the targeted player places the block and it settles, their turn ends as well and play continues with the next player after them.

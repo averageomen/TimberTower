@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Html, RoundedBox, Sparkles } from '@react-three/drei';
+import { RoundedBox, Sparkles } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
@@ -303,8 +303,8 @@ export function PlumpPigeonMesh({
 /**
  * Baby Oil 3D Effect:
  * 1) A glossy pink-capped Baby Oil bottle descends from the sky above the tower
- * 2) Tilts upside down & squeezes a continuous stream + droplets of glistening oil onto the top layer
- * 3) Ascends back up and leaves a wide, glossy, ultra-slippery oil puddle on the top layer for 2 rounds!
+ * 2) Tilts upside down & squeezes a continuous stream + droplets of glistening oil onto the top layer blocks
+ * 3) Ascends back up, leaving the coated top-layer blocks slippery for the duration!
  */
 export function BabyOilEffect3D({
   puddle,
@@ -317,7 +317,6 @@ export function BabyOilEffect3D({
   const bottleBodyRef = useRef<THREE.Group>(null);
   const streamRef = useRef<THREE.Mesh>(null);
   const dropletsGroupRef = useRef<THREE.Group>(null);
-  const puddleGroupRef = useRef<THREE.Group>(null);
   const spawnedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(puddle.id);
 
@@ -422,16 +421,6 @@ export function BabyOilEffect3D({
         });
       }
     }
-
-    // Top-layer glistening oil puddle grows as squirt lands and stays for 2 rounds!
-    if (puddleGroupRef.current) {
-      const growFrac = THREE.MathUtils.clamp((ageSec - 0.78) / 1.35, 0, 1);
-      const easeOut = 1 - Math.pow(1 - growFrac, 2.2);
-      const shimmer = 1 + Math.sin(t * 2.6) * 0.015;
-      puddleGroupRef.current.visible = growFrac > 0.01;
-      puddleGroupRef.current.position.set(0, towerTopY + 0.018, 0);
-      puddleGroupRef.current.scale.set(easeOut * shimmer, 1, easeOut * shimmer);
-    }
   });
 
   return (
@@ -525,75 +514,6 @@ export function BabyOilEffect3D({
             />
           </mesh>
         ))}
-      </group>
-
-      {/* Persistent Glossy Top-Layer Baby Oil Puddle */}
-      <group ref={puddleGroupRef} position={[0, towerTopY + 0.018, 0]} visible={false}>
-        {/* Main glistening puddle covering the top layer */}
-        <mesh rotation={[-Math.PI / 2, 0, 0.25]} scale={[1.12, 0.96, 1]} raycast={() => null}>
-          <circleGeometry args={[2.05, 32]} />
-          <meshStandardMaterial
-            color="#fef9c3"
-            emissive="#fde047"
-            emissiveIntensity={0.24}
-            roughness={0.03}
-            metalness={0.34}
-            transparent
-            opacity={0.74}
-            depthWrite={false}
-          />
-        </mesh>
-        {/* Secondary iridescent pink-pearl oil sheen lobes */}
-        <mesh position={[0.78, 0.004, 0.62]} rotation={[-Math.PI / 2, 0, 0.6]} scale={[1.15, 0.78, 1]} raycast={() => null}>
-          <circleGeometry args={[0.92, 22]} />
-          <meshStandardMaterial
-            color="#fbcfe8"
-            emissive="#f472b6"
-            emissiveIntensity={0.22}
-            roughness={0.02}
-            metalness={0.42}
-            transparent
-            opacity={0.55}
-            depthWrite={false}
-          />
-        </mesh>
-        <mesh position={[-0.86, 0.004, -0.55]} rotation={[-Math.PI / 2, 0, -0.4]} scale={[1.05, 0.85, 1]} raycast={() => null}>
-          <circleGeometry args={[0.88, 22]} />
-          <meshStandardMaterial
-            color="#e0f2fe"
-            emissive="#38bdf8"
-            emissiveIntensity={0.18}
-            roughness={0.02}
-            metalness={0.42}
-            transparent
-            opacity={0.48}
-            depthWrite={false}
-          />
-        </mesh>
-        {/* Gloss specular highlight pools */}
-        <mesh position={[-0.38, 0.007, 0.45]} rotation={[-Math.PI / 2, 0, 0.3]} scale={[1.4, 0.55, 1]} raycast={() => null}>
-          <circleGeometry args={[0.42, 16]} />
-          <meshBasicMaterial color="#ffffff" transparent opacity={0.42} depthWrite={false} />
-        </mesh>
-        <mesh position={[0.52, 0.007, -0.42]} rotation={[-Math.PI / 2, 0, -0.2]} scale={[1.2, 0.5, 1]} raycast={() => null}>
-          <circleGeometry args={[0.32, 16]} />
-          <meshBasicMaterial color="#ffffff" transparent opacity={0.38} depthWrite={false} />
-        </mesh>
-
-        <Sparkles
-          count={20}
-          scale={[4.2, 0.45, 4.2]}
-          position={[0, 0.22, 0]}
-          size={2.6}
-          speed={0.55}
-          color="#fef08a"
-        />
-
-        <Html position={[0, 0.52, 0]} center distanceFactor={16} zIndexRange={[10, 0]}>
-          <div className="pointer-events-none whitespace-nowrap rounded-full border border-pink-300/80 bg-pink-950/90 px-2.5 py-0.5 text-[10px] font-extrabold text-pink-100 shadow-lg">
-            🛢️ BABY OIL SLICK!
-          </div>
-        </Html>
       </group>
     </group>
   );

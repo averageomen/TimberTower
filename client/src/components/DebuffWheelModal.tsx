@@ -65,7 +65,7 @@ const WEDGE_STYLES: Record<
     color: '#be185d',
     stroke: '#fbcfe8',
     shortLabel: 'Baby Oil',
-    effectHint: 'A Baby Oil bottle squirts a slick puddle onto the top layer for 2 rounds!',
+    effectHint: 'Coats the top layer of blocks in slippery Baby Oil for 2 rounds — new top blocks inherit it!',
   },
 };
 

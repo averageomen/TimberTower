@@ -15,6 +15,7 @@ import {
   ChatMessage,
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
+  coatTopLayerWithBabyOil,
   CompactBlockTuple,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
@@ -30,6 +31,7 @@ import {
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
+  getInheritedBabyOilTurns,
   getValidTopPlacements,
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
@@ -935,7 +937,7 @@ class SupabaseRoomController {
       );
     }
     if (babyOilDried) {
-      await this.broadcastSystemChat('🧹 The Baby Oil puddle dried up!', '🧹');
+      await this.broadcastSystemChat('🧹 The Baby Oil wore off!', '🧹');
     }
     const nextPlayer = nextState.players[nextTurnIndex];
     const nextName = nextPlayer?.name ?? 'Next player';
@@ -1593,6 +1595,7 @@ class SupabaseRoomController {
           Boolean(b.isGlued) !== Boolean(local.blocks[i]?.isGlued) ||
           Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy) ||
           Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped) ||
+          (b.babyOilTurnsRemaining ?? 0) !== (local.blocks[i]?.babyOilTurnsRemaining ?? 0) ||
           (b.heavenlyTurnsRemaining ?? 0) !== (local.blocks[i]?.heavenlyTurnsRemaining ?? 0)
       )
     ) {
@@ -2546,6 +2549,13 @@ class SupabaseRoomController {
             .map((b) => b.id)
       : [];
 
+    const inheritedOilTurns = getInheritedBabyOilTurns(
+      this.roomState.blocks,
+      blockId,
+      resolvedLayer,
+      supportBlockIds
+    );
+
     const nextPlayers = this.roomState.players.map((p) =>
       p.id === playerId ? { ...p, score: p.score + 1 } : p
     );
@@ -2561,6 +2571,7 @@ class SupabaseRoomController {
             isRemoved: false,
             effect: null,
             burnTurnsRemaining: null,
+            babyOilTurnsRemaining: inheritedOilTurns,
             isGlued: applyGlue ? true : Boolean(b.isGlued),
             gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
             isBouncy: applyBouncy ? true : Boolean(b.isBouncy),
@@ -3057,14 +3068,27 @@ class SupabaseRoomController {
         1,
         this.roomState.players.filter((p) => !p.eliminated && p.connected).length
       );
+      const durationTurns = aliveCount * BABY_OIL_ROUNDS;
+      const oiledBlocks = coatTopLayerWithBabyOil(
+        this.roomState.blocks,
+        durationTurns,
+        this.roomState.pieceOnHandBlockId
+      );
+      const oiledStable = coatTopLayerWithBabyOil(
+        this.roomState.lastStableBlocks,
+        durationTurns,
+        this.roomState.pieceOnHandBlockId
+      );
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
+        blocks: oiledBlocks,
+        lastStableBlocks: oiledStable,
         babyOilPuddle: {
           id: Date.now() + Math.floor(Math.random() * 1000),
           spawnedAt: this.getServerNow(),
           triggeredBy: me.name,
-          turnsRemaining: aliveCount * BABY_OIL_ROUNDS,
+          turnsRemaining: durationTurns,
           roundsTotal: BABY_OIL_ROUNDS,
         },
         lastEliminatedPlayerId: null,
@@ -3073,7 +3097,7 @@ class SupabaseRoomController {
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BABY_OIL', true);
       await this.broadcastSystemChat(
-        `🛢️ BABY OIL! ${me.name} squirted a slippery oil puddle onto the top layer for ${BABY_OIL_ROUNDS} rounds!`,
+        `🛢️ BABY OIL! ${me.name} coated the top layer in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds — new top blocks inherit the oil!`,
         '🛢️'
       );
       return;
@@ -3874,6 +3898,13 @@ class SupabaseRoomController {
             .map((b) => b.id)
       : [];
 
+    const inheritedOilTurns = getInheritedBabyOilTurns(
+      this.roomState.blocks,
+      blockId,
+      resolvedLayer,
+      supportBlockIds
+    );
+
     const nextPlayers = this.roomState.players.map((p, idx) =>
       idx === this.roomState!.currentTurnIndex ? { ...p, score: p.score + 1 } : p
     );
@@ -3889,6 +3920,7 @@ class SupabaseRoomController {
             isRemoved: false,
             effect: null,
             burnTurnsRemaining: null,
+            babyOilTurnsRemaining: inheritedOilTurns,
             isGlued: applyGlue ? true : Boolean(b.isGlued),
             gluedToBlockIds: applyGlue ? resolvedSupportIds : b.gluedToBlockIds ?? [],
             isBouncy: applyBouncy ? true : Boolean(b.isBouncy),

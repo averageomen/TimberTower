@@ -3322,58 +3322,16 @@ function TowerPhysicsContent({
 
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
     if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
-      // Amplify horizontal slip for blocks resting on the Baby Oil top-layer puddle!
-      if (babyOilPuddle) {
-        const { highestLayer: oiledLayer } = getHighestOccupiedLayer(blocks, pieceOnHandBlockId);
-        const oiledSurfaceY = (oiledLayer + 1) * BLOCK_HEIGHT;
-        for (const other of blocks) {
-          if (
-            other.isRemoved ||
-            dragSessionRef.current?.blockId === other.id ||
-            other.id === dragBlockId ||
-            other.id === stashedBlockId ||
-            other.id === pieceOnHandBlockId ||
-            other.id === thisAintMine?.blockId ||
-            karateFlickRemovedIdsRef.current.has(other.id)
-          ) {
-            continue;
-          }
-          const otherBody = getLiveBody(other.id);
-          if (!otherBody) continue;
-          try {
-            const otherT = otherBody.translation();
-            // Affects newly placed blocks landing on the oiled top layer OR top-layer blocks sitting in the oil
-            if (otherT.y < oiledSurfaceY - BLOCK_HEIGHT * 0.65) continue;
-            const ov = otherBody.linvel();
-            const speed = Math.hypot(ov.x, ov.z);
-            if (speed > 0.18 && speed < 0.72) {
-              otherBody.wakeUp();
-              otherBody.setLinvel({ x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 }, true);
-            } else if (speed <= 0.12 && otherT.y > oiledSurfaceY + 0.05) {
-              const offsetDist = Math.hypot(otherT.x, otherT.z);
-              if (offsetDist > 0.65) {
-                otherBody.wakeUp();
-                const push = 0.006;
-                otherBody.setLinvel(
-                  {
-                    x: ov.x + (otherT.x / offsetDist) * push,
-                    y: ov.y,
-                    z: ov.z + (otherT.z / offsetDist) * push,
-                  },
-                  true
-                );
-              }
-            }
-          } catch {
-            bodyRefs.current.delete(other.id);
-          }
-        }
-      }
-
-      // Amplify horizontal slip for blocks resting on an Ice Block or Pigeon Poop splat
+      // Amplify horizontal slip for blocks resting on an Ice Block, Baby-Oiled block, or Pigeon Poop splat
       for (const iceBlock of blocks) {
-        if (iceBlock.isRemoved || (iceBlock.effect !== 'ICE' && !iceBlock.isPooped)) continue;
+        const isBabyOiledSurface = (iceBlock.babyOilTurnsRemaining ?? 0) > 0;
         const isPoopSurface = Boolean(iceBlock.isPooped);
+        if (
+          iceBlock.isRemoved ||
+          (iceBlock.effect !== 'ICE' && !isPoopSurface && !isBabyOiledSurface)
+        ) {
+          continue;
+        }
         const iceBody = getLiveBody(iceBlock.id);
         if (!iceBody) continue;
         let iceT: { x: number; y: number; z: number };
@@ -3393,6 +3351,10 @@ function TowerPhysicsContent({
             other.id === iceBlock.id ||
             other.isRemoved ||
             dragSessionRef.current?.blockId === other.id ||
+            other.id === dragBlockId ||
+            other.id === stashedBlockId ||
+            other.id === pieceOnHandBlockId ||
+            other.id === thisAintMine?.blockId ||
             karateFlickRemovedIdsRef.current.has(other.id)
           ) {
             continue;
@@ -3413,7 +3375,29 @@ function TowerPhysicsContent({
             if (ox > 0 && oz > 0) {
               const ov = otherBody.linvel();
               const speed = Math.hypot(ov.x, ov.z);
-              if (isPoopSurface) {
+              if (isBabyOiledSurface) {
+                // Slippery Baby Oil coating on the block surface
+                if (speed > 0.18 && speed < 0.72) {
+                  otherBody.wakeUp();
+                  otherBody.setLinvel({ x: ov.x * 1.004, y: ov.y, z: ov.z * 1.004 }, true);
+                } else if (speed <= 0.12) {
+                  const dx = otherT.x - iceT.x;
+                  const dz = otherT.z - iceT.z;
+                  const offsetDist = Math.hypot(dx, dz);
+                  if (offsetDist > 0.65) {
+                    otherBody.wakeUp();
+                    const push = 0.006;
+                    otherBody.setLinvel(
+                      {
+                        x: ov.x + (dx / offsetDist) * push,
+                        y: ov.y,
+                        z: ov.z + (dz / offsetDist) * push,
+                      },
+                      true
+                    );
+                  }
+                }
+              } else if (isPoopSurface) {
                 // Mildly slippery pigeon poop splat: blocks placed sloppily or far off-center glide gently
                 if (speed > 0.2 && speed < 0.68) {
                   otherBody.wakeUp();
@@ -3868,7 +3852,6 @@ function TowerPhysicsContent({
 
           const iceSelPos =
             powerUpTargeting === 'ICE_BLOCK' ? selectedIceBlockIds.indexOf(block.id) + 1 : 0;
-          const isOiledHere = Boolean(babyOilPuddle) && block.layer >= highestLayer;
 
           const isRaptureRisingHere = Boolean(
             raptureState &&
@@ -3907,7 +3890,6 @@ function TowerPhysicsContent({
               isRaptureRising={isRaptureRisingHere}
               isRaptureReady={isRaptureReadyHere}
               iceSelectIndex={iceSelPos}
-              isOiledTopLayer={isOiledHere}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}

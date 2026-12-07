@@ -415,7 +415,8 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Baby Oil',
     emoji: '🛢️',
     iconPath: './icons/baby_oil.png',
-    description: "Squirt a slick oil puddle onto the top layer for 2 rounds (opponent's turn only!)",
+    description:
+      "Coat the top layer of blocks in slippery Baby Oil for 2 rounds — newly placed top blocks inherit the oil! (opponent's turn only!)",
     requiresTarget: false,
   },
   THE_RAPTURE: {
@@ -505,6 +506,7 @@ export interface BlockState {
   gluedToBlockIds?: number[];
   isBouncy?: boolean;
   isPooped?: boolean;
+  babyOilTurnsRemaining?: number | null;
   heavenlyTurnsRemaining?: number | null;
 }
 
@@ -628,9 +630,6 @@ export function getActiveBlockingAbilityLabel(
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
   if (state.divineIntervention) return POWER_UP_META.DIVINE_INTERVENTION.name;
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
-  if (state.babyOilPuddle && state.babyOilPuddle.turnsRemaining > 0) {
-    return POWER_UP_META.BABY_OIL.name;
-  }
   if (state.burningBlock || state.activeTurnBurningHand) {
     return POWER_UP_META.BURNING_HAND.name;
   }
@@ -724,13 +723,17 @@ export function maybeSpawnMysteryBlock(
   );
 }
 
-/** Decrements turn timers on active burning blocks and heavenly blocks each turn. */
+/** Decrements turn timers on active burning, heavenly, and baby-oiled blocks each turn. */
 export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   blocks: BlockState[];
   extinguishedCount: number;
 } {
   const hasTimedEffect = blocks.some(
-    (b) => !b.isRemoved && (b.effect === 'BURN' || (b.heavenlyTurnsRemaining ?? 0) > 0)
+    (b) =>
+      !b.isRemoved &&
+      (b.effect === 'BURN' ||
+        (b.heavenlyTurnsRemaining ?? 0) > 0 ||
+        (b.babyOilTurnsRemaining ?? 0) > 0)
   );
   if (!hasTimedEffect) {
     return { blocks, extinguishedCount: 0 };
@@ -744,6 +747,7 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
         effect: null,
         burnTurnsRemaining: null,
         heavenlyTurnsRemaining: null,
+        babyOilTurnsRemaining: null,
         hasMysteryPowerUp: false,
       };
     }
@@ -764,6 +768,13 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
         heavenlyTurnsRemaining: nextHeaven > 0 ? nextHeaven : null,
       };
     }
+    if ((updated.babyOilTurnsRemaining ?? 0) > 0) {
+      const nextOil = (updated.babyOilTurnsRemaining ?? 1) - 1;
+      updated = {
+        ...updated,
+        babyOilTurnsRemaining: nextOil > 0 ? nextOil : null,
+      };
+    }
     return updated;
   });
 
@@ -773,6 +784,58 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   };
 }
 
+/** Coats all non-removed, non-heavenly blocks on the current top layer with Baby Oil for `durationTurns`. */
+export function coatTopLayerWithBabyOil(
+  blocks: BlockState[],
+  durationTurns: number,
+  excludeBlockId?: number | null
+): BlockState[] {
+  if (durationTurns <= 0) return blocks;
+  const { highestLayer } = getHighestOccupiedLayer(blocks, excludeBlockId);
+  return blocks.map((b) => {
+    if (b.isRemoved || b.id === excludeBlockId) return b;
+    if ((b.heavenlyTurnsRemaining ?? 0) > 0) return b;
+    if (b.layer >= highestLayer) {
+      return {
+        ...b,
+        babyOilTurnsRemaining: Math.max(b.babyOilTurnsRemaining ?? 0, durationTurns),
+      };
+    }
+    return b;
+  });
+}
+
+/**
+ * Computes the Baby Oil duration a newly placed block inherits from oiled blocks it lands on
+ * (or shares the top layer with) so newly stacked top blocks inherit the remaining oil duration.
+ */
+export function getInheritedBabyOilTurns(
+  blocks: BlockState[],
+  placedBlockId: number,
+  resolvedLayer: number,
+  supportBlockIds: readonly number[] = []
+): number | null {
+  const placedBlock = blocks.find((b) => b.id === placedBlockId);
+  if ((placedBlock?.heavenlyTurnsRemaining ?? 0) > 0) return null;
+
+  let maxTurns = 0;
+  const supportSet = new Set(supportBlockIds);
+
+  for (const b of blocks) {
+    if (b.id === placedBlockId || b.isRemoved) continue;
+    const oil = b.babyOilTurnsRemaining ?? 0;
+    if (oil <= 0) continue;
+    const isDirectSupport = supportSet.has(b.id);
+    const isSameTopLayer = b.layer === resolvedLayer;
+    const isLayerBelow = supportSet.size === 0 && b.layer === Math.max(0, resolvedLayer - 1);
+    if (isDirectSupport || isSameTopLayer || isLayerBelow) {
+      if (oil > maxTurns) maxTurns = oil;
+    }
+  }
+
+  return maxTurns > 0 ? maxTurns : null;
+}
+
 export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
   return blocks.map((b) => ({
     ...b,
@@ -780,6 +843,7 @@ export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
     effect: null,
     burnTurnsRemaining: null,
     heavenlyTurnsRemaining: null,
+    babyOilTurnsRemaining: null,
     isHeavy: false,
     isGlued: false,
     gluedToBlockIds: [],
@@ -1355,6 +1419,7 @@ export function rollGroupEffortRound(params: {
       };
       announcements.push(`🕊️ ${player.name}'s wheel dropped a Plump Pigeon onto the top layer!`);
     } else if (debuff === 'BABY_OIL') {
+      nextBlocks = coatTopLayerWithBabyOil(nextBlocks, BABY_OIL_ROUNDS);
       nextBabyOil = {
         id: nowMs + Math.floor(Math.random() * 1000),
         spawnedAt: nowMs + GROUP_EFFORT_WHEEL_DURATION_MS,
@@ -1362,7 +1427,7 @@ export function rollGroupEffortRound(params: {
         turnsRemaining: BABY_OIL_ROUNDS,
         roundsTotal: BABY_OIL_ROUNDS,
       };
-      announcements.push(`🛢️ ${player.name}'s wheel squirted Baby Oil onto the top layer for ${BABY_OIL_ROUNDS} rounds!`);
+      announcements.push(`🛢️ ${player.name}'s wheel coated the top layer in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds!`);
     }
   }
 

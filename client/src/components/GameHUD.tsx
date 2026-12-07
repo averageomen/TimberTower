@@ -652,7 +652,7 @@ export function GameHUD({
                         );
                     return (
                       <span className="animate-pulse rounded-lg border border-pink-400/80 bg-pink-950/90 px-2 py-0.5 text-[10px] font-bold text-pink-100">
-                        🛢️ Baby Oil Slick! ({roundsLeft} {roundsLeft === 1 ? 'round' : 'rounds'} left)
+                        🛢️ Baby Oil Coating! ({roundsLeft} {roundsLeft === 1 ? 'round' : 'rounds'} left)
                       </span>
                     );
                   })()}
