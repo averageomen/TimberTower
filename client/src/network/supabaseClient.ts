@@ -406,10 +406,11 @@ class SupabaseRoomController {
     allowed: boolean;
     minVersion: string;
     currentVersion: string;
+    serverKnown: boolean;
   }> {
     const currentVersion = await this.resolveClientVersion();
     if (!this.client || !this.config.isConfigured) {
-      return { allowed: true, minVersion: currentVersion, currentVersion };
+      return { allowed: true, minVersion: currentVersion, currentVersion, serverKnown: false };
     }
 
     try {
@@ -426,7 +427,7 @@ class SupabaseRoomController {
         if (!allowed) {
           this.callbacks?.onUpdateRequired?.({ minVersion, currentVersion });
         }
-        return { allowed, minVersion, currentVersion };
+        return { allowed, minVersion, currentVersion, serverKnown: Boolean(res.minClientVersion) };
       }
 
       // Fallback if RPC isn't installed yet: check jenga_app_config table directly
@@ -441,13 +442,13 @@ class SupabaseRoomController {
         if (!allowed) {
           this.callbacks?.onUpdateRequired?.({ minVersion: minVer, currentVersion });
         }
-        return { allowed, minVersion: minVer, currentVersion };
+        return { allowed, minVersion: minVer, currentVersion, serverKnown: true };
       }
     } catch {
       // Server write trigger will still enforce version check authoritatively
     }
 
-    return { allowed: true, minVersion: currentVersion, currentVersion };
+    return { allowed: true, minVersion: currentVersion, currentVersion, serverKnown: false };
   }
 
   public initialize(callbacks: SupabaseRoomCallbacks): void {

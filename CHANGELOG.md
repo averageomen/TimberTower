@@ -1,5 +1,10 @@
 # Timber Stack Changelog
 
+## v1.0.33
+### Update Screen & Server Maintenance Flow
+- **🛠️ Servers Offline Pending-Update Screen**: When the Supabase server is already patched for an upcoming version that isn't live on GitHub yet, the update screen now displays **"Servers Offline — Update Incoming"** advising players to check for updates periodically, swaps the download button for a live **"Check for Update"** button, and keeps **Play Offline** (Local Mode) available.
+- **✅ Strict GitHub ↔ Supabase Version Match**: GitHub update downloads and patch notes are now only shown once the published GitHub release version matches the Supabase server version.
+
 ## v1.0.32
 ### Baby Oil Spread, 7-Hop Bouncy Castle & Divine Intervention QoL
 - **🛢️ Baby Oil Coverage Tune**: Removed the far-end block clipping and widened Baby Oil's central top-layer spread (`3.6 × 3.6` out of `4.5 × 4.5`), keeping a dry wood safety rim around the outer tower edges so a single Baby Oil won't slide a well-placed block completely off.

@@ -39,6 +39,7 @@ import {
   APP_VERSION,
   AppUpdateInfo,
   checkForAppUpdate,
+  compareSemver,
   getCurrentAppVersion,
   GITHUB_RELEASES_PAGE,
   ReleasePatchNote,
@@ -601,7 +602,15 @@ export function Lobby({
   const [appVersion, setAppVersion] = useState(APP_VERSION);
   const [checkingUpdate, setCheckingUpdate] = useState(true);
   const [checkingOnlineUpdate, setCheckingOnlineUpdate] = useState(false);
+  const [recheckingUpdate, setRecheckingUpdate] = useState(false);
+  const [recheckStatusMessage, setRecheckStatusMessage] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [serverVersionCheck, setServerVersionCheck] = useState<{
+    allowed: boolean;
+    minVersion: string;
+    currentVersion: string;
+    serverKnown: boolean;
+  } | null>(null);
   const [offlineDismissedUpdate, setOfflineDismissedUpdate] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
@@ -624,17 +633,8 @@ export function Lobby({
       supabaseMultiplayer.checkServerVersion(),
     ]).then(([info, serverCheck]) => {
       if (!active) return;
-      if (!serverCheck.allowed && !info.updateAvailable) {
-        setUpdateInfo({
-          ...info,
-          updateAvailable: true,
-          currentVersion: serverCheck.currentVersion,
-          latestVersion: serverCheck.minVersion,
-          releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
-        });
-      } else {
-        setUpdateInfo(info);
-      }
+      setUpdateInfo(info);
+      setServerVersionCheck(serverCheck);
       setCheckingUpdate(false);
     });
 
@@ -663,15 +663,12 @@ export function Lobby({
     setTab('LOCAL');
     void checkForAppUpdate().then((info) => {
       if (!active) return;
-      setUpdateInfo({
-        ...info,
-        updateAvailable: true,
+      setUpdateInfo(info);
+      setServerVersionCheck({
+        allowed: false,
+        minVersion: serverRequiredUpdate.minVersion,
         currentVersion: serverRequiredUpdate.currentVersion || info.currentVersion,
-        latestVersion:
-          info.updateAvailable && info.latestVersion
-            ? info.latestVersion
-            : serverRequiredUpdate.minVersion,
-        releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
+        serverKnown: true,
       });
     });
     return () => {
@@ -679,25 +676,54 @@ export function Lobby({
     };
   }, [serverRequiredUpdate]);
 
-  const effectiveUpdateInfo: AppUpdateInfo | null = updateInfo?.updateAvailable
-    ? updateInfo
-    : serverRequiredUpdate
-      ? {
-          updateAvailable: true,
-          currentVersion: serverRequiredUpdate.currentVersion,
-          latestVersion: serverRequiredUpdate.minVersion,
-          downloadUrl: updateInfo?.downloadUrl ?? null,
-          releaseNotes: updateInfo?.releaseNotes ?? '',
-          patchNotes: updateInfo?.patchNotes,
-          releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
-          canSelfUpdate: updateInfo?.canSelfUpdate ?? false,
-        }
-      : updateInfo;
+  // Evaluate update gate strictly against Supabase's required version:
+  // - Only show a GitHub download update when GitHub's latest downloadable version MATCHES Supabase's version.
+  // - If Supabase is patched for a newer version that isn't on GitHub yet, show "Servers Offline" + "Check for Update".
+  // - If Supabase still accepts our current version (even if GitHub has a newer release), do NOT show an update yet.
+  const effectiveServerMin =
+    (serverVersionCheck?.serverKnown ? serverVersionCheck.minVersion : null) ??
+    serverRequiredUpdate?.minVersion ??
+    null;
+  const effectiveCurrentVer =
+    serverVersionCheck?.currentVersion ||
+    serverRequiredUpdate?.currentVersion ||
+    updateInfo?.currentVersion ||
+    appVersion;
+  const serverBlocksClient = Boolean(
+    effectiveServerMin &&
+      (serverVersionCheck?.allowed === false ||
+        Boolean(serverRequiredUpdate) ||
+        compareSemver(effectiveServerMin, effectiveCurrentVer) > 0)
+  );
+  const githubVersion = updateInfo?.latestVersion ?? '';
+  const githubMatchesServer = Boolean(
+    effectiveServerMin &&
+      githubVersion &&
+      compareSemver(githubVersion, effectiveServerMin) === 0
+  );
+  const isGithubUpdateReady = Boolean(
+    serverBlocksClient && githubMatchesServer && updateInfo?.updateAvailable
+  );
+  const isServerOfflinePendingUpdate = Boolean(serverBlocksClient && !isGithubUpdateReady);
+  const hasUpdateGate = isGithubUpdateReady || isServerOfflinePendingUpdate;
 
-  const hasUpdateAvailable = Boolean(effectiveUpdateInfo?.updateAvailable);
+  const effectiveUpdateInfo: AppUpdateInfo | null = hasUpdateGate
+    ? {
+        updateAvailable: isGithubUpdateReady,
+        currentVersion: effectiveCurrentVer,
+        latestVersion: effectiveServerMin || githubVersion || effectiveCurrentVer,
+        downloadUrl: isGithubUpdateReady ? updateInfo?.downloadUrl ?? null : null,
+        releaseNotes: isGithubUpdateReady ? updateInfo?.releaseNotes ?? '' : '',
+        patchNotes: isGithubUpdateReady ? updateInfo?.patchNotes : [],
+        releasePageUrl: updateInfo?.releasePageUrl ?? GITHUB_RELEASES_PAGE,
+        canSelfUpdate: Boolean(isGithubUpdateReady && updateInfo?.canSelfUpdate),
+      }
+    : updateInfo;
+
+  const hasUpdateAvailable = hasUpdateGate;
 
   const resolvedPatchNotes: ReleasePatchNote[] = (() => {
-    if (!effectiveUpdateInfo) return [];
+    if (!effectiveUpdateInfo || !isGithubUpdateReady) return [];
     if (effectiveUpdateInfo.patchNotes && effectiveUpdateInfo.patchNotes.length > 0) {
       return effectiveUpdateInfo.patchNotes;
     }
@@ -712,8 +738,54 @@ export function Lobby({
     ];
   })();
 
+  const handleRecheckForUpdate = async () => {
+    if (recheckingUpdate) return;
+    setRecheckingUpdate(true);
+    setRecheckStatusMessage(null);
+    setUpdateError(null);
+    try {
+      const [info, serverCheck] = await Promise.all([
+        checkForAppUpdate(),
+        supabaseMultiplayer.checkServerVersion(),
+      ]);
+      setUpdateInfo(info);
+      setServerVersionCheck(serverCheck);
+      const targetMin = serverCheck.serverKnown
+        ? serverCheck.minVersion
+        : serverRequiredUpdate?.minVersion ?? null;
+      const stillBlocked = Boolean(
+        targetMin &&
+          (!serverCheck.allowed || compareSemver(targetMin, serverCheck.currentVersion) > 0)
+      );
+      const matchesNow = Boolean(
+        targetMin &&
+          info.updateAvailable &&
+          compareSemver(info.latestVersion, targetMin) === 0
+      );
+      if (stillBlocked && !matchesNow) {
+        const timeStr = new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setRecheckStatusMessage(
+          `Checked at ${timeStr} — v${targetMin} is not on GitHub yet. Please check again shortly.`
+        );
+      } else if (!stillBlocked) {
+        setOfflineDismissedUpdate(false);
+      }
+    } finally {
+      setRecheckingUpdate(false);
+    }
+  };
+
   const handleStartUpdate = async () => {
     if (!effectiveUpdateInfo) return;
+    if (isServerOfflinePendingUpdate) {
+      setOfflineDismissedUpdate(false);
+      await handleRecheckForUpdate();
+      return;
+    }
     setOfflineDismissedUpdate(false);
     setUpdateError(null);
     if (!effectiveUpdateInfo.downloadUrl) {
@@ -750,16 +822,13 @@ export function Lobby({
         checkForAppUpdate(),
         supabaseMultiplayer.checkServerVersion(),
       ]);
-      if (info.updateAvailable || !serverCheck.allowed) {
-        setUpdateInfo({
-          ...info,
-          updateAvailable: true,
-          currentVersion: serverCheck.currentVersion || info.currentVersion,
-          latestVersion: info.updateAvailable
-            ? info.latestVersion
-            : serverCheck.minVersion,
-          releasePageUrl: info.releasePageUrl || GITHUB_RELEASES_PAGE,
-        });
+      setUpdateInfo(info);
+      setServerVersionCheck(serverCheck);
+      const needsUpdate =
+        serverCheck.serverKnown &&
+        (!serverCheck.allowed ||
+          compareSemver(serverCheck.minVersion, serverCheck.currentVersion) > 0);
+      if (needsUpdate) {
         setOfflineDismissedUpdate(false);
         setTab('LOCAL');
         return false;
@@ -894,6 +963,68 @@ export function Lobby({
 
         <div className="p-6">
           {hasUpdateAvailable && effectiveUpdateInfo && !offlineDismissedUpdate ? (
+            isServerOfflinePendingUpdate ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-orange-400/45 bg-gradient-to-br from-orange-950/60 to-stone-950/90 p-5 text-center">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-orange-500/20 text-orange-300 ring-1 ring-orange-400/45">
+                    <Server className="h-6 w-6" />
+                  </div>
+                  <h2 className="text-lg font-bold text-orange-50">
+                    Servers Offline — Update Incoming
+                  </h2>
+                  <p className="mt-1 text-xs text-stone-300">
+                    Installed:{' '}
+                    <span className="font-mono text-stone-400">
+                      v{effectiveUpdateInfo.currentVersion}
+                    </span>
+                    {' • '}
+                    Server:{' '}
+                    <span className="font-mono font-semibold text-orange-300">
+                      v{effectiveUpdateInfo.latestVersion}
+                    </span>
+                  </p>
+                  <p className="mt-2.5 text-xs leading-relaxed text-orange-100/85">
+                    The online servers are currently offline while an upcoming update is rolling out
+                    and isn&apos;t available on GitHub yet. Please check for updates periodically —
+                    or play offline in Local Mode while you wait!
+                  </p>
+
+                  {recheckStatusMessage && (
+                    <div className="mt-3 rounded-xl border border-amber-400/35 bg-stone-950/80 px-3 py-2 text-xs text-amber-200/90">
+                      {recheckStatusMessage}
+                    </div>
+                  )}
+
+                  {updateError && (
+                    <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/70 px-3 py-2 text-xs text-red-200">
+                      {updateError}
+                    </div>
+                  )}
+
+                  <div className="mt-5 space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={recheckingUpdate}
+                      onClick={() => void handleRecheckForUpdate()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-orange-500/20 transition hover:brightness-110 disabled:opacity-65"
+                    >
+                      <RefreshCw
+                        className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
+                      />
+                      {recheckingUpdate ? 'Checking for Update...' : 'Check for Update'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePlayOffline}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                    >
+                      <Gamepad2 className="h-4 w-4 text-amber-400" />
+                      Play Offline
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="space-y-4">
               <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-950/60 to-stone-950/90 p-5 text-center">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40">
@@ -1020,6 +1151,7 @@ export function Lobby({
                 )}
               </div>
             </div>
+            )
           ) : checkingUpdate ? (
             <div className="flex flex-col items-center justify-center py-10 text-center">
               <RefreshCw className="h-7 w-7 animate-spin text-amber-400" />
@@ -1220,10 +1352,25 @@ export function Lobby({
                   <button
                     type="button"
                     onClick={() => void handleStartUpdate()}
-                    className="flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-400 to-amber-400 py-2 text-xs font-bold text-stone-950 shadow transition hover:brightness-110"
+                    className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-stone-950 shadow transition hover:brightness-110 ${
+                      isServerOfflinePendingUpdate
+                        ? 'bg-gradient-to-r from-amber-400 to-orange-400'
+                        : 'bg-gradient-to-r from-emerald-400 to-amber-400'
+                    }`}
                   >
-                    <Download className="h-4 w-4" />
-                    Update to v{effectiveUpdateInfo.latestVersion}
+                    {isServerOfflinePendingUpdate ? (
+                      <>
+                        <RefreshCw
+                          className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
+                        />
+                        Check for Update
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-4 w-4" />
+                        Update to v{effectiveUpdateInfo.latestVersion}
+                      </>
+                    )}
                   </button>
                 ) : (
                   <button
