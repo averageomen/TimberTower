@@ -57,7 +57,6 @@ interface GameHUDProps {
   dramaticBanner?: DramaticBannerState | null;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
-  onSelectRowCall: (layer: number) => void;
   onToggleMute: () => void;
   onToggleEmoteMute: () => void;
   onResetCamera: () => void;
@@ -83,7 +82,6 @@ export function GameHUD({
   dramaticBanner = null,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
-  onSelectRowCall,
   onToggleMute,
   onToggleEmoteMute,
   onResetCamera,
@@ -99,7 +97,6 @@ export function GameHUD({
   const [chatInput, setChatInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
-  const [rowPickerOpen, setRowPickerOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
   const [smashOverlayPhase, setSmashOverlayPhase] = useState<'IMPACT' | 'KO' | null>(null);
   const [visibleAbilityNotice, setVisibleAbilityNotice] = useState<AbilityNoticeState | null>(null);
@@ -1282,10 +1279,8 @@ export function GameHUD({
               const needsEmptyGap =
                 (myPowerUp === 'MIRAGE_BLOCK' || myPowerUp === 'MIRAGE_HELL') &&
                 findEmptyGapSlot(roomState.blocks, getActiveMirageBlocks(roomState)) === null;
-              const selectableRows =
-                myPowerUp === 'ROW_CALL' ? getSelectableRowCallLayers(roomState.blocks) : [];
               const needsSelectableRow =
-                myPowerUp === 'ROW_CALL' && selectableRows.length === 0;
+                myPowerUp === 'ROW_CALL' && getSelectableRowCallLayers(roomState.blocks).length === 0;
               const activeBlockingAbility =
                 getActiveBlockingAbilityLabel(roomState, nowMs) ??
                 (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
@@ -1353,28 +1348,6 @@ export function GameHUD({
                       ))}
                     </div>
                   )}
-                  {myPowerUp === 'ROW_CALL' && rowPickerOpen && isMyTurn && roomState.status === 'PLAYING' && (
-                    <div className="max-w-md rounded-2xl border border-purple-400/85 bg-purple-950/95 px-3 py-2.5 shadow-2xl shadow-purple-500/35 backdrop-blur-md">
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-purple-100">
-                        <span>🎯 Pick Exact Row (any except bottom &amp; top):</span>
-                      </div>
-                      <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
-                        {selectableRows.map((layerIdx) => (
-                          <button
-                            key={layerIdx}
-                            type="button"
-                            onClick={() => {
-                              setRowPickerOpen(false);
-                              onSelectRowCall(layerIdx);
-                            }}
-                            className="rounded-lg border border-purple-300/60 bg-purple-600/80 px-2 py-1 text-[11px] font-extrabold text-white transition hover:bg-fuchsia-500"
-                          >
-                            Row {layerIdx + 1}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                   {isHighRisk && (
                     <div className="max-w-sm rounded-xl border border-red-500/70 bg-red-950/90 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md">
                       <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
@@ -1385,7 +1358,7 @@ export function GameHUD({
                   )}
                   <div
                     className={`relative flex items-center gap-3 overflow-hidden rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                      powerUpTargeting || zonePickerOpen || rowPickerOpen
+                      powerUpTargeting || zonePickerOpen
                         ? 'border-violet-400/90 bg-violet-950/90 shadow-violet-500/35'
                         : isSuper
                           ? 'border-purple-400/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/90 to-indigo-950/95 shadow-[0_0_26px_rgba(168,85,247,0.55)]'
@@ -1459,10 +1432,6 @@ export function GameHUD({
                             setZonePickerOpen((prev) => !prev);
                             return;
                           }
-                          if (myPowerUp === 'ROW_CALL') {
-                            setRowPickerOpen((prev) => !prev);
-                            return;
-                          }
                           onTogglePowerUpTargeting();
                         }}
                         title={
@@ -1477,7 +1446,7 @@ export function GameHUD({
                                   : meta.highRiskWarning || `Use ${meta.name}`
                         }
                         className={`relative rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                          powerUpTargeting || zonePickerOpen || rowPickerOpen
+                          powerUpTargeting || zonePickerOpen
                             ? 'bg-red-500/80 text-white hover:bg-red-500'
                             : isSuper
                               ? 'bg-gradient-to-r from-purple-500 via-fuchsia-500 to-violet-500 text-white shadow-lg shadow-purple-500/40 hover:brightness-110'
@@ -1486,7 +1455,7 @@ export function GameHUD({
                                 : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
                         }`}
                       >
-                        {powerUpTargeting || zonePickerOpen || rowPickerOpen
+                        {powerUpTargeting || zonePickerOpen
                           ? 'Cancel'
                           : isHighRisk
                             ? 'Gamble'

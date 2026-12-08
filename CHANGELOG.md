@@ -1,5 +1,17 @@
 # Timber Stack Changelog
 
+## v1.0.41
+### Direct 3D Row Call Targeting, Post-Divine Intervention Rollback Fix & 1:5 Super Chance
+- **🎯 Direct 3D Tower Row Selection for Row Call**:
+  - Replaced the bottom row-button popup menu with direct 3D tower targeting.
+  - Clicking **Use** on **Row Call** enters targeting mode: hovering any valid inner row highlights every block on that row with a live royal-purple preview frame (`★ 🎯 CLICK TO LOCK ROW #X`), and clicking locks that exact row for the next player's turn.
+  - The bottommost and top rows remain unselectable (`not-allowed` cursor).
+- **😇 Fixed Post-Divine Intervention Tower Rollback Bug**:
+  - Fixed a bug where, after a **Divine Intervention** triggered, subsequent turns kept reverting the tower back to its previous `lastStableBlocks` snapshot even when no Divine Intervention was active.
+  - Froze `<RigidBody>` mount transforms in `JengaBlock` so Rapier v2 never silently teleports settled dynamic blocks to stale React props between turns, relaxed `sanitizeStableBlocks` bounds so valid overhanging/leaning towers are saved properly, strictly guarded `towerRestoreVersion` sync transitions, and cleared `divineAscension` cleanly on turn completion.
+- **★ Increased Super Power-Up Upgrade Chance (`1:10` → `1:5`)**:
+  - Raised the default Super Power-Up upgrade chance from **10% (1:10)** to **20% (1:5)** across Standard, Elimination, Super Stack, and Custom Mode's default slider value.
+
 ## v1.0.40
 ### New Super Power-Up ("Inferno"), Distinct 3D Super Visuals, Custom Super Chance Slider & Centered HUD
 - **🔥 New Super Power-Up — Inferno (`BURNING_HAND` → `INFERNO`)**:

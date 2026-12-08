@@ -100,7 +100,7 @@ export interface CustomGameConfig {
   enabledPowerUps: PowerUpType[];
   spawnRate: number; // 0.0 to 1.0 chance per turn
   superPowerUpsEnabled?: boolean; // default true
-  superUpgradeChance?: number; // 0.0 to 1.0 chance when rolling a Super-capable base ability (default 0.1)
+  superUpgradeChance?: number; // 0.0 to 1.0 chance when rolling a Super-capable base ability (default 0.2 = 1:5)
 }
 
 export type ZoneCallTarget = 'BOTTOM' | 'MIDDLE' | 'TOP';
@@ -315,7 +315,7 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
-export const SUPER_UPGRADE_CHANCE = 0.1; // 1:10 chance to upgrade a base power-up into its Super version
+export const SUPER_UPGRADE_CHANCE = 0.2; // 1:5 chance to upgrade a base power-up into its Super version
 
 export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
   SMITE: 'SUPER_SMITE',
@@ -639,8 +639,9 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🎯',
     iconPath: './icons/row_call.png',
     description:
-      'SUPER: Pick one exact row (any except top & bottom) that the next player MUST pull their block from!',
-    requiresTarget: false,
+      'SUPER: Click any inner row on the tower (except bottom & top) — the next player MUST pull from that row!',
+    targetPrompt: 'Click any row on the tower (except bottom & top) to lock it for next turn!',
+    requiresTarget: true,
     isSuper: true,
     baseAbility: 'ZONE_CALL',
   },
@@ -1461,10 +1462,11 @@ export function sanitizeStableBlocks(
 
     const expectedFlatY = BLOCK_HEIGHT / 2 + b.layer * BLOCK_HEIGHT;
     const isUnsafe =
-      Math.abs(x) > 2.65 ||
-      Math.abs(z) > 2.65 ||
-      y < Math.max(0.15, expectedFlatY - 1.2) ||
-      y > expectedFlatY + 1.5;
+      Math.abs(x) > 5.5 ||
+      Math.abs(z) > 5.5 ||
+      y < -0.25 ||
+      (b.layer > 0 && expectedFlatY > 0.7 && y < BLOCK_HEIGHT * 0.45) ||
+      y > expectedFlatY + 4.0;
 
     if (isUnsafe) {
       unsafeCount++;
@@ -1472,7 +1474,7 @@ export function sanitizeStableBlocks(
     return isUnsafe;
   });
 
-  if (unsafeCount > 1 && fallbackSafeBlocks.length > 0) {
+  if (unsafeCount >= 4 && fallbackSafeBlocks.length > 0) {
     return cloneBlocks(fallbackSafeBlocks);
   }
 

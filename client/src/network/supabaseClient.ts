@@ -981,6 +981,7 @@ class SupabaseRoomController {
       babyOilPuddle: nextBabyOil,
       raptureState: null,
       divineIntervention: null,
+      divineAscension: null,
       smiteEffect: null,
       karateSmash: null,
       lawAndOrder: null,
@@ -1163,6 +1164,14 @@ class SupabaseRoomController {
   private applyLocalRoomState(nextState: RoomState): void {
     const prev = this.roomState;
     if (this.isStaleOverGameOver(prev, nextState)) {
+      return;
+    }
+    if (
+      prev &&
+      prev.status !== 'WAITING' &&
+      nextState.status !== 'WAITING' &&
+      (nextState.towerRestoreVersion ?? 1) < (prev.towerRestoreVersion ?? 1)
+    ) {
       return;
     }
     const normalized: RoomState = { ...nextState };
@@ -1602,6 +1611,13 @@ class SupabaseRoomController {
 
   private shouldAdoptDbState(local: RoomState, incoming: RoomState): boolean {
     if (this.isStaleOverGameOver(local, incoming)) return false;
+    if (
+      local.status !== 'WAITING' &&
+      incoming.status !== 'WAITING' &&
+      (incoming.towerRestoreVersion ?? 1) < (local.towerRestoreVersion ?? 1)
+    ) {
+      return false;
+    }
     if ((incoming.towerRestoreVersion ?? 1) > (local.towerRestoreVersion ?? 1)) return true;
     if (incoming.rulesMode !== local.rulesMode) return true;
     if (Boolean(incoming.powerUpsEnabled ?? true) !== Boolean(local.powerUpsEnabled ?? true)) {
@@ -2271,7 +2287,7 @@ class SupabaseRoomController {
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? 'Bounce House started! Every dropped block turns into a bouncy block!'
         : nextState.presetMode === 'SUPER_STACK'
-          ? 'Super Stack started! Only abilities with Super forms are enabled (1:10 Super chance)!'
+          ? 'Super Stack started! Only abilities with Super forms are enabled (1:5 Super chance)!'
           : nextState.rulesMode === 'ELIMINATION'
             ? 'Elimination Tower started! Last builder standing wins!'
             : 'Match started! Pull any block below the top layer.',
@@ -4661,6 +4677,7 @@ class SupabaseRoomController {
       babyOilPuddle: nextBabyOil,
       raptureState: null,
       divineIntervention: null,
+      divineAscension: null,
       smiteEffect: null,
       karateSmash: null,
       lawAndOrder: null,

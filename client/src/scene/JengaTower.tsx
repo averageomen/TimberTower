@@ -27,6 +27,7 @@ import {
   DivineAscensionEffect,
   getBaseBabyOilLocalRect,
   getHighestOccupiedLayer,
+  getSelectableRowCallLayers,
   getValidTopPlacements,
   getZoneCallLayerRange,
   GroupEffortState,
@@ -1350,6 +1351,9 @@ function TowerPhysicsContent({
         onDivineInterventionTriggerRef.current
       ) {
         collapseReportedRef.current = true;
+        if (!divineProtectionActive) {
+          divineInterventionArmedRef.current = false;
+        }
         pendingPlacementRef.current = null;
         if (placementWatchdogRef.current !== null) {
           window.clearTimeout(placementWatchdogRef.current);
@@ -1389,6 +1393,7 @@ function TowerPhysicsContent({
       activeBlockId,
       getLiveBody,
       blocks,
+      divineProtectionActive,
       triggerCollapseOnce,
     ]
   );
@@ -2121,6 +2126,14 @@ function TowerPhysicsContent({
       const hoveredBlock = blocks.find((b) => b.id === blockId);
       const hoverMaterial = getBlockSoundMaterial(hoveredBlock);
       if (powerUpTargeting) {
+        if (powerUpTargeting === 'ROW_CALL') {
+          const validRows = getSelectableRowCallLayers(blocks);
+          const isRowValid = Boolean(hoveredBlock && validRows.includes(hoveredBlock.layer));
+          gl.domElement.style.cursor = isRowValid ? 'crosshair' : 'not-allowed';
+          soundEngine.playHover(isRowValid, hoverMaterial);
+          if (isMyTurn) onHoverBlock(isRowValid ? blockId : null);
+          return;
+        }
         gl.domElement.style.cursor = 'crosshair';
         soundEngine.playHover(true, hoverMaterial);
         if (isMyTurn) onHoverBlock(blockId);
@@ -2178,6 +2191,18 @@ function TowerPhysicsContent({
         raptureState?.blockId !== blockId;
 
       if (powerUpTargeting) {
+        if (powerUpTargeting === 'ROW_CALL') {
+          if (!clickedBlock || clickedBlock.isRemoved) return;
+          const validRows = getSelectableRowCallLayers(blocks);
+          if (!validRows.includes(clickedBlock.layer)) {
+            soundEngine.playHover(false, clickedMaterial);
+            return;
+          }
+          soundEngine.unlock();
+          gl.domElement.style.cursor = 'auto';
+          onApplyPowerUp(blockId);
+          return;
+        }
         if (isProtectedHeavenly) {
           soundEngine.unlock();
           onHeavenlyDisallow?.(blockId);
@@ -4420,6 +4445,18 @@ function TowerPhysicsContent({
         <RowCallHighlight3D layer={activeRowCall} />
       )}
 
+      {powerUpTargeting === 'ROW_CALL' &&
+        status === 'PLAYING' &&
+        isMyTurn &&
+        hoveredBlockId !== null &&
+        (() => {
+          const hoveredBlk = blocks.find((b) => b.id === hoveredBlockId && !b.isRemoved);
+          if (!hoveredBlk) return null;
+          const validRows = getSelectableRowCallLayers(blocks);
+          if (!validRows.includes(hoveredBlk.layer)) return null;
+          return <RowCallHighlight3D layer={hoveredBlk.layer} isPreview />;
+        })()}
+
       {divineAscension && (status === 'PLAYING' || status === 'SETTLING') && (
         <DivineAscension3D
           key={`ascend-${divineAscension.id}`}
@@ -4530,6 +4567,17 @@ function TowerPhysicsContent({
                 ? 'Top'
                 : null;
 
+        const selectableRowCallSet =
+          powerUpTargeting === 'ROW_CALL' && status === 'PLAYING' && isMyTurn
+            ? new Set(getSelectableRowCallLayers(blocks))
+            : null;
+        const hoveredRowCallLayer =
+          selectableRowCallSet && hoveredBlockId !== null
+            ? (() => {
+                const hb = blocks.find((b) => b.id === hoveredBlockId && !b.isRemoved);
+                return hb && selectableRowCallSet.has(hb.layer) ? hb.layer : null;
+              })()
+            : null;
         const activeBlocks = blocks.filter((block) => !block.isRemoved);
         const hasOiledTopLayerBlock = activeBlocks.some(
           (b) => b.layer >= highestLayer && (b.babyOilTurnsRemaining ?? 0) > 0
@@ -4598,15 +4646,16 @@ function TowerPhysicsContent({
             block.id !== stashedBlockId;
 
           const isRowCallTargetHere =
-            hasSelectableInRowCall &&
-            status === 'PLAYING' &&
-            block.layer === activeRowCall &&
-            !block.isGlued &&
-            (block.heavenlyTurnsRemaining ?? 0) <= 0 &&
-            (block.infernoTurnsRemaining ?? 0) <= 0 &&
-            block.id !== activeBlockId &&
-            block.id !== dragBlockId &&
-            block.id !== stashedBlockId;
+            (hoveredRowCallLayer !== null && block.layer === hoveredRowCallLayer) ||
+            (hasSelectableInRowCall &&
+              status === 'PLAYING' &&
+              block.layer === activeRowCall &&
+              !block.isGlued &&
+              (block.heavenlyTurnsRemaining ?? 0) <= 0 &&
+              (block.infernoTurnsRemaining ?? 0) <= 0 &&
+              block.id !== activeBlockId &&
+              block.id !== dragBlockId &&
+              block.id !== stashedBlockId);
 
           const isLockedByZone =
             isLockedByRowCall ||

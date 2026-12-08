@@ -312,6 +312,7 @@ export default function App() {
   const localSettlingTimeoutRef = useRef<number | null>(null);
   const localBurnTimeoutRef = useRef<number | null>(null);
   const reactionTimeoutsRef = useRef<number[]>([]);
+  const prevOnlineRoomRef = useRef<RoomState | null>(null);
   const prevTurnMarkerRef = useRef<string | null>(null);
   const lastExplosionAtRef = useRef<string | null>(null);
   const prevMovesStateRef = useRef<{
@@ -383,21 +384,21 @@ export default function App() {
         setMySocketId(clientId);
       },
       onRoomState: (nextState) => {
-        setOnlineRoomState((prev) => {
-          const isFreshMatch =
-            nextState.blocksMovedCount === 0 &&
-            nextState.status === 'PLAYING' &&
-            (!prev || prev.status !== 'PLAYING' || prev.blocksMovedCount > 0);
-          const isTowerRestored = Boolean(
-            prev &&
-              (nextState.towerRestoreVersion ?? 1) !== (prev.towerRestoreVersion ?? 1)
-          );
-          if (isFreshMatch || isTowerRestored) {
-            remotePhysicsFrames.current.clear();
-            setMatchResetVersion((v) => v + 1);
-          }
-          return nextState;
-        });
+        const prev = prevOnlineRoomRef.current;
+        prevOnlineRoomRef.current = nextState;
+        const isFreshMatch =
+          nextState.blocksMovedCount === 0 &&
+          nextState.status === 'PLAYING' &&
+          (!prev || prev.status !== 'PLAYING' || prev.blocksMovedCount > 0);
+        const isTowerRestored = Boolean(
+          prev &&
+            (nextState.towerRestoreVersion ?? 1) > (prev.towerRestoreVersion ?? 1)
+        );
+        if (isFreshMatch || isTowerRestored) {
+          remotePhysicsFrames.current.clear();
+          setMatchResetVersion((v) => v + 1);
+        }
+        setOnlineRoomState(nextState);
         setRemoteHoveredBlockId(null);
         if (nextState.activeBlockId === null) {
           setRemoteGrabbedBlockId(null);
@@ -468,6 +469,7 @@ export default function App() {
   const handleSaveSupabaseConfig = useCallback((url: string, anonKey: string) => {
     setLobbyError(null);
     setServerRequiredUpdate(null);
+    prevOnlineRoomRef.current = null;
     setOnlineRoomState(null);
     setChatMessages([]);
     remotePhysicsFrames.current.clear();
@@ -857,6 +859,7 @@ export default function App() {
 
   const handleLeaveOnlineRoom = () => {
     void supabaseMultiplayer.leaveRoom();
+    prevOnlineRoomRef.current = null;
     setOnlineRoomState(null);
     setChatMessages([]);
     remotePhysicsFrames.current.clear();
@@ -913,7 +916,7 @@ export default function App() {
             : presetMode === 'BOUNCE_HOUSE'
               ? `🏰 Bounce House started with ${playerNames.join(', ')}! Every dropped block turns into a bouncy block!`
               : presetMode === 'SUPER_STACK'
-                ? `⚡ Super Stack started with ${playerNames.join(', ')}! Only abilities with Super forms are enabled (1:10 Super chance)!`
+                ? `⚡ Super Stack started with ${playerNames.join(', ')}! Only abilities with Super forms are enabled (1:5 Super chance)!`
                 : rulesMode === 'ELIMINATION'
                   ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
                   : `${modeLabel} started with ${playerNames.join(', ')}!`,
@@ -2718,6 +2721,7 @@ export default function App() {
           mirageHellMist: null,
           raptureState: null,
           divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
+          divineAscension: continueSamePlayer ? prev.divineAscension ?? null : null,
           smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
           karateSmash: null,
           lawAndOrder: null,
@@ -3110,6 +3114,7 @@ export default function App() {
             mirageHellMist: null,
             raptureState: null,
             divineIntervention: null,
+            divineAscension: null,
             smiteEffect: null,
             thisAintMine: null,
             easyExtractActive: false,
@@ -3574,13 +3579,6 @@ export default function App() {
     [handleApplyPowerUp]
   );
 
-  const handleSelectRowCall = useCallback(
-    (layer: number) => {
-      handleApplyPowerUp(undefined, { rowCall: layer });
-    },
-    [handleApplyPowerUp]
-  );
-
   const handlePigeonPoopBlock = useCallback(
     (blockId: number) => {
       if (mode === 'LOCAL') {
@@ -3692,6 +3690,18 @@ export default function App() {
         };
       }
     ) => {
+      if (powerUpTargeting === 'ROW_CALL') {
+        if (!activeRoomState || activeRoomState.status !== 'PLAYING') return;
+        const clicked = activeRoomState.blocks.find((b) => b.id === blockId && !b.isRemoved);
+        if (!clicked) return;
+        const validRows = getSelectableRowCallLayers(activeRoomState.blocks);
+        if (!validRows.includes(clicked.layer)) {
+          soundEngine.playHover(false, 'WOOD');
+          return;
+        }
+        handleApplyPowerUp(undefined, { rowCall: clicked.layer });
+        return;
+      }
       if (activeRoomState) {
         const clicked = activeRoomState.blocks.find((b) => b.id === blockId);
         if ((clicked?.heavenlyTurnsRemaining ?? 0) > 0) {
@@ -3856,7 +3866,6 @@ export default function App() {
           floatingBlockId={floatingBlockId}
           dramaticBanner={activeDramaticBanner}
           onSelectZoneCall={handleSelectZoneCall}
-          onSelectRowCall={handleSelectRowCall}
           onTogglePowerUpTargeting={() => {
             const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
             const myPlayer =

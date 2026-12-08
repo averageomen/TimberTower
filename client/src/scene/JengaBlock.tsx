@@ -86,6 +86,20 @@ export function JengaBlock({
   const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const visualGroupRef = useRef<THREE.Group | null>(null);
   const localBodyRef = useRef<RapierRigidBody | null>(null);
+  // Freeze initial mount transform so @react-three/rapier's useUpdateRigidBodyOptions never
+  // teleports an already-live dynamic block back to stale React state between turns;
+  // full tower restores remount JengaBlock via matchResetVersion.
+  const initialPosRef = useRef<[number, number, number]>([
+    block.position[0],
+    block.position[1],
+    block.position[2],
+  ]);
+  const initialQuatRef = useRef<[number, number, number, number]>([
+    block.quaternion[0],
+    block.quaternion[1],
+    block.quaternion[2],
+    block.quaternion[3],
+  ]);
 
   const isIceBlock = block.effect === 'ICE';
   const isBurnBlock = block.effect === 'BURN' || isBurningActive;
@@ -360,8 +374,8 @@ export function JengaBlock({
           ? 'dynamic'
           : 'kinematicPosition'
       }
-      position={block.position}
-      quaternion={block.quaternion}
+      position={initialPosRef.current}
+      quaternion={initialQuatRef.current}
       colliders={false}
       mass={1}
       friction={

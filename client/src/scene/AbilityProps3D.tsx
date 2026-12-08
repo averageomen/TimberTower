@@ -821,7 +821,13 @@ export function DivineProtectionAura3D({ towerTopY }: { towerTopY: number }) {
  * Row Call (SUPER version of Zone Call) 3D Holographic Target Lock:
  * Wraps the exact locked row in a pulsing neon royal-purple laser perimeter frame + corner brackets!
  */
-export function RowCallHighlight3D({ layer }: { layer: number }) {
+export function RowCallHighlight3D({
+  layer,
+  isPreview = false,
+}: {
+  layer: number;
+  isPreview?: boolean;
+}) {
   const frameRef = useRef<THREE.Group>(null);
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const yCenter = layer * BLOCK_HEIGHT + BLOCK_HEIGHT / 2;
@@ -897,7 +903,7 @@ export function RowCallHighlight3D({ layer }: { layer: number }) {
 
       <Html position={[half + 0.55, 0.12, half + 0.55]} center distanceFactor={16} zIndexRange={[12, 0]}>
         <div className="pointer-events-none whitespace-nowrap rounded-full border border-purple-300/90 bg-purple-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-purple-100 shadow-lg shadow-purple-500/50">
-          ★ 🎯 ROW #{layer + 1} ONLY
+          {isPreview ? `★ 🎯 CLICK TO LOCK ROW #${layer + 1}` : `★ 🎯 ROW #${layer + 1} ONLY`}
         </div>
       </Html>
     </group>

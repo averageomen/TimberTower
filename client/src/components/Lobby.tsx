@@ -274,7 +274,7 @@ const GAME_MODE_CARDS: Array<{
   {
     id: 'SUPER_STACK',
     title: '⚡ Super Stack',
-    subtitle: 'Only Super-capable abilities (1:10)',
+    subtitle: 'Only Super-capable abilities (1:5)',
     accent: 'border-purple-400/85 bg-purple-500/25 text-purple-100',
   },
   {
@@ -393,7 +393,7 @@ function GameModePanel({
 
   const spawnPct = Math.round((customConfig.spawnRate ?? 0.45) * 100);
   const customSupersEnabled = customConfig.superPowerUpsEnabled !== false;
-  const customSuperChancePct = Math.round((customConfig.superUpgradeChance ?? 0.1) * 100);
+  const customSuperChancePct = Math.round((customConfig.superUpgradeChance ?? 0.2) * 100);
 
   return (
     <div className="space-y-2.5 rounded-xl border border-stone-800 bg-stone-950/60 p-3">
@@ -476,7 +476,7 @@ function GameModePanel({
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
               <span>★ Super Power-Ups</span>
               <span className="rounded bg-purple-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-purple-200">
-                1:10 Chance
+                1:5 Chance
               </span>
             </div>
             <div className="text-[10px] text-purple-200/70">
@@ -509,11 +509,11 @@ function GameModePanel({
           <div className="flex items-center justify-between">
             <span className="font-bold text-purple-200">⚡ Super Stack Pool</span>
             <span className="rounded bg-purple-500/30 px-1.5 py-0.5 text-[9.5px] font-bold text-purple-100">
-              1:10 Super Upgrade
+              1:5 Super Upgrade
             </span>
           </div>
           <p className="mt-1 text-[10px] text-purple-200/75">
-            Only abilities with Super versions can spawn — base abilities remain active with a 1:10 chance to turn Super:
+            Only abilities with Super versions can spawn — base abilities remain active with a 1:5 chance to turn Super:
           </p>
           <div className="mt-1.5 flex flex-wrap gap-1">
             {SUPER_STACK_POWER_UPS.map((basePw) => {
@@ -556,7 +556,7 @@ function GameModePanel({
                   <span>★ Super Power-Ups</span>
                   {customSupersEnabled && (
                     <span className="rounded bg-purple-500/30 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-purple-100">
-                      {customSuperChancePct === 10 ? '10% (1:10)' : `${customSuperChancePct}%`}
+                      {customSuperChancePct === 20 ? '20% (1:5)' : `${customSuperChancePct}%`}
                     </span>
                   )}
                 </div>
@@ -605,7 +605,7 @@ function GameModePanel({
                   max={100}
                   step={5}
                   disabled={!editable}
-                  value={Math.max(5, Math.min(100, customSuperChancePct || 10))}
+                  value={Math.max(5, Math.min(100, customSuperChancePct || 20))}
                   onChange={(e) =>
                     onChangeCustomConfig({
                       ...customConfig,
