@@ -22,7 +22,8 @@ export type GlobalSoundEvent =
   | { type: 'BLINK_TELEPORT' }
   | { type: 'BOUNCY_BOUNCE' }
   | { type: 'PIGEON_POOP' }
-  | { type: 'HEAVENLY_DISALLOW' };
+  | { type: 'HEAVENLY_DISALLOW' }
+  | { type: 'SMASH_KO' };
 
 type SoundKey =
   | 'wood_tap'
@@ -52,6 +53,7 @@ type SoundKey =
   | 'meme_blink_place'
   | 'meme_smoke_screen'
   | 'meme_karate_flick'
+  | 'meme_smash_ko'
   | 'meme_speedrun_wager'
   | 'meme_loosest_ping'
   | 'meme_shim'
@@ -66,6 +68,7 @@ type SoundKey =
   | 'meme_divine_intervention'
   | 'meme_smite'
   | 'meme_this_aint_mine'
+  | 'meme_law_and_order'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -181,7 +184,11 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
   },
   meme_karate_flick: {
     local: './sounds/meme_karate_flick.mp3',
-    remote: 'https://www.myinstants.com/media/sounds/hiyah.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/finishing-hit-super-smash-bros-ultimate.mp3',
+  },
+  meme_smash_ko: {
+    local: './sounds/meme_smash_ko.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/super-smash-bros-ultimate-blast-zone.mp3',
   },
   meme_speedrun_wager: {
     local: './sounds/meme_speedrun_wager.mp3',
@@ -239,6 +246,10 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_this_aint_mine.mp3',
     remote: 'https://www.myinstants.com/media/sounds/yeet-sound-effect.mp3',
   },
+  meme_law_and_order: {
+    local: './sounds/meme_law_and_order.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/dun_dun_1.mp3',
+  },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
     remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
@@ -281,7 +292,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   MIRAGE_BLOCK: { key: 'meme_mirage_spawn', volume: 0.56, maxDur: 2.6 },
   BLINK_PLACE: { key: 'meme_blink_place', volume: 0.64, maxDur: 1.5 },
   SMOKE_SCREEN: { key: 'meme_smoke_screen', volume: 0.56, maxDur: 2.8 },
-  KARATE_FLICK: { key: 'meme_karate_flick', volume: 0.64, maxDur: 2.2 },
+  KARATE_FLICK: { key: 'meme_karate_flick', volume: 0.86, maxDur: 3.2 },
   SPEEDRUN_WAGER: { key: 'meme_speedrun_wager', volume: 0.62, maxDur: 3.2 },
   LOOSEST_PING: { key: 'meme_loosest_ping', volume: 0.85, maxDur: 3.4 },
   SHIM: { key: 'meme_shim', volume: 0.66, maxDur: 1.8 },
@@ -295,6 +306,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   DIVINE_INTERVENTION: { key: 'meme_divine_intervention', volume: 0.74, maxDur: 3.2 },
   SMITE: { key: 'meme_smite', volume: 0.78, maxDur: 2.6 },
   THIS_AINT_MINE: { key: 'meme_this_aint_mine', volume: 0.78, maxDur: 2.4 },
+  LAW_AND_ORDER: { key: 'meme_law_and_order', volume: 0.85, maxDur: 2.6 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -425,6 +437,9 @@ class SoundEngine {
         break;
       case 'HEAVENLY_DISALLOW':
         this.playHeavenlyDisallow(false);
+        break;
+      case 'SMASH_KO':
+        this.playSmashKo(false);
         break;
     }
   }
@@ -1192,6 +1207,14 @@ class SoundEngine {
     }
     if (this.muted) return;
     this.playBuffer('heavenly_disallow', 0.88, 1.0, 0, 2.6);
+  }
+
+  public playSmashKo(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'SMASH_KO' });
+    }
+    if (this.muted) return;
+    this.playBuffer('meme_smash_ko', 0.88, 1.0, 0, 2.8);
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {

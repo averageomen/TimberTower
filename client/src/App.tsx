@@ -12,6 +12,7 @@ import { JengaTower } from './scene/JengaTower';
 import {
   advanceBurningBlocksOnTurn,
   ALL_POWER_UPS,
+  applyLawAndOrderMovesToBlocks,
   BlockState,
   BURN_DURATION_MS,
   BURN_MAX_TURNS,
@@ -19,6 +20,7 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   CompactBlockTuple,
+  computeLawAndOrderAlignment,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -43,6 +45,10 @@ import {
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
+  KARATE_SMASH_FLIGHT_MS,
+  KARATE_SMASH_IMPACT_MS,
+  KARATE_SMASH_KO_MS,
+  LAW_AND_ORDER_DURATION_MS,
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   pickDivineReplacementSlot,
@@ -90,6 +96,8 @@ const CLEAR_LOCAL_ABILITIES = {
   divineIntervention: null,
   divineAscension: null,
   smiteEffect: null,
+  karateSmash: null,
+  lawAndOrder: null,
   thisAintMine: null,
   dramaticBanner: null,
   nextTurnLeadBlock: false,
@@ -1307,6 +1315,12 @@ export default function App() {
         zoneCall?: ZoneCallTarget;
         shimWedge?: Omit<ShimWedgeState, 'id'>;
         iceBlockIds?: number[];
+        karateSmash?: {
+          origin: Vec3;
+          quaternion: Quat;
+          launchDir: Vec3;
+          blastPos: Vec3;
+        };
       }
     ) => {
       setPowerUpTargeting(null);
@@ -2035,6 +2049,40 @@ export default function App() {
           return;
         }
 
+        if (powerUp === 'LAW_AND_ORDER') {
+          if (localRoomState.activeBlockId !== null) return;
+          const now = Date.now();
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            const moves = computeLawAndOrderAlignment(
+              prev.blocks,
+              latestLocalSimTransformsRef.current
+            );
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              shimWedges: [],
+              lawAndOrder: {
+                id: now + Math.floor(Math.random() * 1000),
+                startedAt: now,
+                durationMs: LAW_AND_ORDER_DURATION_MS,
+                triggeredByName: activePlayer?.name ?? 'Player',
+                moves,
+              },
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('LAW_AND_ORDER', false);
+          pushSystemMsg(
+            `⚖️ DUN-DUN! ${activePlayer?.name ?? 'Player'} activated Law & Order — holographically realigning every block in the tower!`,
+            '⚖️'
+          );
+          return;
+        }
+
         if (powerUp === 'DIVINE_INTERVENTION') {
           if (localRoomState.activeBlockId !== null) return;
           setLocalRoomState((prev) => {
@@ -2126,6 +2174,15 @@ export default function App() {
             handleHeavenlyDisallow(blockId);
             return;
           }
+          const smashGeo = options?.karateSmash;
+          const fallbackOrigin: Vec3 = [...flickTarget.position];
+          const fallbackLaunchDir: Vec3 = [0.76, 0.56, -0.33];
+          const fallbackBlastPos: Vec3 = [
+            fallbackOrigin[0] + fallbackLaunchDir[0] * 16,
+            Math.max(fallbackOrigin[1] + 6.8, 12),
+            fallbackOrigin[2] + fallbackLaunchDir[2] * 16,
+          ];
+          const now = Date.now();
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
             return {
@@ -2134,13 +2191,26 @@ export default function App() {
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
               activeBlockId: blockId,
+              karateSmash: {
+                id: now + Math.floor(Math.random() * 1000),
+                blockId,
+                origin: smashGeo ? [...smashGeo.origin] : fallbackOrigin,
+                quaternion: smashGeo ? [...smashGeo.quaternion] : [...flickTarget.quaternion],
+                launchDir: smashGeo ? [...smashGeo.launchDir] : fallbackLaunchDir,
+                blastPos: smashGeo ? [...smashGeo.blastPos] : fallbackBlastPos,
+                startedAt: now,
+                impactDurationMs: KARATE_SMASH_IMPACT_MS,
+                flightDurationMs: KARATE_SMASH_FLIGHT_MS,
+                koDurationMs: KARATE_SMASH_KO_MS,
+                triggeredByName: activePlayer?.name ?? 'Player',
+              },
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
           });
           soundEngine.playAbility('KARATE_FLICK', false);
           pushSystemMsg(
-            `🥋 HI-YAH! ${activePlayer?.name ?? 'Player'} unleashed a Karate Flick on Block #${blockId + 1}!`,
+            `🥋 FINAL SMASH! ${activePlayer?.name ?? 'Player'} unleashed a Smash Bros Karate Kick on Block #${blockId + 1}!`,
             '🥋'
           );
           return;
@@ -2377,6 +2447,8 @@ export default function App() {
           raptureState: null,
           divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
           smiteEffect: continueSamePlayer ? prev.smiteEffect ?? null : null,
+          karateSmash: null,
+          lawAndOrder: null,
           thisAintMine: null,
           easyExtractActive: false,
           blinkPlaceArmed: false,
@@ -2694,6 +2766,35 @@ export default function App() {
     },
     [mode, onlineRoomState, scheduleLocalSettlingCompletion]
   );
+
+  const handleLawAndOrderComplete = useCallback(() => {
+    if (mode === 'LOCAL') {
+      setLocalRoomState((prev) => {
+        if (!prev || prev.status !== 'PLAYING' || !prev.lawAndOrder) return prev;
+        const aligned = applyLawAndOrderMovesToBlocks(prev.blocks, prev.lawAndOrder.moves);
+        latestLocalSimTransformsRef.current.clear();
+        for (const b of aligned) {
+          if (!b.isRemoved) {
+            latestLocalSimTransformsRef.current.set(b.id, {
+              position: [...b.position],
+              quaternion: [...b.quaternion],
+            });
+          }
+        }
+        return {
+          ...prev,
+          lawAndOrder: null,
+          shimWedges: [],
+          blocks: cloneBlocks(aligned),
+          lastStableBlocks: cloneBlocks(aligned),
+        };
+      });
+      return;
+    }
+
+    if (!onlineRoomState) return;
+    void supabaseMultiplayer.completeLawAndOrder();
+  }, [mode, onlineRoomState]);
 
   const handleBlinkPlaceFallback = useCallback(
     (blockId: number) => {
@@ -3280,7 +3381,17 @@ export default function App() {
   }, [powerUpTargeting, selectedIceBlockIds.length]);
 
   const handleTargetPowerUpBlock = useCallback(
-    (blockId: number) => {
+    (
+      blockId: number,
+      options?: {
+        karateSmash?: {
+          origin: Vec3;
+          quaternion: Quat;
+          launchDir: Vec3;
+          blastPos: Vec3;
+        };
+      }
+    ) => {
       if (activeRoomState) {
         const clicked = activeRoomState.blocks.find((b) => b.id === blockId);
         if ((clicked?.heavenlyTurnsRemaining ?? 0) > 0) {
@@ -3315,7 +3426,7 @@ export default function App() {
         }
         return;
       }
-      handleApplyPowerUp(blockId);
+      handleApplyPowerUp(blockId, options);
     },
     [
       powerUpTargeting,
@@ -3364,6 +3475,8 @@ export default function App() {
             divineInterventionArmed={Boolean(activeRoomState?.divineIntervention)}
             divineAscension={activeRoomState?.divineAscension ?? null}
             smiteEffect={activeRoomState?.smiteEffect ?? null}
+            karateSmash={activeRoomState?.karateSmash ?? null}
+            lawAndOrder={activeRoomState?.lawAndOrder ?? null}
             thisAintMine={activeRoomState?.thisAintMine ?? null}
             mirageBlocks={getActiveMirageBlocks(activeRoomState)}
             remoteHoveredBlockId={remoteHoveredBlockId}
@@ -3385,6 +3498,7 @@ export default function App() {
             onFloatingBlockChange={setFloatingBlockId}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}
             onKarateFlickComplete={handleKarateFlickComplete}
+            onLawAndOrderComplete={handleLawAndOrderComplete}
             onCoopDragStream={handleCoopDragStream}
             onCoopPlaceRequest={handleCoopPlaceRequest}
             onCoopPlayerPlaced={handleCoopPlayerPlaced}
@@ -3475,6 +3589,7 @@ export default function App() {
                 pw === 'SHIM' ||
                 pw === 'PIECE_ON_HAND' ||
                 pw === 'THE_RAPTURE' ||
+                pw === 'LAW_AND_ORDER' ||
                 (pw === 'DIVINE_INTERVENTION' && isMyTurn)) &&
               effectiveActiveBlockId !== null
             ) {

@@ -29,6 +29,9 @@ interface JengaBlockProps {
   isThisAintMineWaiting?: boolean;
   isRaptureRising?: boolean;
   isRaptureReady?: boolean;
+  isKarateImpactFrozen?: boolean;
+  isKarateLaunched?: boolean;
+  isLawAndOrderAligning?: boolean;
   iceSelectIndex?: number;
   isHovered: boolean;
   isRemoteHovered: boolean;
@@ -57,6 +60,9 @@ export function JengaBlock({
   isThisAintMineWaiting = false,
   isRaptureRising = false,
   isRaptureReady = false,
+  isKarateImpactFrozen = false,
+  isKarateLaunched = false,
+  isLawAndOrderAligning = false,
   iceSelectIndex = 0,
   isHovered,
   isRemoteHovered,
@@ -76,6 +82,7 @@ export function JengaBlock({
   const maps = useMemo(() => getBlockWoodMaps(block.id % 6), [block.id]);
   const baseTint = useMemo(() => getBlockTintColor(block.id), [block.id]);
   const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const visualGroupRef = useRef<THREE.Group | null>(null);
   const localBodyRef = useRef<RapierRigidBody | null>(null);
 
   const isIceBlock = block.effect === 'ICE';
@@ -250,9 +257,44 @@ export function JengaBlock({
   }
 
   useFrame(({ clock }) => {
+    const vGroup = visualGroupRef.current;
+    if (vGroup) {
+      if (isKarateImpactFrozen) {
+        const t = clock.elapsedTime;
+        // High-frequency Smash Bros Ultimate hitstop tremble!
+        vGroup.position.set(
+          Math.sin(t * 145) * 0.085,
+          Math.cos(t * 168) * 0.055,
+          Math.sin(t * 191 + 1.1) * 0.085
+        );
+        vGroup.rotation.set(
+          Math.sin(t * 130) * 0.035,
+          Math.cos(t * 115) * 0.035,
+          Math.sin(t * 155) * 0.04
+        );
+      } else if (
+        vGroup.position.x !== 0 ||
+        vGroup.position.y !== 0 ||
+        vGroup.position.z !== 0
+      ) {
+        vGroup.position.set(0, 0, 0);
+        vGroup.rotation.set(0, 0, 0);
+      }
+    }
+
     const mat = materialRef.current;
     if (!mat) return;
-    if (isBurningActive || isThisAintMineWaiting) {
+    if (isKarateImpactFrozen) {
+      const flash = Math.sin(clock.elapsedTime * 52) > 0;
+      mat.color.set(flash ? '#ffffff' : '#ff2244');
+      mat.emissive.set(flash ? '#ff1e42' : '#dc2626');
+      mat.emissiveIntensity = flash ? 1.85 : 1.15;
+    } else if (isLawAndOrderAligning) {
+      const scanWave = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 10 + block.layer * 0.65);
+      mat.color.set('#a5f3fc');
+      mat.emissive.set('#06b6d4');
+      mat.emissiveIntensity = 0.42 + 0.55 * scanWave;
+    } else if (isBurningActive || isThisAintMineWaiting) {
       const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * (isThisAintMineWaiting ? 4.5 : 2));
       mat.color.set(isThisAintMineWaiting ? '#fdba74' : '#ff4520');
       mat.emissive.set(isThisAintMineWaiting ? '#ea580c' : '#ff0000');
@@ -282,30 +324,45 @@ export function JengaBlock({
     <RigidBody
       ref={handleBodyRef}
       name={`jenga-block-${block.id}`}
-      type={isDynamic && !isRaptureRising ? 'dynamic' : 'kinematicPosition'}
+      type={
+        isDynamic &&
+        !isRaptureRising &&
+        !isKarateImpactFrozen &&
+        !isKarateLaunched &&
+        !isLawAndOrderAligning
+          ? 'dynamic'
+          : 'kinematicPosition'
+      }
       position={block.position}
       quaternion={block.quaternion}
       colliders={false}
       mass={1}
       friction={
-        isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.22 : isGlued ? 1.4 : 0.65
+        isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.28 : isGlued ? 1.4 : 0.65
       }
       restitution={isBouncy ? 0.92 : 0.05}
-      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : useLowerOilFriction ? 0.22 : 0.45}
-      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : useLowerOilFriction ? 0.42 : 0.65}
-      canSleep={!isIceBlock && !isRaptureRising}
+      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : useLowerOilFriction ? 0.3 : 0.45}
+      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : useLowerOilFriction ? 0.48 : 0.65}
+      canSleep={
+        !isIceBlock &&
+        !isRaptureRising &&
+        !isKarateImpactFrozen &&
+        !isKarateLaunched &&
+        !isLawAndOrderAligning
+      }
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
     >
       <CuboidCollider
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
-        sensor={isRaptureRising}
+        sensor={isRaptureRising || isKarateLaunched}
         friction={
-          isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.22 : isGlued ? 1.4 : 0.65
+          isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.28 : isGlued ? 1.4 : 0.65
         }
         restitution={isBouncy ? 0.92 : 0.05}
       />
 
+      <group ref={visualGroupRef} visible={!isKarateLaunched}>
       <RoundedBox
         args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
         radius={0.04}
@@ -633,6 +690,20 @@ export function JengaBlock({
         </>
       )}
 
+      {/* Cyan holographic blueprint wireframe overlay during Law & Order tower realignment */}
+      {isLawAndOrderAligning && (
+        <mesh raycast={() => null}>
+          <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, BLOCK_LENGTH + 0.035]} />
+          <meshBasicMaterial
+            color="#67e8f9"
+            wireframe
+            transparent
+            opacity={0.72}
+            depthWrite={false}
+          />
+        </mesh>
+      )}
+
       {isIllegalHover && !isTargetingPowerUp && (
         <Html position={[0, 0.75, 0]} center distanceFactor={14} zIndexRange={[20, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded-lg border border-red-400/60 bg-red-950/95 px-2.5 py-1 text-xs font-semibold text-red-100 shadow-lg backdrop-blur">
@@ -646,6 +717,7 @@ export function JengaBlock({
           </div>
         </Html>
       )}
+      </group>
     </RigidBody>
   );
 }

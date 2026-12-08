@@ -31,6 +31,10 @@ import {
   getZoneCallLayerRange,
   GroupEffortState,
   isBlockSelectable,
+  KARATE_SMASH_FLIGHT_MS,
+  KARATE_SMASH_IMPACT_MS,
+  KarateSmashState,
+  LawAndOrderState,
   MirageBlockState,
   PigeonLandingState,
   PlacementSlot,
@@ -50,6 +54,8 @@ import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 import {
   BabyOilEffect3D,
   DivineAscension3D,
+  KarateSmashEffect3D,
+  LawAndOrderEffect3D,
   PlumpPigeonMesh,
   RaptureBeam3D,
   ShimWedgeMesh,
@@ -85,6 +91,8 @@ interface JengaTowerProps {
   divineInterventionArmed?: boolean;
   divineAscension?: DivineAscensionEffect | null;
   smiteEffect?: SmiteEffectState | null;
+  karateSmash?: KarateSmashState | null;
+  lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
@@ -98,7 +106,17 @@ interface JengaTowerProps {
   onGrabBlock: (blockId: number, committed: boolean) => void;
   onGrabMirageBlock: () => void;
   onBlockClearedTower: () => void;
-  onApplyPowerUp: (blockId: number) => void;
+  onApplyPowerUp: (
+    blockId: number,
+    options?: {
+      karateSmash?: {
+        origin: Vec3;
+        quaternion: Quat;
+        launchDir: Vec3;
+        blastPos: Vec3;
+      };
+    }
+  ) => void;
   onApplyShim?: (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => void;
   onPigeonPoopBlock?: (blockId: number) => void;
   onHeavenlyDisallow?: (blockId: number) => void;
@@ -109,6 +127,7 @@ interface JengaTowerProps {
   onFloatingBlockChange?: (blockId: number | null) => void;
   onBlinkPlaceFallback: (blockId: number) => void;
   onKarateFlickComplete: (blockId: number) => void;
+  onLawAndOrderComplete?: () => void;
   onCoopDragStream?: (payload: RemoteCoopDragPayload) => void;
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
   onCoopPlayerPlaced?: (
@@ -600,6 +619,8 @@ function TowerPhysicsContent({
   divineInterventionArmed = false,
   divineAscension = null,
   smiteEffect = null,
+  karateSmash = null,
+  lawAndOrder = null,
   thisAintMine = null,
   mirageBlocks,
   remoteHoveredBlockId,
@@ -621,6 +642,7 @@ function TowerPhysicsContent({
   onFloatingBlockChange,
   onBlinkPlaceFallback,
   onKarateFlickComplete,
+  onLawAndOrderComplete,
   onCoopDragStream,
   onCoopPlaceRequest,
   onCoopPlayerPlaced,
@@ -678,12 +700,26 @@ function TowerPhysicsContent({
       quat: THREE.Quaternion;
     }>;
   } | null>(null);
-  const karateFlickRef = useRef<{
-    blockId: number;
-    startedAt: number;
+  const [karateLaunchedSmashId, setKarateLaunchedSmashId] = useState<number | null>(null);
+  const [karateCameraLocked, setKarateCameraLocked] = useState(false);
+  const karateCamRef = useRef<{
+    smashId: number;
+    startedPerf: number;
+    savedCamPos: THREE.Vector3;
+    savedTarget: THREE.Vector3;
+    zoomCamPos: THREE.Vector3;
+    zoomTarget: THREE.Vector3;
+    releasedCollision: boolean;
+    cameraReleased: boolean;
+    koPlayed: boolean;
     completed: boolean;
   } | null>(null);
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
+  const lawAndOrderAnimRef = useRef<{
+    id: number;
+    startedPerf: number;
+    completed: boolean;
+  } | null>(null);
   const lastCoopDragSentAtRef = useRef<number>(0);
   const bouncyBounceCooldownRef = useRef<Map<number, { lastAt: number; hops: number }>>(new Map());
   const settlingEnteredAtRef = useRef<number>(0);
@@ -824,8 +860,11 @@ function TowerPhysicsContent({
     hostCoopClearanceRef.current.clear();
     remoteCoopDragsRef?.current.clear();
     if (pendingCoopReleasesRef) pendingCoopReleasesRef.current.length = 0;
-    karateFlickRef.current = null;
+    karateCamRef.current = null;
     karateFlickRemovedIdsRef.current.clear();
+    lawAndOrderAnimRef.current = null;
+    setKarateLaunchedSmashId(null);
+    setKarateCameraLocked(false);
     setDragBlockId(null);
     setStashedBlockId(null);
     setRaptureReadyId(null);
@@ -1253,12 +1292,13 @@ function TowerPhysicsContent({
   const canInteractBlock = useCallback(
     (blockId: number) => {
       if (!canActLocally) return false;
+      if (lawAndOrder) return false;
       if (pendingPlacementRef.current !== null) return false;
       if (groupEffortLockedByOthers.has(blockId)) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
       return isBlockSelectable(blocks, blockId, activeZoneCall);
     },
-    [canActLocally, groupEffortLockedByOthers, activeBlockId, blocks, activeZoneCall]
+    [canActLocally, lawAndOrder, groupEffortLockedByOthers, activeBlockId, blocks, activeZoneCall]
   );
 
   const triggerCollapseOnce = useCallback(() => {
@@ -2076,9 +2116,27 @@ function TowerPhysicsContent({
     [gl.domElement, onHoverBlock]
   );
 
+  const isGameOverForKarate = status === 'GAME_OVER';
+  useEffect(() => {
+    if (!karateSmash || isGameOverForKarate) {
+      if (karateCamRef.current && !karateCamRef.current.cameraReleased && controlsRef.current) {
+        camera.position.copy(karateCamRef.current.savedCamPos);
+        controlsRef.current.target.copy(karateCamRef.current.savedTarget);
+        controlsRef.current.update();
+      }
+      karateCamRef.current = null;
+      setKarateLaunchedSmashId(null);
+      setKarateCameraLocked(false);
+      return;
+    }
+    setKarateLaunchedSmashId(null);
+    setKarateCameraLocked(true);
+  }, [karateSmash?.id, isGameOverForKarate, camera]);
+
   const handlePointerDown = useCallback(
     (blockId: number, e: ThreeEvent<PointerEvent>) => {
       if (e.button !== 0) return;
+      if (lawAndOrder) return;
       const isOffTurnSmite = powerUpTargeting === 'SMITE' && status === 'PLAYING';
       if (!canActLocally && !isOffTurnSmite) return;
 
@@ -2191,43 +2249,32 @@ function TowerPhysicsContent({
           soundEngine.stopSlide();
           gl.domElement.style.cursor = 'auto';
 
-          // Compute outward horizontal longitudinal strike direction
+          // Compute origin + diagonal upward-outward launch vector & visible blast-zone KO position
           const ft = flickBody.translation();
           const fr = flickBody.rotation();
-          const fQuat = new THREE.Quaternion(fr.x, fr.y, fr.z, fr.w);
-          const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(fQuat).normalize();
-          const camDir = new THREE.Vector3(ft.x - camera.position.x, 0, ft.z - camera.position.z);
-          if (axis.dot(camDir) < 0) axis.negate();
+          const origin: Vec3 = [ft.x, ft.y, ft.z];
+          const quaternion: Quat = [fr.x, fr.y, fr.z, fr.w];
 
-          // High-velocity horizontal Karate Flick strike!
-          flickBody.wakeUp();
-          flickBody.setLinvel(
-            { x: axis.x * 34, y: 0.45, z: axis.z * 34 },
-            true
-          );
-          flickBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          const camAway = new THREE.Vector3(ft.x - camera.position.x, 0, ft.z - camera.position.z);
+          if (camAway.lengthSq() < 1e-4) camAway.set(0, 0, -1);
+          camAway.normalize();
+          const camRight = new THREE.Vector3(-camAway.z, 0, camAway.x).normalize();
+          const sideSign = ft.x * camRight.x + ft.z * camRight.z >= 0 ? 1 : -1;
+          const launchVec = new THREE.Vector3(
+            camRight.x * (0.86 * sideSign) + camAway.x * 0.51,
+            0.62,
+            camRight.z * (0.86 * sideSign) + camAway.z * 0.51
+          ).normalize();
 
-          // Mild shockwave shudder on immediate neighboring layers
-          const flickLayer = clickedBlock?.layer ?? 0;
-          for (const other of blocks) {
-            if (other.id === blockId || other.isRemoved) continue;
-            if (Math.abs(other.layer - flickLayer) > 1) continue;
-            const ob = getLiveBody(other.id);
-            if (!ob) continue;
-            try {
-              ob.wakeUp();
-              ob.applyImpulse(
-                {
-                  x: axis.x * (0.22 + Math.random() * 0.14),
-                  y: 0.03,
-                  z: axis.z * (0.22 + Math.random() * 0.14),
-                },
-                true
-              );
-            } catch {
-              bodyRefs.current.delete(other.id);
-            }
-          }
+          // Keep blastPos high beside/behind the upper tower so the giant Smash KO explosion is
+          // dramatically visible whenever any player is looking at the Jenga tower!
+          const horizDist = 14.5;
+          const horizLen = Math.hypot(launchVec.x, launchVec.z) || 1;
+          const blastPos: Vec3 = [
+            ft.x + (launchVec.x / horizLen) * horizDist,
+            Math.max(ft.y + 6.8, towerTopY + 2.4),
+            ft.z + (launchVec.z / horizLen) * horizDist,
+          ];
 
           dragSessionRef.current = null;
           stashedOrientationRef.current = null;
@@ -2235,12 +2282,14 @@ function TowerPhysicsContent({
           setStashedBlockId(null);
           setOrbitEnabled(true);
           karateFlickRemovedIdsRef.current.add(blockId);
-          karateFlickRef.current = {
-            blockId,
-            startedAt: performance.now(),
-            completed: false,
-          };
-          onApplyPowerUp(blockId);
+          onApplyPowerUp(blockId, {
+            karateSmash: {
+              origin,
+              quaternion,
+              launchDir: [launchVec.x, launchVec.y, launchVec.z],
+              blastPos,
+            },
+          });
           return;
         }
 
@@ -2449,7 +2498,8 @@ function TowerPhysicsContent({
         raptureState?.blockId === blockId ||
         thisAintMine?.blockId === blockId ||
         groupEffortPieceOnHandIds.has(blockId) ||
-        karateFlickRef.current?.blockId === blockId ||
+        Boolean(lawAndOrder) ||
+        karateSmash?.blockId === blockId ||
         karateFlickRemovedIdsRef.current.has(blockId) ||
         (pendingPlacementRef.current?.isBlink &&
           pendingPlacementRef.current.blockId === blockId)
@@ -3229,25 +3279,185 @@ function TowerPhysicsContent({
       }
     }
 
-    // 1a. Complete Karate Flick once tower survives the 850ms shockwave
-    const activeFlick = karateFlickRef.current;
-    if (
-      isLocalSimulator &&
-      status === 'PLAYING' &&
-      activeFlick &&
-      !activeFlick.completed &&
-      !collapseReportedRef.current
-    ) {
-      if (performance.now() - activeFlick.startedAt >= 850) {
-        activeFlick.completed = true;
-        const flickedId = activeFlick.blockId;
-        karateFlickRef.current = null;
-        karateFlickRemovedIdsRef.current.add(flickedId);
+    // 1a. Reworked Karate Flick (Super Smash Bros. Ultimate):
+    // 0..1.5s: Zoom camera in on the struck block for ALL players + hitstop freeze!
+    // 1.5s:    Block loses collision immediately, launches diagonally out, camera smoothly returns!
+    // 2.15s:   Blast-Zone KO explosion + sound + brief KO camera rumble!
+    // 2.47s:   Active simulator commits block removal & enters SETTLING (KO beam finishes fading out).
+    if (karateSmash && status !== 'GAME_OVER') {
+      const nowMs = performance.now();
+      let camState = karateCamRef.current;
+      if (!camState || camState.smashId !== karateSmash.id) {
+        const originVec = new THREE.Vector3(
+          karateSmash.origin[0],
+          karateSmash.origin[1],
+          karateSmash.origin[2]
+        );
+        const savedCamPos = camera.position.clone();
+        const savedTarget = controlsRef.current
+          ? controlsRef.current.target.clone()
+          : new THREE.Vector3(0, Math.max(3, towerTopY * 0.5), 0);
+        const viewDir = savedCamPos.clone().sub(originVec);
+        if (viewDir.lengthSq() < 0.01) viewDir.set(0.6, 0.25, 0.8);
+        viewDir.y *= 0.35;
+        viewDir.normalize();
+        const zoomCamPos = originVec
+          .clone()
+          .addScaledVector(viewDir, 5.2)
+          .add(new THREE.Vector3(0, 0.35, 0));
+        if (zoomCamPos.y < 1.1) zoomCamPos.y = 1.1;
 
-        // Detach any Superglue impulse joints referencing the removed block before React unmounts its RigidBody
-        for (const [key, joint] of glueJointsRef.current.entries()) {
-          const [aStr, bStr] = key.split('-');
-          if (Number(aStr) === flickedId || Number(bStr) === flickedId) {
+        camState = {
+          smashId: karateSmash.id,
+          startedPerf: nowMs,
+          savedCamPos,
+          savedTarget,
+          zoomCamPos,
+          zoomTarget: originVec,
+          releasedCollision: false,
+          cameraReleased: false,
+          koPlayed: false,
+          completed: false,
+        };
+        karateCamRef.current = camState;
+      }
+
+      const elapsedMs = nowMs - camState.startedPerf;
+      const impactMs = karateSmash.impactDurationMs || KARATE_SMASH_IMPACT_MS;
+      const flightMs = karateSmash.flightDurationMs || KARATE_SMASH_FLIGHT_MS;
+      const launchEndMs = impactMs + flightMs;
+      const returnDurationMs = 540;
+
+      if (elapsedMs < impactMs) {
+        // Phase 1: Dramatic zoomed-in Smash Ultimate impact frame + hitstop micro-shake
+        const zoomAlpha = 1 - Math.exp(-24 * delta);
+        camera.position.lerp(camState.zoomCamPos, zoomAlpha);
+        const shakeAmp = elapsedMs < 380 ? 0.14 : 0.042;
+        const sx = Math.sin(nowMs * 0.095) * shakeAmp;
+        const sy = Math.cos(nowMs * 0.123) * (shakeAmp * 0.7);
+        const sz = Math.sin(nowMs * 0.111 + 1.4) * shakeAmp;
+        camera.lookAt(
+          camState.zoomTarget.x + sx,
+          camState.zoomTarget.y + sy,
+          camState.zoomTarget.z + sz
+        );
+      } else {
+        // Phase 2: Release collision on the struck block immediately at 1.5s!
+        if (!camState.releasedCollision) {
+          camState.releasedCollision = true;
+          setKarateLaunchedSmashId(karateSmash.id);
+          karateFlickRemovedIdsRef.current.add(karateSmash.blockId);
+
+          if (isLocalSimulator) {
+            const flickedId = karateSmash.blockId;
+            // Detach any Superglue impulse joints referencing the launched block
+            for (const [key, joint] of glueJointsRef.current.entries()) {
+              const [aStr, bStr] = key.split('-');
+              if (Number(aStr) === flickedId || Number(bStr) === flickedId) {
+                try {
+                  world.removeImpulseJoint(joint, true);
+                } catch {
+                  // Ignore already-removed joints
+                }
+                glueJointsRef.current.delete(key);
+              }
+            }
+            // Move the sensor body safely out of the tower so it has zero physical interference
+            const flickedBody = getLiveBody(flickedId);
+            if (flickedBody) {
+              try {
+                flickedBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
+                flickedBody.setAngvel({ x: 0, y: 0, z: 0 }, false);
+                flickedBody.setNextKinematicTranslation({ x: 0, y: -60, z: 0 });
+              } catch {
+                // Ignore already-disposed body
+              }
+            }
+            // Wake immediate neighbors so the tower reacts naturally to losing this block
+            const flickedBlock = blocks.find((b) => b.id === flickedId);
+            const flickLayer = flickedBlock?.layer ?? 0;
+            for (const other of blocks) {
+              if (other.id === flickedId || other.isRemoved) continue;
+              if (Math.abs(other.layer - flickLayer) > 2) continue;
+              const ob = getLiveBody(other.id);
+              if (ob) {
+                try {
+                  ob.wakeUp();
+                } catch {
+                  bodyRefs.current.delete(other.id);
+                }
+              }
+            }
+          }
+        }
+
+        // Smooth camera pull-back to each player's saved tower view
+        if (!camState.cameraReleased) {
+          const retT = Math.min(1, (elapsedMs - impactMs) / returnDurationMs);
+          const ease = 1 - Math.pow(1 - retT, 3);
+          camera.position.lerpVectors(camState.zoomCamPos, camState.savedCamPos, ease);
+          tempVecA.lerpVectors(camState.zoomTarget, camState.savedTarget, ease);
+          camera.lookAt(tempVecA);
+          if (retT >= 1) {
+            camState.cameraReleased = true;
+            camera.position.copy(camState.savedCamPos);
+            if (controlsRef.current) {
+              controlsRef.current.target.copy(camState.savedTarget);
+              controlsRef.current.update();
+            }
+            setKarateCameraLocked(false);
+          }
+        }
+
+        // Phase 3: Blast-Zone KO explosion SFX + juicy camera rumble
+        if (!camState.koPlayed && elapsedMs >= launchEndMs) {
+          camState.koPlayed = true;
+          soundEngine.playSmashKo(false);
+        }
+        if (elapsedMs >= launchEndMs && elapsedMs < launchEndMs + 240 && controlsRef.current) {
+          const koFade = 1 - (elapsedMs - launchEndMs) / 240;
+          const rumble = 0.22 * koFade;
+          camera.position.x = camState.savedCamPos.x + Math.sin(nowMs * 0.14) * rumble;
+          camera.position.y = camState.savedCamPos.y + Math.cos(nowMs * 0.17) * rumble;
+        } else if (
+          camState.cameraReleased &&
+          elapsedMs >= launchEndMs + 240 &&
+          elapsedMs < launchEndMs + 300
+        ) {
+          camera.position.copy(camState.savedCamPos);
+        }
+
+        // Commit removal & enter SETTLING once the block is out and KO blast has erupted
+        if (
+          isLocalSimulator &&
+          status === 'PLAYING' &&
+          !camState.completed &&
+          !collapseReportedRef.current &&
+          elapsedMs >= launchEndMs + 320
+        ) {
+          camState.completed = true;
+          const flickedId = karateSmash.blockId;
+          bodyRefs.current.delete(flickedId);
+          onKarateFlickComplete(flickedId);
+        }
+      }
+    }
+
+    // 1a-ii. Law & Order Holographic Tower Realignment:
+    // Smoothly sweeps blocks from bottom to top into flush aligned layer slots on ALL clients.
+    if (lawAndOrder && status === 'PLAYING') {
+      const nowMs = performance.now();
+      let anim = lawAndOrderAnimRef.current;
+      if (!anim || anim.id !== lawAndOrder.id) {
+        anim = {
+          id: lawAndOrder.id,
+          startedPerf: nowMs,
+          completed: false,
+        };
+        lawAndOrderAnimRef.current = anim;
+        // Detach any Superglue impulse joints during kinematic realignment so they rebuild cleanly
+        if (isLocalSimulator) {
+          for (const [key, joint] of glueJointsRef.current.entries()) {
             try {
               world.removeImpulseJoint(joint, true);
             } catch {
@@ -3256,19 +3466,69 @@ function TowerPhysicsContent({
             glueJointsRef.current.delete(key);
           }
         }
-        // Stop the flicked body cleanly before React unmounts its RigidBody so it cannot fire mid-unmount CCD collisions
-        const flickedBody = getLiveBody(flickedId);
-        if (flickedBody) {
+      }
+
+      const elapsedMs = nowMs - anim.startedPerf;
+      const durationMs = lawAndOrder.durationMs || 2200;
+      const u = Math.min(1, elapsedMs / Math.max(1, durationMs));
+      let maxLayer = 1;
+      for (const m of lawAndOrder.moves) {
+        if (m.toLayer > maxLayer) maxLayer = m.toLayer;
+      }
+
+      for (const m of lawAndOrder.moves) {
+        const body = getLiveBody(m.blockId);
+        if (!body) continue;
+        const layerFrac = m.toLayer / maxLayer;
+        const startU = layerFrac * 0.42;
+        const endU = Math.min(0.86, startU + 0.36);
+        const localT = THREE.MathUtils.clamp((u - startU) / Math.max(0.01, endU - startU), 0, 1);
+        const ease =
+          localT < 0.5
+            ? 4 * localT * localT * localT
+            : 1 - Math.pow(-2 * localT + 2, 3) / 2;
+
+        const px = m.fromPos[0] + (m.toPos[0] - m.fromPos[0]) * ease;
+        const py = m.fromPos[1] + (m.toPos[1] - m.fromPos[1]) * ease;
+        const pz = m.fromPos[2] + (m.toPos[2] - m.fromPos[2]) * ease;
+        tempQuatA.set(m.fromQuat[0], m.fromQuat[1], m.fromQuat[2], m.fromQuat[3]);
+        tempQuatB.set(m.toQuat[0], m.toQuat[1], m.toQuat[2], m.toQuat[3]);
+        tempQuatA.slerp(tempQuatB, ease);
+
+        try {
+          body.setNextKinematicTranslation({ x: px, y: py, z: pz });
+          body.setNextKinematicRotation({
+            x: tempQuatA.x,
+            y: tempQuatA.y,
+            z: tempQuatA.z,
+            w: tempQuatA.w,
+          });
+        } catch {
+          bodyRefs.current.delete(m.blockId);
+        }
+      }
+
+      if (u >= 1 && !anim.completed) {
+        anim.completed = true;
+        spawnProtectionUntilRef.current = performance.now() + 650;
+        for (const m of lawAndOrder.moves) {
+          const body = getLiveBody(m.blockId);
+          if (!body) continue;
           try {
-            flickedBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
-            flickedBody.setAngvel({ x: 0, y: 0, z: 0 }, false);
+            body.setTranslation({ x: m.toPos[0], y: m.toPos[1], z: m.toPos[2] }, true);
+            body.setRotation(
+              { x: m.toQuat[0], y: m.toQuat[1], z: m.toQuat[2], w: m.toQuat[3] },
+              true
+            );
+            body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+            body.setAngvel({ x: 0, y: 0, z: 0 }, false);
           } catch {
-            // Ignore already-disposed body
+            bodyRefs.current.delete(m.blockId);
           }
         }
-        // Detach from bodyRefs immediately so no subsequent useFrame reads a disposed WASM handle
-        bodyRefs.current.delete(flickedId);
-        onKarateFlickComplete(flickedId);
+        if (isLocalSimulator) {
+          onLawAndOrderComplete?.();
+        }
       }
     }
 
@@ -3405,7 +3665,7 @@ function TowerPhysicsContent({
     }
 
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
-    if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
+    if (isLocalSimulator && !lawAndOrder && performance.now() > spawnProtectionUntilRef.current) {
       // Amplify horizontal slip for blocks resting on an Ice Block, Baby-Oiled block, or Pigeon Poop splat
       const oilContactsByOther = new Map<
         number,
@@ -3578,8 +3838,8 @@ function TowerPhysicsContent({
         }
       }
 
-      // Apply aggregated per-block Baby Oil slip: real downhill sliding on tilted oiled blocks,
-      // smooth kinetic oil glide when dropped with momentum, and gentle off-center creep.
+      // Apply aggregated per-block Baby Oil slip: real downhill sliding on tilted oiled blocks
+      // and viscous kinetic oil glide (blocks visibly slow down and settle on flat Baby Oil).
       if (oilContactsByOther.size > 0) {
         const oilDt = Math.min(delta, 1 / 30);
         for (const [otherId, contact] of oilContactsByOther) {
@@ -3591,44 +3851,34 @@ function TowerPhysicsContent({
             const avgNx = contact.sumNx / contact.count;
             const avgNz = contact.sumNz / contact.count;
             const slopeMag = Math.hypot(avgNx, avgNz);
-            // Combined wood-on-oil Rapier friction that must be counteracted for true slippery sliding
-            const muRapier = contact.hasPartialZone ? 0.65 : 0.435;
+            // Combined wood-on-oil Rapier friction (0.28 oil vs 0.65 wood = 0.465; underlayer = 0.65)
+            const muRapier = contact.hasPartialZone ? 0.65 : 0.465;
             let changed = false;
 
-            // 1. Real downhill gravity slide whenever the oiled surface underneath is tilted (> ~1°)
-            if (slopeMag > 0.018) {
+            // 1. Real downhill gravity slide whenever the oiled surface underneath is visibly tilted (> ~1.7°)
+            if (slopeMag > 0.03) {
               const dirX = avgNx / slopeMag;
               const dirZ = avgNz / slopeMag;
-              const ramp = THREE.MathUtils.clamp((slopeMag - 0.018) / 0.014, 0, 1);
+              const ramp = THREE.MathUtils.clamp((slopeMag - 0.03) / 0.03, 0, 1);
               const downhillDv =
-                (muRapier * 9.81 * 0.96 * ramp + 9.81 * slopeMag * 1.35) * oilDt;
+                (muRapier * 9.81 * 0.8 * ramp + 9.81 * slopeMag * 1.15) * oilDt;
               nvx += dirX * downhillDv;
               nvz += dirZ * downhillDv;
               changed = true;
             }
 
-            // 2. Kinetic oil glide: counteract ~82% of wood-on-oil friction while sliding so blocks glide smoothly
-            if (speed > 0.08 && speed < 2.2) {
-              const glideDv = Math.min(speed * 0.45, muRapier * 9.81 * 0.82 * oilDt);
+            // 2. Viscous kinetic oil glide: counteract ~52% of wood-on-oil friction while moving so blocks
+            // glide noticeably farther than dry wood, yet still have real oil friction to slow down & stop.
+            if (speed > 0.12 && speed < 2.0) {
+              const glideDv = Math.min(speed * 0.28, muRapier * 9.81 * 0.52 * oilDt);
               nvx += (ov.x / speed) * glideDv;
               nvz += (ov.z / speed) * glideDv;
               changed = true;
-            } else if (slopeMag <= 0.018 && speed <= 0.08) {
-              // 3. Very off-center placement on a flat oiled block gently slips outward toward the dry rim
-              const dx = contact.otherX - contact.sumSupX / contact.count;
-              const dz = contact.otherZ - contact.sumSupZ / contact.count;
-              const offsetDist = Math.hypot(dx, dz);
-              if (offsetDist > 0.85) {
-                const driftDv = (muRapier * 9.81 * 0.92 + 0.45) * oilDt;
-                nvx += (dx / offsetDist) * driftDv;
-                nvz += (dz / offsetDist) * driftDv;
-                changed = true;
-              }
             }
 
             if (changed) {
               const newSpeed = Math.hypot(nvx, nvz);
-              const maxOilSpeed = 2.4;
+              const maxOilSpeed = 2.0;
               if (newSpeed > maxOilSpeed) {
                 const scale = maxOilSpeed / newSpeed;
                 nvx *= scale;
@@ -3673,7 +3923,7 @@ function TowerPhysicsContent({
           block.id === thisAintMine?.blockId ||
           groupEffortPieceOnHandIds.has(block.id) ||
           heldByRemoteCoop ||
-          karateFlickRef.current?.blockId === block.id ||
+          karateSmash?.blockId === block.id ||
           karateFlickRemovedIdsRef.current.has(block.id) ||
           (pendingPlacementRef.current?.isBlink &&
             pendingPlacementRef.current.blockId === block.id)
@@ -3801,7 +4051,7 @@ function TowerPhysicsContent({
           onPhysicsSync(compact);
         }
       }
-    } else {
+    } else if (!lawAndOrder) {
       // 4. Spectator / opponent smooth kinematic interpolation
       const interpAlpha = 1 - Math.exp(-18 * delta);
       for (const block of blocks) {
@@ -3848,7 +4098,7 @@ function TowerPhysicsContent({
 
     // 5. WASD + Q/E (Up/Down) camera movement, gentle tall-tower auto-follow, and open-ceiling room bounds
     const controls = controlsRef.current;
-    if (controls) {
+    if (controls && !karateCameraLocked) {
       const dt = Math.min(delta, 0.05);
       const maxTargetY = Math.max(70, towerTopY + 12);
       const maxCamY = Math.max(105, towerTopY + 60);
@@ -3934,7 +4184,7 @@ function TowerPhysicsContent({
       <OrbitControls
         ref={controlsRef}
         makeDefault
-        enabled={orbitEnabled}
+        enabled={orbitEnabled && !karateCameraLocked}
         enablePan={true}
         screenSpacePanning={true}
         mouseButtons={{
@@ -4020,6 +4270,21 @@ function TowerPhysicsContent({
         <SmiteLightning3D
           key={`smite-${smiteEffect.id}`}
           smite={smiteEffect}
+          towerTopY={towerTopY}
+        />
+      )}
+
+      {karateSmash && (status === 'PLAYING' || status === 'SETTLING') && (
+        <KarateSmashEffect3D
+          key={`karate-smash-${karateSmash.id}`}
+          smash={karateSmash}
+        />
+      )}
+
+      {lawAndOrder && status === 'PLAYING' && (
+        <LawAndOrderEffect3D
+          key={`law-and-order-${lawAndOrder.id}`}
+          lawAndOrder={lawAndOrder}
           towerTopY={towerTopY}
         />
       )}
@@ -4175,6 +4440,18 @@ function TowerPhysicsContent({
               dragBlockId !== block.id &&
               status === 'PLAYING'
           );
+          const isKarateImpactHere = Boolean(
+            karateSmash &&
+              karateSmash.blockId === block.id &&
+              karateLaunchedSmashId !== karateSmash.id &&
+              status === 'PLAYING'
+          );
+          const isKarateLaunchedHere = Boolean(
+            karateSmash &&
+              karateSmash.blockId === block.id &&
+              karateLaunchedSmashId === karateSmash.id &&
+              status === 'PLAYING'
+          );
 
           return (
             <JengaBlock
@@ -4198,6 +4475,9 @@ function TowerPhysicsContent({
               )}
               isRaptureRising={isRaptureRisingHere}
               isRaptureReady={isRaptureReadyHere}
+              isKarateImpactFrozen={isKarateImpactHere}
+              isKarateLaunched={isKarateLaunchedHere}
+              isLawAndOrderAligning={Boolean(lawAndOrder && status === 'PLAYING')}
               iceSelectIndex={iceSelPos}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}

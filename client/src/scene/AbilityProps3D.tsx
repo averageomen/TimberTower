@@ -9,6 +9,8 @@ import {
   BLOCK_LENGTH,
   BLOCK_WIDTH,
   DivineAscensionEffect,
+  KarateSmashState,
+  LawAndOrderState,
   PigeonLandingState,
   Quat,
   RaptureState,
@@ -16,6 +18,7 @@ import {
   SmiteEffectState,
   Vec3,
 } from '../types';
+import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 
 export function ShimWedgeMesh({ wedge }: { wedge: ShimWedgeState }) {
   const wedgeGeo = useMemo(() => {
@@ -839,6 +842,626 @@ export function SmiteLightning3D({
           </mesh>
         ))}
       </group>
+    </group>
+  );
+}
+
+/**
+ * Reworked Karate Flick — Super Smash Bros. Ultimate Final Smash Impact, Collision-Free Launch & Blast-Zone KO!
+ * Phase 1 (0..1.5s): Crimson-and-black 3D starburst & hitstop rings crackling around the zoomed-in struck block.
+ * Phase 2 (1.5..2.15s): Collision-free tumbling block rockets diagonally out with fiery Smash knockback smoke trail.
+ * Phase 3 (2.15..3.7s): Giant Smash Bros Blast-Zone KO energy pillar shooting inward toward the tower + starburst + flying stars.
+ */
+export function KarateSmashEffect3D({ smash }: { smash: KarateSmashState }) {
+  const startedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(smash.id);
+
+  const impactGroupRef = useRef<THREE.Group>(null);
+  const impactRingARef = useRef<THREE.Mesh>(null);
+  const impactRingBRef = useRef<THREE.Mesh>(null);
+  const impactLightRef = useRef<THREE.PointLight>(null);
+
+  const flightGroupRef = useRef<THREE.Group>(null);
+  const flyingBlockRef = useRef<THREE.Mesh>(null);
+  const smokeTrailGroupRef = useRef<THREE.Group>(null);
+
+  const koGroupRef = useRef<THREE.Group>(null);
+  const koBeamOuterRef = useRef<THREE.Mesh>(null);
+  const koBeamMidRef = useRef<THREE.Mesh>(null);
+  const koBeamCoreRef = useRef<THREE.Mesh>(null);
+  const koCoreFlashRef = useRef<THREE.Mesh>(null);
+  const koRing1Ref = useRef<THREE.Mesh>(null);
+  const koRing2Ref = useRef<THREE.Mesh>(null);
+  const koRing3Ref = useRef<THREE.Mesh>(null);
+  const koStarsGroupRef = useRef<THREE.Group>(null);
+  const koLightRef = useRef<THREE.PointLight>(null);
+
+  const woodMaps = useMemo(() => getBlockWoodMaps(smash.blockId % 6), [smash.blockId]);
+  const blockTint = useMemo(() => getBlockTintColor(smash.blockId), [smash.blockId]);
+
+  const impactSpikes = useMemo(() => {
+    const spikes: Array<{ quat: THREE.Quaternion; len: number; isBlack: boolean }> = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < 14; i++) {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / 14);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      const dir = new THREE.Vector3(
+        Math.sin(phi) * Math.cos(theta),
+        Math.cos(phi),
+        Math.sin(phi) * Math.sin(theta)
+      ).normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(up, dir);
+      spikes.push({
+        quat,
+        len: 2.1 + (i % 3) * 0.75,
+        isBlack: i % 3 === 0,
+      });
+    }
+    return spikes;
+  }, []);
+
+  const smokeSeeds = useMemo(
+    () =>
+      Array.from({ length: 14 }, (_, i) => ({
+        lag: (i + 1) * 0.058,
+        jitterX: Math.sin(i * 2.7) * 0.32,
+        jitterY: Math.cos(i * 3.1) * 0.32,
+        jitterZ: Math.sin(i * 4.3) * 0.32,
+        baseSize: 0.28 + (i % 4) * 0.12,
+        isFire: i < 4,
+      })),
+    []
+  );
+
+  const koStarSeeds = useMemo(() => {
+    const colors = ['#ffffff', '#fde047', '#38bdf8', '#fb7185', '#ef4444'];
+    return Array.from({ length: 20 }, (_, i) => {
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / 20);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i + 0.7;
+      return {
+        dx: Math.sin(phi) * Math.cos(theta),
+        dy: Math.cos(phi),
+        dz: Math.sin(phi) * Math.sin(theta),
+        speed: 5.5 + (i % 5) * 1.9,
+        size: 0.26 + (i % 3) * 0.14,
+        color: colors[i % colors.length],
+      };
+    });
+  }, []);
+
+  // Orientation so the giant Smash Bros KO pillar points straight from blastPos INWARD toward the tower!
+  const koBeamQuat = useMemo(() => {
+    const inward = new THREE.Vector3(
+      smash.origin[0] - smash.blastPos[0],
+      smash.origin[1] - smash.blastPos[1],
+      smash.origin[2] - smash.blastPos[2]
+    ).normalize();
+    return new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), inward);
+  }, [smash.origin, smash.blastPos]);
+
+  useFrame(({ clock }) => {
+    if (prevIdRef.current !== smash.id) {
+      prevIdRef.current = smash.id;
+      startedPerfRef.current = performance.now();
+    }
+    const elapsedMs = performance.now() - startedPerfRef.current;
+    const impactMs = smash.impactDurationMs;
+    const flightMs = smash.flightDurationMs;
+    const koMs = smash.koDurationMs;
+    const launchEndMs = impactMs + flightMs;
+    const totalMs = launchEndMs + koMs;
+
+    const inImpact = elapsedMs < impactMs;
+    const inFlight = elapsedMs >= impactMs && elapsedMs < launchEndMs;
+    const inKo = elapsedMs >= launchEndMs && elapsedMs < totalMs;
+
+    // Phase 1: Smash Ultimate 3D impact burst & hitstop rings
+    if (impactGroupRef.current) {
+      impactGroupRef.current.visible = inImpact;
+      if (inImpact) {
+        const u = Math.min(1, elapsedMs / impactMs);
+        const snap = u < 0.1 ? 0.35 + (u / 0.1) * 1.05 : 1.12 + Math.sin(clock.elapsedTime * 38) * 0.16;
+        impactGroupRef.current.scale.set(snap, snap, snap);
+        impactGroupRef.current.rotation.z = Math.sin(clock.elapsedTime * 42) * 0.14;
+      }
+    }
+    if (impactRingARef.current && inImpact) {
+      const pulse = 0.85 + ((elapsedMs % 360) / 360) * 1.45;
+      impactRingARef.current.scale.set(pulse, pulse, pulse);
+      impactRingARef.current.rotation.x = clock.elapsedTime * 6;
+      impactRingARef.current.rotation.y = clock.elapsedTime * 4.5;
+    }
+    if (impactRingBRef.current && inImpact) {
+      const pulse = 0.7 + (((elapsedMs + 180) % 360) / 360) * 1.65;
+      impactRingBRef.current.scale.set(pulse, pulse, pulse);
+      impactRingBRef.current.rotation.z = -clock.elapsedTime * 5.2;
+      impactRingBRef.current.rotation.x = Math.PI / 3;
+    }
+    if (impactLightRef.current) {
+      impactLightRef.current.intensity = inImpact
+        ? 45 + Math.sin(clock.elapsedTime * 48) * 20
+        : 0;
+    }
+
+    // Phase 2: Collision-free launched block tumbling diagonally with Smash knockback smoke trail
+    if (flightGroupRef.current) {
+      flightGroupRef.current.visible = inFlight;
+    }
+    if (inFlight && flyingBlockRef.current) {
+      const rawT = Math.min(1, (elapsedMs - impactMs) / Math.max(1, flightMs));
+      const posT = 1 - Math.pow(1 - rawT, 1.32);
+      const bx = smash.origin[0] + (smash.blastPos[0] - smash.origin[0]) * posT;
+      const by =
+        smash.origin[1] +
+        (smash.blastPos[1] - smash.origin[1]) * posT +
+        Math.sin(rawT * Math.PI) * 1.35;
+      const bz = smash.origin[2] + (smash.blastPos[2] - smash.origin[2]) * posT;
+      flyingBlockRef.current.position.set(bx, by, bz);
+      const spinSec = (elapsedMs - impactMs) / 1000;
+      flyingBlockRef.current.rotation.set(
+        spinSec * 22,
+        spinSec * 18,
+        spinSec * 15
+      );
+
+      if (smokeTrailGroupRef.current) {
+        smokeTrailGroupRef.current.children.forEach((child, idx) => {
+          const seed = smokeSeeds[idx];
+          const trailT = posT - seed.lag;
+          if (trailT <= 0.01) {
+            child.visible = false;
+            return;
+          }
+          child.visible = true;
+          const sx =
+            smash.origin[0] +
+            (smash.blastPos[0] - smash.origin[0]) * trailT +
+            seed.jitterX * (1 + rawT);
+          const sy =
+            smash.origin[1] +
+            (smash.blastPos[1] - smash.origin[1]) * trailT +
+            Math.sin(Math.min(1, trailT) * Math.PI) * 1.35 +
+            seed.jitterY * (1 + rawT);
+          const sz =
+            smash.origin[2] +
+            (smash.blastPos[2] - smash.origin[2]) * trailT +
+            seed.jitterZ * (1 + rawT);
+          child.position.set(sx, sy, sz);
+          const puffScale = seed.baseSize * (1.25 + (posT - trailT) * 2.6) * (1 - rawT * 0.25);
+          child.scale.set(puffScale, puffScale, puffScale);
+        });
+      }
+    }
+
+    // Phase 3: Giant Super Smash Bros. Ultimate Blast-Zone KO Pillar & Explosion
+    if (koGroupRef.current) {
+      koGroupRef.current.visible = inKo;
+    }
+    if (inKo) {
+      const u = Math.min(1, (elapsedMs - launchEndMs) / Math.max(1, koMs));
+      // Rapid snap-in (0..0.12), fierce hold, then crisp taper-out just like SSBU Blast Zone KO!
+      const widthEnv =
+        u < 0.1
+          ? 0.2 + (u / 0.1) * 1.15
+          : Math.max(0.001, (1 - (u - 0.1) / 0.9) * (1.22 + Math.sin(u * 42) * 0.1));
+      const lenEnv = u < 0.08 ? 0.3 + (u / 0.08) * 0.85 : Math.max(0.05, 1.15 - u * 0.45);
+      const fade = Math.max(0, 1 - Math.pow(u, 1.45));
+
+      if (koBeamOuterRef.current) {
+        koBeamOuterRef.current.scale.set(widthEnv, lenEnv, widthEnv);
+        (koBeamOuterRef.current.material as THREE.MeshBasicMaterial).opacity = 0.62 * fade;
+      }
+      if (koBeamMidRef.current) {
+        koBeamMidRef.current.scale.set(widthEnv * 0.9, lenEnv * 0.95, widthEnv * 0.9);
+        (koBeamMidRef.current.material as THREE.MeshBasicMaterial).opacity = 0.78 * fade;
+      }
+      if (koBeamCoreRef.current) {
+        koBeamCoreRef.current.scale.set(widthEnv * 0.75, lenEnv, widthEnv * 0.75);
+        (koBeamCoreRef.current.material as THREE.MeshBasicMaterial).opacity = 0.96 * fade;
+      }
+      if (koCoreFlashRef.current) {
+        const coreS = u < 0.12 ? 0.5 + (u / 0.12) * 3.4 : Math.max(0.01, 3.9 * (1 - u));
+        koCoreFlashRef.current.scale.set(coreS, coreS, coreS);
+        (koCoreFlashRef.current.material as THREE.MeshBasicMaterial).opacity = 0.95 * fade;
+      }
+      if (koRing1Ref.current) {
+        const r1 = 0.5 + u * 8.2;
+        koRing1Ref.current.scale.set(r1, r1, r1);
+        (koRing1Ref.current.material as THREE.MeshBasicMaterial).opacity = 0.92 * fade;
+      }
+      if (koRing2Ref.current) {
+        const r2 = 0.4 + Math.pow(u, 0.8) * 10.5;
+        koRing2Ref.current.scale.set(r2, r2, r2);
+        (koRing2Ref.current.material as THREE.MeshBasicMaterial).opacity = 0.78 * fade;
+      }
+      if (koRing3Ref.current) {
+        const r3 = 0.3 + Math.pow(u, 0.65) * 6.4;
+        koRing3Ref.current.scale.set(r3, r3, r3);
+        (koRing3Ref.current.material as THREE.MeshBasicMaterial).opacity = 0.85 * fade;
+      }
+      if (koStarsGroupRef.current) {
+        const spread = 1 - Math.pow(1 - u, 2.2);
+        koStarsGroupRef.current.children.forEach((child, idx) => {
+          const s = koStarSeeds[idx];
+          const dist = s.speed * spread;
+          child.position.set(s.dx * dist, s.dy * dist, s.dz * dist);
+          child.rotation.set(u * 12 + idx, u * 9, u * 7);
+          const sc = s.size * (1.25 - u * 0.95);
+          child.scale.set(sc, sc, sc);
+        });
+      }
+      if (koLightRef.current) {
+        koLightRef.current.intensity = 95 * Math.pow(1 - u, 1.5);
+      }
+    } else if (koLightRef.current) {
+      koLightRef.current.intensity = 0;
+    }
+  });
+
+  return (
+    <group>
+      {/* Phase 1: 3D Smash Ultimate Impact Starburst & Rings */}
+      <pointLight
+        ref={impactLightRef}
+        position={smash.origin}
+        color="#ff1e42"
+        intensity={0}
+        distance={14}
+      />
+      <group ref={impactGroupRef} position={smash.origin} visible={false}>
+        {impactSpikes.map((sp, idx) => (
+          <group key={idx} quaternion={sp.quat}>
+            <mesh position={[0, sp.len * 0.52, 0]} raycast={() => null}>
+              <coneGeometry args={[sp.isBlack ? 0.19 : 0.14, sp.len, 4]} />
+              <meshBasicMaterial
+                color={sp.isBlack ? '#09090b' : idx % 2 === 0 ? '#ef4444' : '#ffffff'}
+                transparent
+                opacity={sp.isBlack ? 0.95 : 0.92}
+                depthWrite={false}
+              />
+            </mesh>
+          </group>
+        ))}
+        <mesh ref={impactRingARef} raycast={() => null}>
+          <torusGeometry args={[1.6, 0.085, 10, 36]} />
+          <meshBasicMaterial color="#ef4444" transparent opacity={0.92} depthWrite={false} />
+        </mesh>
+        <mesh ref={impactRingBRef} raycast={() => null}>
+          <torusGeometry args={[1.95, 0.11, 10, 36]} />
+          <meshBasicMaterial color="#09090b" transparent opacity={0.88} depthWrite={false} />
+        </mesh>
+      </group>
+
+      {/* Phase 2: Collision-Free Tumbling Block + Fiery Smash Knockback Smoke Trail */}
+      <group ref={flightGroupRef} visible={false}>
+        <RoundedBox
+          ref={flyingBlockRef}
+          args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
+          radius={0.04}
+          smoothness={2}
+          raycast={() => null}
+        >
+          <meshStandardMaterial
+            map={woodMaps.map}
+            roughness={0.42}
+            color={blockTint}
+            emissive="#ff2a2a"
+            emissiveIntensity={1.05}
+          />
+        </RoundedBox>
+        <group ref={smokeTrailGroupRef}>
+          {smokeSeeds.map((seed, idx) => (
+            <mesh key={idx} visible={false} raycast={() => null}>
+              <sphereGeometry args={[1, 10, 8]} />
+              <meshBasicMaterial
+                color={seed.isFire ? (idx % 2 === 0 ? '#fef08a' : '#f97316') : '#f5f5f4'}
+                transparent
+                opacity={seed.isFire ? 0.9 : 0.72}
+                depthWrite={false}
+              />
+            </mesh>
+          ))}
+        </group>
+      </group>
+
+      {/* Phase 3: Giant Super Smash Bros. Ultimate Blast-Zone KO Pillar & Starburst */}
+      <pointLight
+        ref={koLightRef}
+        position={smash.blastPos}
+        color="#7dd3fc"
+        intensity={0}
+        distance={42}
+      />
+      <group ref={koGroupRef} position={smash.blastPos} visible={false}>
+        {/* Inward-shooting multi-layered Smash Blast-Zone KO energy column */}
+        <group quaternion={koBeamQuat}>
+          <mesh ref={koBeamOuterRef} position={[0, 7.2, 0]} raycast={() => null}>
+            <cylinderGeometry args={[3.4, 0.55, 14.4, 24, 1, true]} />
+            <meshBasicMaterial
+              color="#ef4444"
+              transparent
+              opacity={0.62}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh ref={koBeamMidRef} position={[0, 6.8, 0]} raycast={() => null}>
+            <cylinderGeometry args={[2.35, 0.4, 13.6, 22, 1, true]} />
+            <meshBasicMaterial
+              color="#38bdf8"
+              transparent
+              opacity={0.78}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh ref={koBeamCoreRef} position={[0, 6.5, 0]} raycast={() => null}>
+            <cylinderGeometry args={[1.25, 0.25, 13.0, 18, 1, true]} />
+            <meshBasicMaterial
+              color="#ffffff"
+              transparent
+              opacity={0.96}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          {/* Twin shockwave rings perpendicular to the blast column */}
+          <mesh ref={koRing1Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[1, 0.085, 12, 42]} />
+            <meshBasicMaterial color="#ffffff" transparent opacity={0.92} depthWrite={false} />
+          </mesh>
+          <mesh ref={koRing2Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[1, 0.065, 12, 42]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.78} depthWrite={false} />
+          </mesh>
+          <mesh ref={koRing3Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[1, 0.095, 12, 42]} />
+            <meshBasicMaterial color="#ef4444" transparent opacity={0.85} depthWrite={false} />
+          </mesh>
+        </group>
+
+        {/* Blinding KO core sphere */}
+        <mesh ref={koCoreFlashRef} raycast={() => null}>
+          <sphereGeometry args={[1, 16, 14]} />
+          <meshBasicMaterial color="#ffffff" transparent opacity={0.95} depthWrite={false} />
+        </mesh>
+
+        {/* Explosive radial flying star shards */}
+        <group ref={koStarsGroupRef}>
+          {koStarSeeds.map((s, idx) => (
+            <mesh key={idx} raycast={() => null}>
+              <octahedronGeometry args={[1, 0]} />
+              <meshBasicMaterial color={s.color} />
+            </mesh>
+          ))}
+        </group>
+
+        <Sparkles
+          count={48}
+          scale={[10, 10, 10]}
+          size={4.6}
+          speed={1.8}
+          color="#fef08a"
+        />
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Law & Order 3D Holographic Realignment Effect:
+ * Projects a cyan holographic blueprint grid cage around the tower, sweeps a glowing horizontal laser
+ * scanner from bottom to top in sync with the wave realignment, and floats golden holographic scales above!
+ */
+export function LawAndOrderEffect3D({
+  lawAndOrder,
+  towerTopY,
+}: {
+  lawAndOrder: LawAndOrderState;
+  towerTopY: number;
+}) {
+  const startedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(lawAndOrder.id);
+
+  const rootRef = useRef<THREE.Group>(null);
+  const scannerRef = useRef<THREE.Group>(null);
+  const scalesRef = useRef<THREE.Group>(null);
+  const cageMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const lockFlashRef = useRef<THREE.Mesh>(null);
+  const scanLightRef = useRef<THREE.PointLight>(null);
+
+  const cageHeight = Math.max(4, towerTopY + 0.65);
+  const cageHalf = 2.38;
+
+  const cornerPositions: Array<[number, number]> = [
+    [-cageHalf, -cageHalf],
+    [cageHalf, -cageHalf],
+    [-cageHalf, cageHalf],
+    [cageHalf, cageHalf],
+  ];
+
+  useFrame(({ clock }) => {
+    if (prevIdRef.current !== lawAndOrder.id) {
+      prevIdRef.current = lawAndOrder.id;
+      startedPerfRef.current = performance.now();
+    }
+    const elapsedMs = performance.now() - startedPerfRef.current;
+    const durationMs = lawAndOrder.durationMs || 2200;
+    const u = Math.min(1, elapsedMs / Math.max(1, durationMs));
+    const t = clock.elapsedTime;
+
+    // Fade envelope: quick snap-in, hold strong through scan, crisp fade-out at tail
+    const env = u < 0.08 ? u / 0.08 : u > 0.88 ? Math.max(0, (1 - u) / 0.12) : 1;
+
+    // Horizontal scanner sweeps bottom -> top (0..0.78), then crisp downward verification flash (0.78..0.95)
+    const scanFrac =
+      u < 0.78
+        ? u / 0.78
+        : u < 0.94
+          ? 1 - (u - 0.78) / 0.16
+          : 0;
+    const scanY = 0.12 + scanFrac * (cageHeight - 0.12);
+
+    if (scannerRef.current) {
+      scannerRef.current.position.y = scanY;
+      scannerRef.current.visible = env > 0.02;
+    }
+    if (scanLightRef.current) {
+      scanLightRef.current.position.y = scanY + 0.25;
+      scanLightRef.current.intensity = 28 * env;
+    }
+    if (cageMatRef.current) {
+      cageMatRef.current.opacity = (0.28 + Math.sin(t * 14) * 0.07) * env;
+    }
+    if (scalesRef.current) {
+      scalesRef.current.position.y = cageHeight + 1.65 + Math.sin(t * 3.5) * 0.14;
+      scalesRef.current.rotation.y = t * 1.15;
+      const scaleS = 0.85 + 0.15 * Math.min(1, u * 5);
+      scalesRef.current.scale.set(scaleS, scaleS, scaleS);
+    }
+    if (lockFlashRef.current) {
+      const inLock = u >= 0.76 && u <= 0.96;
+      lockFlashRef.current.visible = inLock;
+      if (inLock) {
+        const lu = (u - 0.76) / 0.2;
+        const s = 1 + lu * 0.55;
+        lockFlashRef.current.scale.set(s, 1, s);
+        (lockFlashRef.current.material as THREE.MeshBasicMaterial).opacity = 0.65 * (1 - lu);
+      }
+    }
+  });
+
+  return (
+    <group ref={rootRef}>
+      <pointLight
+        ref={scanLightRef}
+        position={[0, 2, 0]}
+        color="#22d3ee"
+        intensity={24}
+        distance={16}
+      />
+
+      {/* Holographic Blueprint Wireframe Alignment Cage */}
+      <mesh position={[0, cageHeight / 2, 0]} raycast={() => null}>
+        <boxGeometry args={[cageHalf * 2, cageHeight, cageHalf * 2]} />
+        <meshBasicMaterial
+          ref={cageMatRef}
+          color="#22d3ee"
+          wireframe
+          transparent
+          opacity={0.3}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* 4 Glowing Vertical Cyan Corner Laser Pillars */}
+      {cornerPositions.map(([cx, cz], idx) => (
+        <mesh key={idx} position={[cx, cageHeight / 2, cz]} raycast={() => null}>
+          <cylinderGeometry args={[0.045, 0.045, cageHeight, 8]} />
+          <meshBasicMaterial color="#67e8f9" transparent opacity={0.82} depthWrite={false} />
+        </mesh>
+      ))}
+
+      {/* Base Holographic Blueprint Pad */}
+      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+        <ringGeometry args={[2.9, 3.35, 36]} />
+        <meshBasicMaterial
+          color="#38bdf8"
+          transparent
+          opacity={0.55}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Rising Horizontal Holographic Laser Scanner Plane */}
+      <group ref={scannerRef} position={[0, 0.2, 0]}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+          <planeGeometry args={[cageHalf * 2 + 0.35, cageHalf * 2 + 0.35]} />
+          <meshBasicMaterial
+            color="#22d3ee"
+            transparent
+            opacity={0.28}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+        {/* Crisp 4-bar glowing laser perimeter frame */}
+        <mesh position={[0, 0, cageHalf + 0.16]} raycast={() => null}>
+          <boxGeometry args={[cageHalf * 2 + 0.38, 0.055, 0.055]} />
+          <meshBasicMaterial color="#ecfeff" />
+        </mesh>
+        <mesh position={[0, 0, -(cageHalf + 0.16)]} raycast={() => null}>
+          <boxGeometry args={[cageHalf * 2 + 0.38, 0.055, 0.055]} />
+          <meshBasicMaterial color="#ecfeff" />
+        </mesh>
+        <mesh position={[cageHalf + 0.16, 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.055, 0.055, cageHalf * 2 + 0.38]} />
+          <meshBasicMaterial color="#ecfeff" />
+        </mesh>
+        <mesh position={[-(cageHalf + 0.16), 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.055, 0.055, cageHalf * 2 + 0.38]} />
+          <meshBasicMaterial color="#ecfeff" />
+        </mesh>
+      </group>
+
+      {/* Lock-In Holographic Completion Pulse Shell */}
+      <mesh ref={lockFlashRef} position={[0, cageHeight / 2, 0]} visible={false} raycast={() => null}>
+        <cylinderGeometry args={[3.15, 3.15, cageHeight, 24, 1, true]} />
+        <meshBasicMaterial
+          color="#fde047"
+          transparent
+          opacity={0.5}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Floating Golden Holographic Scales of Justice above Tower */}
+      <group ref={scalesRef} position={[0, cageHeight + 1.65, 0]}>
+        {/* Halo ring */}
+        <mesh rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+          <torusGeometry args={[1.65, 0.055, 10, 36]} />
+          <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+        {/* Center pillar */}
+        <mesh position={[0, 0.15, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.06, 0.09, 1.35, 12]} />
+          <meshBasicMaterial color="#facc15" transparent opacity={0.92} />
+        </mesh>
+        {/* Crossbar */}
+        <mesh position={[0, 0.72, 0]} raycast={() => null}>
+          <boxGeometry args={[2.1, 0.075, 0.075]} />
+          <meshBasicMaterial color="#fef08a" />
+        </mesh>
+        {/* Left scale pan */}
+        <mesh position={[-0.95, 0.32, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.02, 0.02, 0.75, 6]} />
+          <meshBasicMaterial color="#67e8f9" transparent opacity={0.85} />
+        </mesh>
+        <mesh position={[-0.95, -0.06, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.42, 0.24, 0.12, 16]} />
+          <meshBasicMaterial color="#facc15" transparent opacity={0.88} />
+        </mesh>
+        {/* Right scale pan */}
+        <mesh position={[0.95, 0.32, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.02, 0.02, 0.75, 6]} />
+          <meshBasicMaterial color="#67e8f9" transparent opacity={0.85} />
+        </mesh>
+        <mesh position={[0.95, -0.06, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.42, 0.24, 0.12, 16]} />
+          <meshBasicMaterial color="#facc15" transparent opacity={0.88} />
+        </mesh>
+      </group>
+
+      <Sparkles
+        count={42}
+        scale={[5.4, cageHeight + 1.5, 5.4]}
+        position={[0, cageHeight * 0.5 + 0.5, 0]}
+        size={3.0}
+        speed={1.35}
+        color="#67e8f9"
+      />
     </group>
   );
 }

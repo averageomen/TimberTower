@@ -165,6 +165,38 @@ export interface SmiteEffectState {
   triggeredByName: string;
 }
 
+export interface KarateSmashState {
+  id: number;
+  blockId: number;
+  origin: Vec3;
+  quaternion: Quat;
+  launchDir: Vec3;
+  blastPos: Vec3;
+  startedAt: number;
+  impactDurationMs: number;
+  flightDurationMs: number;
+  koDurationMs: number;
+  triggeredByName: string;
+}
+
+export interface LawAndOrderMove {
+  blockId: number;
+  fromPos: Vec3;
+  fromQuat: Quat;
+  toPos: Vec3;
+  toQuat: Quat;
+  toLayer: number;
+  toSlot: number;
+}
+
+export interface LawAndOrderState {
+  id: number;
+  startedAt: number;
+  durationMs: number;
+  triggeredByName: string;
+  moves: LawAndOrderMove[];
+}
+
 export interface ThisAintMineState {
   id: number;
   blockId: number;
@@ -210,7 +242,8 @@ export type PowerUpType =
   | 'THE_RAPTURE'
   | 'DIVINE_INTERVENTION'
   | 'SMITE'
-  | 'THIS_AINT_MINE';
+  | 'THIS_AINT_MINE'
+  | 'LAW_AND_ORDER';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -239,6 +272,7 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'DIVINE_INTERVENTION',
   'SMITE',
   'THIS_AINT_MINE',
+  'LAW_AND_ORDER',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -354,8 +388,8 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     name: 'Karate Flick',
     emoji: '🥋',
     iconPath: './icons/karate_flick.png',
-    description: 'Blast a block horizontally out of play (skips placing!)',
-    targetPrompt: 'Click any selectable block to KARATE FLICK it out!',
+    description: 'Final Smash a block straight out of play (skips placing!)',
+    targetPrompt: 'Click any selectable block to unleash FINAL SMASH!',
     requiresTarget: true,
   },
   SPEEDRUN_WAGER: {
@@ -452,6 +486,14 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🥔',
     iconPath: './icons/this_aint_mine.png',
     description: 'Toss your pulled-out floating block to a random opponent — they get 7s to place it!',
+    requiresTarget: false,
+  },
+  LAW_AND_ORDER: {
+    name: 'Law & Order',
+    emoji: '⚖️',
+    iconPath: './icons/law_and_order.png',
+    description:
+      'Holographically realigns every block in the tower cleanly into its layer so nothing sticks out (pre-pull only)',
     requiresTarget: false,
   },
 };
@@ -563,6 +605,8 @@ export interface RoomState {
   divineIntervention?: DivineInterventionState | null;
   divineAscension?: DivineAscensionEffect | null;
   smiteEffect?: SmiteEffectState | null;
+  karateSmash?: KarateSmashState | null;
+  lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   dramaticBanner?: DramaticBannerState | null;
   nextTurnLeadBlock?: boolean;
@@ -621,6 +665,10 @@ export const HEAVENLY_BLOCK_TURNS = 10;
 export const RAPTURE_RISE_DURATION_MS = 2_200;
 export const SMITE_PROTECTION_DURATION_MS = 5_000;
 export const THIS_AINT_MINE_DURATION_MS = 7_000;
+export const KARATE_SMASH_IMPACT_MS = 1_500;
+export const KARATE_SMASH_FLIGHT_MS = 650;
+export const KARATE_SMASH_KO_MS = 1_550;
+export const LAW_AND_ORDER_DURATION_MS = 2_200;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -637,6 +685,8 @@ export function getActiveBlockingAbilityLabel(
   }
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
+  if (state.karateSmash && state.status === 'PLAYING') return POWER_UP_META.KARATE_FLICK.name;
+  if (state.lawAndOrder) return POWER_UP_META.LAW_AND_ORDER.name;
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
   if (state.burningBlock || state.activeTurnBurningHand) {
     return POWER_UP_META.BURNING_HAND.name;
@@ -677,6 +727,119 @@ export function getSlotPosition(layer: number, slot: number): Vec3 {
 
 export function getLayerQuaternion(layer: number): Quat {
   return layer % 2 === 1 ? [...ODD_QUAT] : [...EVEN_QUAT];
+}
+
+/**
+ * Computes clean aligned layer-grid moves for Law & Order:
+ * Every non-removed block in each layer is assigned to the closest non-overlapping slot (0, 1, or 2)
+ * in its current layer with flush orientation so no blocks stick out or overlap.
+ */
+export function computeLawAndOrderAlignment(
+  blocks: readonly BlockState[],
+  liveTransforms?: ReadonlyMap<number, { position: Vec3; quaternion: Quat }>
+): LawAndOrderMove[] {
+  const byLayer = new Map<number, BlockState[]>();
+  for (const b of blocks) {
+    if (b.isRemoved) continue;
+    const arr = byLayer.get(b.layer) ?? [];
+    arr.push(b);
+    byLayer.set(b.layer, arr);
+  }
+
+  const slotStep = BLOCK_WIDTH + BLOCK_LATERAL_GAP;
+  const slotCoord = (s: number) => (s - 1) * slotStep;
+  const moves: LawAndOrderMove[] = [];
+  const sortedLayers = Array.from(byLayer.keys()).sort((a, b) => a - b);
+
+  for (const layer of sortedLayers) {
+    const layerBlocks = byLayer.get(layer) ?? [];
+    const isOdd = layer % 2 === 1;
+
+    const entries = layerBlocks
+      .map((b) => {
+        const live = liveTransforms?.get(b.id);
+        const fromPos: Vec3 = live ? [...live.position] : [...b.position];
+        const fromQuat: Quat = live ? [...live.quaternion] : [...b.quaternion];
+        const lateral = isOdd ? fromPos[2] : fromPos[0];
+        return { block: b, fromPos, fromQuat, lateral };
+      })
+      .sort((a, b) => a.lateral - b.lateral);
+
+    let assignedSlots: number[];
+    if (entries.length === 1) {
+      const lat = entries[0].lateral;
+      let bestSlot = 1;
+      let bestDist = Infinity;
+      for (const s of [0, 1, 2]) {
+        const d = Math.abs(lat - slotCoord(s));
+        if (d < bestDist) {
+          bestDist = d;
+          bestSlot = s;
+        }
+      }
+      assignedSlots = [bestSlot];
+    } else if (entries.length === 2) {
+      const pairs: Array<[number, number]> = [
+        [0, 1],
+        [0, 2],
+        [1, 2],
+      ];
+      let bestPair: [number, number] = [0, 2];
+      let bestCost = Infinity;
+      for (const [s0, s1] of pairs) {
+        const cost =
+          Math.abs(entries[0].lateral - slotCoord(s0)) +
+          Math.abs(entries[1].lateral - slotCoord(s1));
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestPair = [s0, s1];
+        }
+      }
+      assignedSlots = [bestPair[0], bestPair[1]];
+    } else {
+      assignedSlots = entries.map((_, idx) => Math.min(2, idx));
+    }
+
+    const toQuat = getLayerQuaternion(layer);
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const toSlot = assignedSlots[i];
+      const toPos = getSlotPosition(layer, toSlot);
+      moves.push({
+        blockId: e.block.id,
+        fromPos: e.fromPos,
+        fromQuat: e.fromQuat,
+        toPos,
+        toQuat: [...toQuat],
+        toLayer: layer,
+        toSlot,
+      });
+    }
+  }
+
+  return moves;
+}
+
+/** Applies completed Law & Order moves directly onto a BlockState array. */
+export function applyLawAndOrderMovesToBlocks(
+  blocks: readonly BlockState[],
+  moves: readonly LawAndOrderMove[]
+): BlockState[] {
+  const moveMap = new Map<number, LawAndOrderMove>();
+  for (const m of moves) {
+    moveMap.set(m.blockId, m);
+  }
+  return blocks.map((b) => {
+    const m = moveMap.get(b.id);
+    if (!m || b.isRemoved) return b;
+    return {
+      ...b,
+      layer: m.toLayer,
+      slot: m.toSlot,
+      position: [...m.toPos],
+      quaternion: [...m.toQuat],
+    };
+  });
 }
 
 export function seedMysteryPowerUpBlocks(

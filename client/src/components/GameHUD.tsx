@@ -95,6 +95,7 @@ export function GameHUD({
   const [copiedCode, setCopiedCode] = useState(false);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
+  const [smashOverlayPhase, setSmashOverlayPhase] = useState<'IMPACT' | 'KO' | null>(null);
   const lastTickSecondRef = useRef<number | null>(null);
   const lastBurnTickSecondRef = useRef<number | null>(null);
   const lastElimShownRef = useRef<string | null>(null);
@@ -143,6 +144,33 @@ export function GameHUD({
       elimBannerTimeoutRef.current = null;
     }, 3000);
   }, [mode, elimKey, roomState.lastEliminatedPlayerId, roomState.players]);
+
+  const isGameOverStatus = roomState.status === 'GAME_OVER';
+
+  useEffect(() => {
+    const smash = roomState.karateSmash;
+    if (!smash || isGameOverStatus) {
+      setSmashOverlayPhase(null);
+      return;
+    }
+    setSmashOverlayPhase('IMPACT');
+    const impactMs = smash.impactDurationMs || 1500;
+    const flightMs = smash.flightDurationMs || 650;
+    const tEndImpact = window.setTimeout(() => {
+      setSmashOverlayPhase(null);
+    }, impactMs);
+    const tKoFlash = window.setTimeout(() => {
+      setSmashOverlayPhase('KO');
+    }, impactMs + flightMs);
+    const tEndKo = window.setTimeout(() => {
+      setSmashOverlayPhase(null);
+    }, impactMs + flightMs + 420);
+    return () => {
+      window.clearTimeout(tEndImpact);
+      window.clearTimeout(tKoFlash);
+      window.clearTimeout(tEndKo);
+    };
+  }, [roomState.karateSmash?.id, isGameOverStatus]);
 
   useEffect(() => {
     setNowMs(mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now());
@@ -781,6 +809,23 @@ export function GameHUD({
         </div>
       )}
 
+      {/* Center Overlay: Law & Order Holographic Realignment */}
+      {roomState.status === 'PLAYING' && roomState.lawAndOrder && (
+        <div className="pointer-events-none flex items-center justify-center">
+          <div className="rounded-2xl border border-cyan-400/70 bg-slate-950/88 px-6 py-3.5 text-center shadow-2xl shadow-cyan-500/25 backdrop-blur-md">
+            <div className="text-xs font-extrabold uppercase tracking-[0.24em] text-cyan-300">
+              ⚖️ Law &amp; Order
+            </div>
+            <div className="mt-0.5 text-lg font-black text-amber-100">
+              Holographic Realignment...
+            </div>
+            <div className="mt-0.5 text-xs text-cyan-100/80">
+              Hands off — squaring every block cleanly into its layer
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Center Overlay: 10s Burning Hand Block Countdown */}
       {roomState.status === 'PLAYING' && burnBlock && burnRemainingSec > 0 && (
         <div className="pointer-events-none flex items-center justify-center">
@@ -796,6 +841,89 @@ export function GameHUD({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full-Screen Super Smash Bros. Ultimate Final Smash Impact Frame & Blast-Zone KO Flash */}
+      {smashOverlayPhase === 'IMPACT' && roomState.karateSmash && roomState.status !== 'GAME_OVER' && (
+        <div
+          key={`smash-impact-ui-${roomState.karateSmash.id}`}
+          className="pointer-events-none fixed inset-0 z-40 overflow-hidden"
+        >
+          {/* Deep crimson & pitch-black radial Kill Spark framing (leaves zoomed block clear in center!) */}
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 50%, rgba(255,30,66,0.03) 14%, rgba(220,38,38,0.44) 48%, rgba(127,29,29,0.86) 76%, rgba(0,0,0,0.96) 100%)',
+            }}
+          />
+
+          {/* High-contrast Smash Bros comic sunburst speed-lines */}
+          <div
+            className="animate-smash-rays absolute -inset-16 opacity-85 mix-blend-multiply"
+            style={{
+              backgroundImage:
+                'repeating-conic-gradient(from 0deg at 50% 50%, rgba(0,0,0,0.88) 0deg 4deg, transparent 4deg 13deg, rgba(185,28,28,0.6) 13deg 15.5deg, transparent 15.5deg 24deg)',
+              WebkitMaskImage:
+                'radial-gradient(circle at 50% 50%, transparent 18%, black 52%)',
+              maskImage:
+                'radial-gradient(circle at 50% 50%, transparent 18%, black 52%)',
+            }}
+          />
+
+          {/* Iconic SSBU red, black & white jagged kill-spark lightning bolts radiating from center */}
+          <svg
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+            className="animate-smash-jitter absolute inset-0 h-full w-full"
+          >
+            {/* Outer thick black comic bolt outlines */}
+            <g fill="none" stroke="#09090b" strokeWidth="18" strokeLinejoin="miter" strokeLinecap="square">
+              <polyline points="440,260 320,185 350,150 185,60 220,35 20,-10" />
+              <polyline points="560,260 680,190 650,155 815,65 785,38 985,-10" />
+              <polyline points="435,345 310,415 340,450 175,540 205,568 15,610" />
+              <polyline points="565,345 690,420 660,455 830,545 795,570 990,610" />
+              <polyline points="410,300 245,285 275,325 90,305 120,340 -10,315" />
+              <polyline points="590,300 755,315 725,275 910,295 880,260 1010,285" />
+            </g>
+            {/* Vivid crimson-red Smash Ultimate lightning bolts */}
+            <g fill="none" stroke="#ef4444" strokeWidth="10" strokeLinejoin="miter" strokeLinecap="square">
+              <polyline points="440,260 320,185 350,150 185,60 220,35 20,-10" />
+              <polyline points="560,260 680,190 650,155 815,65 785,38 985,-10" />
+              <polyline points="435,345 310,415 340,450 175,540 205,568 15,610" />
+              <polyline points="565,345 690,420 660,455 830,545 795,570 990,610" />
+              <polyline points="410,300 245,285 275,325 90,305 120,340 -10,315" />
+              <polyline points="590,300 755,315 725,275 910,295 880,260 1010,285" />
+            </g>
+            {/* Blinding white inner bolt cores */}
+            <g fill="none" stroke="#ffffff" strokeWidth="3.5" strokeLinejoin="miter" strokeLinecap="square">
+              <polyline points="440,260 320,185 350,150 185,60 220,35 20,-10" />
+              <polyline points="560,260 680,190 650,155 815,65 785,38 985,-10" />
+              <polyline points="435,345 310,415 340,450 175,540 205,568 15,610" />
+              <polyline points="565,345 690,420 660,455 830,545 795,570 990,610" />
+              <polyline points="410,300 245,285 275,325 90,305 120,340 -10,315" />
+              <polyline points="590,300 755,315 725,275 910,295 880,260 1010,285" />
+            </g>
+          </svg>
+
+          {/* Dramatic cinematic letterbox bars */}
+          <div className="absolute inset-x-0 top-0 h-11 bg-black/95 shadow-[0_8px_24px_rgba(220,38,38,0.55)]" />
+          <div className="absolute inset-x-0 bottom-0 h-11 bg-black/95 shadow-[0_-8px_24px_rgba(220,38,38,0.55)]" />
+
+          {/* Initial blinding white-to-crimson impact flash */}
+          <div className="animate-smash-flash absolute inset-0" />
+        </div>
+      )}
+
+      {smashOverlayPhase === 'KO' && roomState.karateSmash && roomState.status !== 'GAME_OVER' && (
+        <div
+          key={`smash-ko-ui-${roomState.karateSmash.id}`}
+          className="animate-smash-ko-flash pointer-events-none fixed inset-0 z-40"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.22) 0%, rgba(56,189,248,0.34) 55%, rgba(239,68,68,0.52) 100%)',
+          }}
+        />
       )}
 
       {/* Center Overlay: Dramatic Heavenly / Divine / Smite Banner */}
@@ -944,6 +1072,7 @@ export function GameHUD({
                   myPowerUp === 'SHIM' ||
                   myPowerUp === 'PIECE_ON_HAND' ||
                   myPowerUp === 'THE_RAPTURE' ||
+                  myPowerUp === 'LAW_AND_ORDER' ||
                   (myPowerUp === 'DIVINE_INTERVENTION' && isMyTurn)) &&
                 myActiveBlockId !== null;
               const needsEmptyGap =

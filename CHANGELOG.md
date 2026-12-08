@@ -1,5 +1,14 @@
 # Timber Stack Changelog
 
+## v1.0.37
+### Smash Bros Karate Flick Rework, New Ability ("Law & Order") & Baby Oil Friction Tune
+- **🥋 Karate Flick — Super Smash Bros. Ultimate Rework**:
+  - Replaced the plain horizontal flick with a full **SSBU Final Smash** sequence featuring the authentic Finishing Hit SFX, a **1.5-second Kill Spark impact freeze frame** (crimson/black lightning bolts, comic sunburst rays, letterbox bars, 3D red-black starburst spikes, and synchronized close-up camera zoom-in on the trembling block for **all players**).
+  - After 1.5s, the block **loses all collision** and rockets diagonally up-and-out with a fiery knockback smoke trail while cameras smoothly pull back, culminating in a giant visible **Smash Bros Blast-Zone KO** energy pillar, shockwave rings, flying star shards, screen flash, and Blast-Zone KO SFX!
+- **⚖️ New Ability — Law & Order** *(own turn, pre-pull only)*:
+  - Plays the iconic **DUN-DUN** sound effect and locks block pulling during a **2.2-second holographic realignment** (cyan blueprint wireframe cage, sweeping laser scanner plane, golden floating Scales of Justice, and cyan block wireframes) that smoothly snaps every block in the tower flush into its current layer so no blocks stick out anymore.
+- **🛢️ Baby Oil Friction Balance**: Added viscous oil drag (`friction: 0.28`, `linearDamping: 0.30`, `52%` kinetic glide) and removed perpetual flat-surface drift so blocks still slide on tilted oiled blocks and glide on sloppy drops while visibly slowing down to a clean stop.
+
 ## v1.0.36
 ### New Game Mode ("Bounce House") & Slippery Tilted Baby Oil Fix
 - **🏰 New Game Mode — Bounce House**: Available in both Online and Local modes! Every block dropped onto the tower automatically turns into a **Bouncy Block** (with 7-hop trampoline bounces) with **no other power-up blocks**.

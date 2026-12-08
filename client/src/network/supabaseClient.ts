@@ -8,6 +8,7 @@ import {
 } from '../utils/updater';
 import {
   advanceBurningBlocksOnTurn,
+  applyLawAndOrderMovesToBlocks,
   BABY_OIL_ROUNDS,
   BlockState,
   BURN_DURATION_MS,
@@ -17,6 +18,7 @@ import {
   cloneBlocks,
   coatTopLayerWithBabyOil,
   CompactBlockTuple,
+  computeLawAndOrderAlignment,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -40,6 +42,10 @@ import {
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
+  KARATE_SMASH_FLIGHT_MS,
+  KARATE_SMASH_IMPACT_MS,
+  KARATE_SMASH_KO_MS,
+  LAW_AND_ORDER_DURATION_MS,
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   pickDivineReplacementSlot,
@@ -88,6 +94,8 @@ const CLEAR_TURN_ABILITIES = {
   divineIntervention: null,
   divineAscension: null,
   smiteEffect: null,
+  karateSmash: null,
+  lawAndOrder: null,
   thisAintMine: null,
   dramaticBanner: null,
   nextTurnLeadBlock: false,
@@ -872,6 +880,7 @@ class SupabaseRoomController {
         superglueArmed: false,
         easyExtractActive: false,
         blinkPlaceArmed: false,
+        karateSmash: null,
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
         blocks: cloneBlocks(sanitized),
@@ -943,6 +952,8 @@ class SupabaseRoomController {
       raptureState: null,
       divineIntervention: null,
       smiteEffect: null,
+      karateSmash: null,
+      lawAndOrder: null,
       thisAintMine: null,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
@@ -1690,6 +1701,12 @@ class SupabaseRoomController {
       return true;
     }
     if ((incoming.smiteEffect?.id ?? null) !== (local.smiteEffect?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.karateSmash?.id ?? null) !== (local.karateSmash?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.lawAndOrder?.id ?? null) !== (local.lawAndOrder?.id ?? null)) {
       return true;
     }
     if ((incoming.thisAintMine?.id ?? null) !== (local.thisAintMine?.id ?? null)) {
@@ -3095,6 +3112,12 @@ class SupabaseRoomController {
       zoneCall?: ZoneCallTarget;
       shimWedge?: Omit<ShimWedgeState, 'id'>;
       iceBlockIds?: number[];
+      karateSmash?: {
+        origin: Vec3;
+        quaternion: Quat;
+        launchDir: Vec3;
+        blastPos: Vec3;
+      };
     }
   ): Promise<void> {
     if (
@@ -3860,6 +3883,36 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'LAW_AND_ORDER') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Law & Order can only be used before pulling a block.');
+        return;
+      }
+      const serverNow = this.getServerNow();
+      const moves = computeLawAndOrderAlignment(this.roomState.blocks);
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        shimWedges: [],
+        lawAndOrder: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          startedAt: serverNow,
+          durationMs: LAW_AND_ORDER_DURATION_MS,
+          triggeredByName: active.name,
+          moves,
+        },
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('LAW_AND_ORDER', true);
+      await this.broadcastSystemChat(
+        `⚖️ DUN-DUN! ${active.name} activated Law & Order — holographically realigning every block in the tower!`,
+        '⚖️'
+      );
+      return;
+    }
+
     if (powerUp === 'KARATE_FLICK') {
       if (this.roomState.activeBlockId !== null) {
         this.callbacks?.onError('Karate Flick can only be used before pulling a block.');
@@ -3880,17 +3933,39 @@ class SupabaseRoomController {
         });
         return;
       }
+      const smashGeo = options?.karateSmash;
+      const fallbackOrigin: Vec3 = [...flickTarget.position];
+      const fallbackLaunchDir: Vec3 = [0.76, 0.56, -0.33];
+      const fallbackBlastPos: Vec3 = [
+        fallbackOrigin[0] + fallbackLaunchDir[0] * 16,
+        Math.max(fallbackOrigin[1] + 6.8, 12),
+        fallbackOrigin[2] + fallbackLaunchDir[2] * 16,
+      ];
+      const serverNow = this.getServerNow();
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
         activeBlockId: blockId,
+        karateSmash: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          blockId,
+          origin: smashGeo ? [...smashGeo.origin] : fallbackOrigin,
+          quaternion: smashGeo ? [...smashGeo.quaternion] : [...flickTarget.quaternion],
+          launchDir: smashGeo ? [...smashGeo.launchDir] : fallbackLaunchDir,
+          blastPos: smashGeo ? [...smashGeo.blastPos] : fallbackBlastPos,
+          startedAt: serverNow,
+          impactDurationMs: KARATE_SMASH_IMPACT_MS,
+          flightDurationMs: KARATE_SMASH_FLIGHT_MS,
+          koDurationMs: KARATE_SMASH_KO_MS,
+          triggeredByName: active.name,
+        },
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('KARATE_FLICK', true);
       await this.broadcastSystemChat(
-        `🥋 HI-YAH! ${active.name} unleashed a Karate Flick on Block #${blockId + 1}!`,
+        `🥋 FINAL SMASH! ${active.name} unleashed a Smash Bros Karate Kick on Block #${blockId + 1}!`,
         '🥋'
       );
       return;
@@ -4151,6 +4226,27 @@ class SupabaseRoomController {
     );
   }
 
+  public async completeLawAndOrder(): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.lawAndOrder) {
+      return;
+    }
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    if (active?.id !== this.clientId) return;
+
+    const aligned = applyLawAndOrderMovesToBlocks(
+      this.roomState.blocks,
+      this.roomState.lawAndOrder.moves
+    );
+    const nextState: RoomState = {
+      ...this.roomState,
+      lawAndOrder: null,
+      shimWedges: [],
+      blocks: cloneBlocks(aligned),
+      lastStableBlocks: cloneBlocks(aligned),
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
   public async blinkPlaceFallback(blockId: number): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
@@ -4212,6 +4308,8 @@ class SupabaseRoomController {
       raptureState: null,
       divineIntervention: null,
       smiteEffect: null,
+      karateSmash: null,
+      lawAndOrder: null,
       thisAintMine: null,
       nextTurnLeadBlock: false,
       nextTurnBurningHand: false,
