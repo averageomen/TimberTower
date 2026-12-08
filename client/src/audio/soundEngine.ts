@@ -25,7 +25,8 @@ export type GlobalSoundEvent =
   | { type: 'HEAVENLY_DISALLOW' }
   | { type: 'SMASH_KO' }
   | { type: 'TUNGSTEN_TRANSFORM' }
-  | { type: 'SUPER_PULL' };
+  | { type: 'SUPER_PULL' }
+  | { type: 'INFERNO_BURN' };
 
 type SoundKey =
   | 'wood_tap'
@@ -75,6 +76,7 @@ type SoundKey =
   | 'meme_eagle_landing'
   | 'meme_mirage_hell'
   | 'meme_super_pull'
+  | 'meme_inferno_burn'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -272,6 +274,10 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_super_pull.mp3',
     remote: 'https://www.myinstants.com/media/sounds/01-power-up-mario.mp3',
   },
+  meme_inferno_burn: {
+    local: './sounds/meme_inferno_burn.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/fire-whoosh.mp3',
+  },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
     remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
@@ -335,6 +341,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   TUNGSTEN_BLOCK: { key: 'meme_tungsten_block', volume: 0.88, maxDur: 2.2 },
   ROW_CALL: { key: 'meme_zone_call', volume: 0.68, maxDur: 2.6 },
   DIVINE_PROTECTION: { key: 'meme_divine_intervention', volume: 0.84, maxDur: 3.4 },
+  INFERNO: { key: 'meme_inferno_burn', volume: 0.88, maxDur: 2.4 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -474,6 +481,9 @@ class SoundEngine {
         break;
       case 'SUPER_PULL':
         this.playSuperPull(false);
+        break;
+      case 'INFERNO_BURN':
+        this.playInfernoBurn(false);
         break;
     }
   }
@@ -1266,6 +1276,35 @@ class SoundEngine {
     }
     if (this.muted) return;
     this.playBuffer('meme_super_pull', 0.72, 1.05, 0, 2.2);
+  }
+
+  public playInfernoBurn(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'INFERNO_BURN' });
+    }
+    if (this.muted) return;
+    this.playBuffer('meme_inferno_burn', 0.86, 1.0, 0, 1.9);
+    this.playBuffer('mc_burn', 0.75, 0.92, 0.04, 0.8);
+    // Layered sizzling flame hiss so touching an Inferno block feels scorching hot
+    const ctx = this.ensureContext();
+    if (ctx) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.getNoiseBuffer(ctx);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(2400, ctx.currentTime);
+      filter.frequency.exponentialRampToValueAtTime(900, ctx.currentTime + 0.55);
+      filter.Q.value = 1.6;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.28, ctx.currentTime + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.58);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(ctx.currentTime);
+      src.stop(ctx.currentTime + 0.6);
+    }
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {

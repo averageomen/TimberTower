@@ -371,9 +371,9 @@ export function GameHUD({
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-3">
         {/* Left: Room & Player Turn Badges */}
-        <div className="pointer-events-auto flex flex-col gap-2">
+        <div className="pointer-events-auto flex min-w-0 flex-col gap-2 justify-self-start">
           <div className="flex flex-wrap items-center gap-2">
             {mode === 'ONLINE' ? (
               <button
@@ -522,8 +522,8 @@ export function GameHUD({
         </div>
 
         {/* Center: Turn Banner & Timer */}
-        {roomState.status !== 'GAME_OVER' && (
-          <div className="pointer-events-auto mx-auto flex min-w-[260px] max-w-sm flex-col items-center rounded-2xl border border-stone-700/80 bg-stone-900/85 px-4 py-2.5 shadow-xl backdrop-blur-md">
+        {roomState.status !== 'GAME_OVER' ? (
+          <div className="pointer-events-auto justify-self-center flex min-w-[260px] max-w-sm flex-col items-center rounded-2xl border border-stone-700/80 bg-stone-900/85 px-4 py-2.5 shadow-xl backdrop-blur-md">
             <div className="flex w-full items-center justify-between gap-4 text-xs font-semibold">
               <span className={isMyTurn ? 'text-amber-300' : 'text-emerald-300'}>
                 {roomState.status === 'SETTLING'
@@ -634,6 +634,7 @@ export function GameHUD({
                 roomState.activeTurnLeadBlock ||
                 roomState.activeTurnTungstenBlock ||
                 roomState.activeTurnBurningHand ||
+                roomState.activeTurnInferno ||
                 roomState.activeTurnSmokeScreen ||
                 roomState.activeTurnZoneCall ||
                 typeof roomState.activeTurnRowCall === 'number' ||
@@ -650,6 +651,7 @@ export function GameHUD({
                 roomState.nextTurnLeadBlock ||
                 roomState.nextTurnTungstenBlock ||
                 roomState.nextTurnBurningHand ||
+                roomState.nextTurnInferno ||
                 roomState.nextTurnDoublePull ||
                 roomState.nextTurnSpeedrunWager ||
                 roomState.nextTurnShotClock ||
@@ -699,6 +701,11 @@ export function GameHUD({
                   {roomState.activeTurnShotClock && !roomState.activeTurnSpeedrunWager && (
                     <span className="animate-pulse rounded-lg border border-red-400/70 bg-red-950/85 px-2 py-0.5 text-[10px] font-bold text-red-200">
                       ⏱️ Shot Clock (Half Time!)
+                    </span>
+                  )}
+                  {roomState.activeTurnInferno && (
+                    <span className="animate-pulse rounded-lg border border-fuchsia-400/85 bg-gradient-to-r from-purple-950/95 to-orange-950/90 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100 shadow shadow-fuchsia-500/40">
+                      ★ 🔥 Inferno (Touching Blocks Burn 3 Turns!)
                     </span>
                   )}
                   {roomState.activeTurnBurningHand && (
@@ -803,6 +810,11 @@ export function GameHUD({
                       Next: ⚓ Lead
                     </span>
                   )}
+                  {roomState.nextTurnInferno && (
+                    <span className="rounded-lg border border-fuchsia-400/80 bg-purple-950/90 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100">
+                      Next: ★ 🔥 Inferno
+                    </span>
+                  )}
                   {roomState.nextTurnBurningHand && (
                     <span className="rounded-lg border border-orange-500/40 bg-stone-950/80 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
                       Next: 🔥 Burn
@@ -831,10 +843,12 @@ export function GameHUD({
                 </div>
               )}
           </div>
+        ) : (
+          <div />
         )}
 
         {/* Right: Audio, Camera & Exit Controls */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 justify-self-end">
           <button
             onClick={onResetCamera}
             className="flex items-center gap-1.5 rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-2 text-xs font-medium text-stone-200 backdrop-blur-md transition hover:bg-stone-800"
@@ -1110,31 +1124,43 @@ export function GameHUD({
             className={`max-w-2xl animate-bounce rounded-3xl border-2 px-8 py-6 text-center shadow-2xl backdrop-blur-md ${
               dramaticBanner.tone === 'HEAVENLY'
                 ? 'border-amber-300/95 bg-gradient-to-b from-amber-950/95 via-yellow-950/90 to-stone-950/95 shadow-amber-400/40'
-                : dramaticBanner.tone === 'DIVINE'
-                  ? 'border-sky-300/95 bg-gradient-to-b from-sky-950/95 via-indigo-950/90 to-amber-950/95 shadow-sky-300/40'
-                  : dramaticBanner.tone === 'HOT_POTATO'
-                    ? 'border-orange-400/95 bg-gradient-to-b from-orange-950/95 via-red-950/90 to-amber-950/95 shadow-orange-500/45'
-                    : 'border-cyan-300/95 bg-gradient-to-b from-cyan-950/95 via-slate-950/95 to-indigo-950/95 shadow-cyan-400/40'
+                : dramaticBanner.tone === 'DIVINE_SUPER'
+                  ? 'border-purple-300/95 bg-gradient-to-b from-purple-950/95 via-fuchsia-950/90 to-indigo-950/95 shadow-purple-400/55'
+                  : dramaticBanner.tone === 'INFERNO'
+                    ? 'border-fuchsia-400/95 bg-gradient-to-b from-purple-950/95 via-fuchsia-950/95 to-orange-950/95 shadow-fuchsia-500/55'
+                    : dramaticBanner.tone === 'DIVINE'
+                      ? 'border-sky-300/95 bg-gradient-to-b from-sky-950/95 via-indigo-950/90 to-amber-950/95 shadow-sky-300/40'
+                      : dramaticBanner.tone === 'HOT_POTATO'
+                        ? 'border-orange-400/95 bg-gradient-to-b from-orange-950/95 via-red-950/90 to-amber-950/95 shadow-orange-500/45'
+                        : 'border-cyan-300/95 bg-gradient-to-b from-cyan-950/95 via-slate-950/95 to-indigo-950/95 shadow-cyan-400/40'
             }`}
           >
             <div
               className={`text-xs font-extrabold uppercase tracking-[0.28em] ${
                 dramaticBanner.tone === 'HEAVENLY'
                   ? 'text-amber-300'
-                  : dramaticBanner.tone === 'DIVINE'
-                    ? 'text-sky-200'
-                    : dramaticBanner.tone === 'HOT_POTATO'
-                      ? 'text-orange-300'
-                      : 'text-cyan-300'
+                  : dramaticBanner.tone === 'DIVINE_SUPER'
+                    ? 'text-fuchsia-200'
+                    : dramaticBanner.tone === 'INFERNO'
+                      ? 'text-fuchsia-300'
+                      : dramaticBanner.tone === 'DIVINE'
+                        ? 'text-sky-200'
+                        : dramaticBanner.tone === 'HOT_POTATO'
+                          ? 'text-orange-300'
+                          : 'text-cyan-300'
               }`}
             >
               {dramaticBanner.tone === 'HEAVENLY'
                 ? '✨ Heavenly Decree ✨'
-                : dramaticBanner.tone === 'DIVINE'
-                  ? '😇 Divine Intervention 😇'
-                  : dramaticBanner.tone === 'HOT_POTATO'
-                    ? '🥔 Hot Potato Toss 🥔'
-                    : '⚡ Smite Reversal ⚡'}
+                : dramaticBanner.tone === 'DIVINE_SUPER'
+                  ? '★ 🛡️ Divine Protection 🛡️ ★'
+                  : dramaticBanner.tone === 'INFERNO'
+                    ? '★ 🔥 Scorching Inferno 🔥 ★'
+                    : dramaticBanner.tone === 'DIVINE'
+                      ? '😇 Divine Intervention 😇'
+                      : dramaticBanner.tone === 'HOT_POTATO'
+                        ? '🥔 Hot Potato Toss 🥔'
+                        : '⚡ Smite Reversal ⚡'}
             </div>
             <div className="mt-2 text-3xl font-black tracking-tight text-white drop-shadow-[0_3px_14px_rgba(253,224,71,0.55)] sm:text-4xl">
               {dramaticBanner.title}
@@ -1167,9 +1193,9 @@ export function GameHUD({
           </div>
         )}
 
-      {/* Bottom Row: Emoji Reactions & Chat Panel */}
-      <div className="flex items-end justify-between gap-4">
-        <div className="pointer-events-auto flex items-center gap-2">
+      {/* Bottom Row: Emoji Reactions, Power-Up Bar & Chat Panel */}
+      <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3">
+        <div className="pointer-events-auto flex min-w-0 flex-wrap items-center gap-2 justify-self-start">
           {/* Quick Reaction Bar with bottom-left floating icons */}
           <div className="relative flex items-center gap-1.5 rounded-2xl border border-stone-700/80 bg-stone-900/85 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
             {QUICK_EMOJIS.map((emoji, idx) => (
@@ -1225,8 +1251,8 @@ export function GameHUD({
         </div>
 
         {/* Bottom Center: Power-Up Inventory Slot */}
-        {roomState.powerUpsEnabled !== false && (
-          <div className="pointer-events-auto flex items-center">
+        {roomState.powerUpsEnabled !== false ? (
+          <div className="pointer-events-auto flex items-center justify-self-center">
             {myPowerUp ? (() => {
               const meta = POWER_UP_META[myPowerUp];
               const needsLockedBlock =
@@ -1483,10 +1509,12 @@ export function GameHUD({
               </div>
             )}
           </div>
+        ) : (
+          <div />
         )}
 
         {/* Chat Drawer */}
-        <div className="pointer-events-auto flex flex-col items-end">
+        <div className="pointer-events-auto flex flex-col items-end justify-self-end">
           {chatOpen ? (
             <div className="w-72 overflow-hidden rounded-2xl border border-stone-700/80 bg-stone-900/85 shadow-xl backdrop-blur-md sm:w-80">
               <div className="flex items-center justify-between border-b border-stone-800 px-3 py-2">

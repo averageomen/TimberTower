@@ -55,12 +55,14 @@ import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 import {
   BabyOilEffect3D,
   DivineAscension3D,
+  DivineProtectionAura3D,
   EagleLandingMesh,
   KarateSmashEffect3D,
   LawAndOrderEffect3D,
   MirageHellMist3D,
   PlumpPigeonMesh,
   RaptureBeam3D,
+  RowCallHighlight3D,
   ShimWedgeMesh,
   SmiteLightning3D,
 } from './AbilityProps3D';
@@ -94,6 +96,7 @@ interface JengaTowerProps {
   babyOilPuddle?: BabyOilPuddleState | null;
   raptureState?: RaptureState | null;
   divineInterventionArmed?: boolean;
+  divineProtectionActive?: boolean;
   divineAscension?: DivineAscensionEffect | null;
   smiteEffect?: SmiteEffectState | null;
   karateSmash?: KarateSmashState | null;
@@ -126,6 +129,7 @@ interface JengaTowerProps {
   onPigeonPoopBlock?: (blockId: number) => void;
   onEagleGrabBlock?: (blockId: number) => void;
   onHeavenlyDisallow?: (blockId: number) => void;
+  onInfernoDisallow?: (blockId: number) => void;
   onDivineInterventionTrigger?: (
     blockId: number,
     transform: { position: Vec3; quaternion: Quat }
@@ -625,6 +629,7 @@ function TowerPhysicsContent({
   babyOilPuddle = null,
   raptureState = null,
   divineInterventionArmed = false,
+  divineProtectionActive = false,
   divineAscension = null,
   smiteEffect = null,
   karateSmash = null,
@@ -647,6 +652,7 @@ function TowerPhysicsContent({
   onPigeonPoopBlock,
   onEagleGrabBlock,
   onHeavenlyDisallow,
+  onInfernoDisallow,
   onDivineInterventionTrigger,
   onFloatingBlockChange,
   onBlinkPlaceFallback,
@@ -2330,6 +2336,12 @@ function TowerPhysicsContent({
         return;
       }
 
+      if ((clickedBlock?.infernoTurnsRemaining ?? 0) > 0) {
+        soundEngine.unlock();
+        onInfernoDisallow?.(blockId);
+        return;
+      }
+
       const isResumingStashed = stashedBlockId === blockId;
       if (!isResumingStashed && !canInteractBlock(blockId)) {
         soundEngine.playHover(false, clickedMaterial);
@@ -2415,6 +2427,7 @@ function TowerPhysicsContent({
       onGrabBlock,
       onApplyPowerUp,
       onHeavenlyDisallow,
+      onInfernoDisallow,
     ]
   );
 
@@ -4399,6 +4412,14 @@ function TowerPhysicsContent({
         />
       )}
 
+      {divineProtectionActive && (status === 'PLAYING' || status === 'SETTLING') && (
+        <DivineProtectionAura3D towerTopY={towerTopY} />
+      )}
+
+      {typeof activeRowCall === 'number' && status === 'PLAYING' && (
+        <RowCallHighlight3D layer={activeRowCall} />
+      )}
+
       {divineAscension && (status === 'PLAYING' || status === 'SETTLING') && (
         <DivineAscension3D
           key={`ascend-${divineAscension.id}`}
@@ -4481,6 +4502,7 @@ function TowerPhysicsContent({
                 !b.isRemoved &&
                 !b.isGlued &&
                 (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+                (b.infernoTurnsRemaining ?? 0) <= 0 &&
                 b.layer === activeRowCall
             )
         );
@@ -4575,6 +4597,17 @@ function TowerPhysicsContent({
             block.id !== dragBlockId &&
             block.id !== stashedBlockId;
 
+          const isRowCallTargetHere =
+            hasSelectableInRowCall &&
+            status === 'PLAYING' &&
+            block.layer === activeRowCall &&
+            !block.isGlued &&
+            (block.heavenlyTurnsRemaining ?? 0) <= 0 &&
+            (block.infernoTurnsRemaining ?? 0) <= 0 &&
+            block.id !== activeBlockId &&
+            block.id !== dragBlockId &&
+            block.id !== stashedBlockId;
+
           const isLockedByZone =
             isLockedByRowCall ||
             (Boolean(zoneRange) &&
@@ -4627,6 +4660,7 @@ function TowerPhysicsContent({
               isDynamic={isLocalSimulator && !isAnchoredHere}
               isAnchoredByEasyExtract={isAnchoredHere}
               isLockedOutByZone={isLockedByZone}
+              isRowCallTarget={isRowCallTargetHere}
               lockedOutTooltip={lockedOutTooltip}
               isLoosestPinged={loosestPingBlockId === block.id}
               isPieceOnHandWaiting={

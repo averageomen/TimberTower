@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { RoundedBox, Sparkles } from '@react-three/drei';
+import { Html, RoundedBox, Sparkles } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
@@ -615,9 +615,11 @@ export function DivineAscension3D({
 }: {
   ascension: DivineAscensionEffect;
 }) {
+  const isSuper = Boolean(ascension.isSuper);
   const groupRef = useRef<THREE.Group>(null);
   const blockMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const haloMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const outerHaloMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const beamMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const spawnedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(ascension.id);
@@ -650,8 +652,11 @@ export function DivineAscension3D({
     if (haloMatRef.current) {
       haloMatRef.current.opacity = alpha;
     }
+    if (outerHaloMatRef.current) {
+      outerHaloMatRef.current.opacity = alpha * 0.85;
+    }
     if (beamMatRef.current) {
-      beamMatRef.current.opacity = alpha * 0.26;
+      beamMatRef.current.opacity = alpha * (isSuper ? 0.34 : 0.26);
     }
   });
 
@@ -659,42 +664,242 @@ export function DivineAscension3D({
     <group ref={groupRef} position={ascension.position}>
       {/* Soft heavenly shaft around ascending block */}
       <mesh position={[0, 5.5, 0]} raycast={() => null}>
-        <cylinderGeometry args={[0.9, 1.75, 14, 18, 1, true]} />
+        <cylinderGeometry args={[isSuper ? 1.15 : 0.9, isSuper ? 2.1 : 1.75, 14, 18, 1, true]} />
         <meshBasicMaterial
           ref={beamMatRef}
-          color="#fef08a"
+          color={isSuper ? '#c084fc' : '#fef08a'}
           transparent
-          opacity={0.26}
+          opacity={isSuper ? 0.34 : 0.26}
           side={THREE.DoubleSide}
           depthWrite={false}
         />
       </mesh>
-      {/* Glowing Golden Halo above the ascending block */}
+      {/* Glowing Halo above the ascending block */}
       <mesh position={[0, 0.82, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
         <torusGeometry args={[1.05, 0.085, 12, 32]} />
         <meshBasicMaterial
           ref={haloMatRef}
-          color="#fde047"
+          color={isSuper ? '#e879f9' : '#fde047'}
           transparent
           opacity={1}
           depthWrite={false}
         />
       </mesh>
-      {/* Ascending translucent golden block */}
+      {isSuper && (
+        <mesh position={[0, 1.12, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+          <torusGeometry args={[1.45, 0.06, 12, 36]} />
+          <meshBasicMaterial
+            ref={outerHaloMatRef}
+            color="#fde047"
+            transparent
+            opacity={0.85}
+            depthWrite={false}
+          />
+        </mesh>
+      )}
+      {/* Ascending translucent block */}
       <group quaternion={ascension.quaternion}>
         <RoundedBox args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]} radius={0.04} smoothness={2} raycast={() => null}>
           <meshStandardMaterial
             ref={blockMatRef}
-            color="#fef9c3"
-            emissive="#facc15"
-            emissiveIntensity={0.85}
+            color={isSuper ? '#f3e8ff' : '#fef9c3'}
+            emissive={isSuper ? '#a855f7' : '#facc15'}
+            emissiveIntensity={isSuper ? 1.1 : 0.85}
             transparent
             opacity={0.92}
             roughness={0.2}
           />
         </RoundedBox>
       </group>
-      <Sparkles count={22} scale={[3.2, 2.2, 3.2]} size={3.2} speed={0.8} color="#fef08a" />
+      <Sparkles
+        count={isSuper ? 34 : 22}
+        scale={[3.6, 2.6, 3.6]}
+        size={isSuper ? 3.8 : 3.2}
+        speed={0.9}
+        color={isSuper ? '#e879f9' : '#fef08a'}
+      />
+    </group>
+  );
+}
+
+/**
+ * Divine Protection (SUPER version of Divine Intervention) 3D Persistent Guardian Aura:
+ * Surrounds the tower in a translucent amethyst divine shield & counter-rotating purple-gold halo rings
+ * for the entire rest of the active turn!
+ */
+export function DivineProtectionAura3D({ towerTopY }: { towerTopY: number }) {
+  const domeRef = useRef<THREE.Mesh>(null);
+  const ringTopRef = useRef<THREE.Mesh>(null);
+  const ringMidRef = useRef<THREE.Mesh>(null);
+  const ringBaseRef = useRef<THREE.Mesh>(null);
+  const auraHeight = Math.max(8, towerTopY + 2.4);
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const pulse = 1 + Math.sin(t * 2.8) * 0.03;
+    if (domeRef.current) {
+      domeRef.current.scale.set(pulse, 1, pulse);
+      domeRef.current.rotation.y = t * 0.25;
+      (domeRef.current.material as THREE.MeshBasicMaterial).opacity =
+        0.11 + Math.sin(t * 3.4) * 0.035;
+    }
+    if (ringTopRef.current) {
+      ringTopRef.current.rotation.z = t * 0.9;
+      ringTopRef.current.position.y = towerTopY + 1.35 + Math.sin(t * 2.2) * 0.18;
+    }
+    if (ringMidRef.current) {
+      ringMidRef.current.rotation.z = -t * 0.65;
+      ringMidRef.current.rotation.x = Math.PI / 2 + Math.sin(t * 1.4) * 0.16;
+    }
+    if (ringBaseRef.current) {
+      ringBaseRef.current.rotation.z = t * 0.55;
+    }
+  });
+
+  return (
+    <group>
+      {/* Translucent amethyst protective barrier cylinder */}
+      <mesh ref={domeRef} position={[0, auraHeight / 2, 0]} raycast={() => null}>
+        <cylinderGeometry args={[3.45, 3.65, auraHeight, 32, 1, true]} />
+        <meshBasicMaterial
+          color="#a855f7"
+          transparent
+          opacity={0.12}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Overhead royal-purple & gold divine halo */}
+      <mesh
+        ref={ringTopRef}
+        position={[0, towerTopY + 1.35, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[2.55, 0.085, 14, 48]} />
+        <meshBasicMaterial color="#e879f9" transparent opacity={0.82} depthWrite={false} />
+      </mesh>
+      {/* Mid-tower tilted guardian shield ring */}
+      <mesh
+        ref={ringMidRef}
+        position={[0, auraHeight * 0.5, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[3.58, 0.055, 12, 48]} />
+        <meshBasicMaterial color="#fde047" transparent opacity={0.62} depthWrite={false} />
+      </mesh>
+      {/* Base radiant violet seal ring */}
+      <mesh
+        ref={ringBaseRef}
+        position={[0, 0.08, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[3.62, 0.075, 12, 48]} />
+        <meshBasicMaterial color="#c084fc" transparent opacity={0.75} depthWrite={false} />
+      </mesh>
+      <pointLight
+        position={[0, towerTopY + 1.6, 0]}
+        color="#c084fc"
+        intensity={18}
+        distance={18}
+      />
+      <Sparkles
+        count={42}
+        scale={[6.8, auraHeight + 1, 6.8]}
+        position={[0, auraHeight * 0.5, 0]}
+        size={3.2}
+        speed={0.95}
+        color="#e879f9"
+      />
+    </group>
+  );
+}
+
+/**
+ * Row Call (SUPER version of Zone Call) 3D Holographic Target Lock:
+ * Wraps the exact locked row in a pulsing neon royal-purple laser perimeter frame + corner brackets!
+ */
+export function RowCallHighlight3D({ layer }: { layer: number }) {
+  const frameRef = useRef<THREE.Group>(null);
+  const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const yCenter = layer * BLOCK_HEIGHT + BLOCK_HEIGHT / 2;
+  const half = 2.58;
+  const barLen = half * 2;
+  const corners: Array<[number, number]> = [
+    [-half, -half],
+    [half, -half],
+    [half, half],
+    [-half, half],
+  ];
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const pulse = 1 + Math.sin(t * 5.2) * 0.025;
+    if (frameRef.current) {
+      frameRef.current.scale.set(pulse, 1, pulse);
+    }
+    if (ringMatRef.current) {
+      ringMatRef.current.opacity = 0.68 + Math.sin(t * 6.5) * 0.25;
+    }
+  });
+
+  return (
+    <group position={[0, yCenter, 0]}>
+      <group ref={frameRef}>
+        {/* 4 glowing neon purple laser perimeter rails around the locked row */}
+        <mesh position={[0, 0, -half]} raycast={() => null}>
+          <boxGeometry args={[barLen, 0.075, 0.075]} />
+          <meshBasicMaterial ref={ringMatRef} color="#e879f9" transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+        <mesh position={[0, 0, half]} raycast={() => null}>
+          <boxGeometry args={[barLen, 0.075, 0.075]} />
+          <meshBasicMaterial color="#e879f9" transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+        <mesh position={[-half, 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.075, 0.075, barLen]} />
+          <meshBasicMaterial color="#e879f9" transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+        <mesh position={[half, 0, 0]} raycast={() => null}>
+          <boxGeometry args={[0.075, 0.075, barLen]} />
+          <meshBasicMaterial color="#e879f9" transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+
+        {/* Translucent royal-purple glowing band covering the locked layer edges */}
+        <mesh raycast={() => null}>
+          <boxGeometry args={[barLen - 0.04, BLOCK_HEIGHT * 0.96, barLen - 0.04]} />
+          <meshBasicMaterial
+            color="#a855f7"
+            transparent
+            opacity={0.14}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+
+        {/* 4 vertical glowing corner target-lock pillars */}
+        {corners.map(([cx, cz], idx) => (
+          <mesh key={idx} position={[cx, 0, cz]} raycast={() => null}>
+            <boxGeometry args={[0.14, BLOCK_HEIGHT + 0.22, 0.14]} />
+            <meshBasicMaterial color="#f0abfc" transparent opacity={0.95} depthWrite={false} />
+          </mesh>
+        ))}
+      </group>
+
+      <Sparkles
+        count={24}
+        scale={[5.6, BLOCK_HEIGHT * 1.4, 5.6]}
+        size={2.8}
+        speed={0.9}
+        color="#e879f9"
+      />
+
+      <Html position={[half + 0.55, 0.12, half + 0.55]} center distanceFactor={16} zIndexRange={[12, 0]}>
+        <div className="pointer-events-none whitespace-nowrap rounded-full border border-purple-300/90 bg-purple-950/95 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-purple-100 shadow-lg shadow-purple-500/50">
+          ★ 🎯 ROW #{layer + 1} ONLY
+        </div>
+      </Html>
     </group>
   );
 }
@@ -712,6 +917,7 @@ export function SmiteLightning3D({
 }) {
   const boltGroupRef = useRef<THREE.Group>(null);
   const ashGroupRef = useRef<THREE.Group>(null);
+  const shockRingsRef = useRef<THREE.Group>(null);
   const lightRef = useRef<THREE.PointLight>(null);
   const spawnedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(smite.id);
@@ -821,6 +1027,16 @@ export function SmiteLightning3D({
     if (lightRef.current) {
       lightRef.current.intensity = showBolt ? (isSuperSmite ? 62 : 42) * (1 - ageSec / boltDur) : 0;
     }
+    if (shockRingsRef.current && isSuperSmite) {
+      const ringFrac = Math.min(1, ageSec / 1.15);
+      shockRingsRef.current.visible = ringFrac < 1;
+      shockRingsRef.current.children.forEach((child, idx) => {
+        const s = 0.4 + Math.pow(ringFrac, 0.65) * (idx === 0 ? 4.4 : 3.2);
+        child.scale.set(s, s, s);
+        const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        mat.opacity = Math.max(0, 0.92 * (1 - ringFrac));
+      });
+    }
     // Expanding puff of ash + embers drifts out over 1.95s
     if (ashGroupRef.current) {
       const ashFrac = Math.min(1, ageSec / 1.95);
@@ -853,21 +1069,41 @@ export function SmiteLightning3D({
         {boltSegments.map((seg, idx) => (
           <group key={idx} position={seg.pos} quaternion={seg.quat}>
             <mesh raycast={() => null}>
-              <cylinderGeometry args={[isSuperSmite ? 0.095 : 0.075, isSuperSmite ? 0.095 : 0.075, seg.len + 0.08, 8]} />
+              <cylinderGeometry args={[isSuperSmite ? 0.11 : 0.075, isSuperSmite ? 0.11 : 0.075, seg.len + 0.08, 8]} />
               <meshBasicMaterial color="#ffffff" />
             </mesh>
             <mesh raycast={() => null}>
-              <cylinderGeometry args={[isSuperSmite ? 0.27 : 0.2, isSuperSmite ? 0.27 : 0.2, seg.len + 0.08, 8]} />
+              <cylinderGeometry args={[isSuperSmite ? 0.34 : 0.2, isSuperSmite ? 0.34 : 0.2, seg.len + 0.08, 8]} />
               <meshBasicMaterial
-                color={isSuperSmite ? '#a855f7' : '#38bdf8'}
+                color={isSuperSmite ? '#c026d3' : '#38bdf8'}
                 transparent
-                opacity={isSuperSmite ? 0.62 : 0.48}
+                opacity={isSuperSmite ? 0.68 : 0.48}
                 depthWrite={false}
               />
             </mesh>
           </group>
         ))}
       </group>
+      {isSuperSmite && (
+        <group ref={shockRingsRef}>
+          {ashOrigins.map((origin, idx) => (
+            <mesh
+              key={`super-ring-${idx}`}
+              position={origin}
+              rotation={[Math.PI / 2, 0, 0]}
+              raycast={() => null}
+            >
+              <torusGeometry args={[1, 0.085, 10, 32]} />
+              <meshBasicMaterial
+                color={idx === 0 ? '#e879f9' : '#a855f7'}
+                transparent
+                opacity={0.92}
+                depthWrite={false}
+              />
+            </mesh>
+          ))}
+        </group>
+      )}
       <group ref={ashGroupRef}>
         {ashPuffs.map((p, idx) => (
           <mesh key={idx} raycast={() => null}>
@@ -1527,8 +1763,8 @@ export function EagleLandingMesh({
   onEagleGrabTopBlock?: () => boolean;
 }) {
   const rootRef = useRef<THREE.Group>(null);
-  const leftWingRef = useRef<THREE.Mesh>(null);
-  const rightWingRef = useRef<THREE.Mesh>(null);
+  const leftWingRef = useRef<THREE.Group>(null);
+  const rightWingRef = useRef<THREE.Group>(null);
   const carriedBlockRef = useRef<THREE.Mesh>(null);
 
   const startedPerfRef = useRef<number>(performance.now());
@@ -1662,7 +1898,17 @@ export function EagleLandingMesh({
   });
 
   return (
-    <group ref={rootRef} position={[cornerA[0] * 7.5, towerTopY + 12.5, cornerA[1] * 7.5]}>
+    <group
+      ref={rootRef}
+      scale={[1.18, 1.18, 1.18]}
+      position={[cornerA[0] * 7.5, towerTopY + 12.5, cornerA[1] * 7.5]}
+    >
+      {/* Royal-purple cosmic aura ring beneath the Super Eagle */}
+      <mesh position={[0, 0.06, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+        <torusGeometry args={[1.15, 0.06, 10, 32]} />
+        <meshBasicMaterial color="#c084fc" transparent opacity={0.78} depthWrite={false} />
+      </mesh>
+      <pointLight position={[0, 0.9, 0]} color="#c084fc" intensity={10} distance={9} />
       {/* Dark Brown Majestic Eagle Body */}
       <mesh position={[0, 0.55, 0]} scale={[1.1, 0.95, 1.55]} castShadow raycast={() => null}>
         <sphereGeometry args={[0.52, 18, 14]} />
@@ -1689,15 +1935,27 @@ export function EagleLandingMesh({
           <meshBasicMaterial color="#fde047" />
         </mesh>
       </group>
-      {/* Wide Sweeping Dark-Brown Wings */}
-      <mesh ref={leftWingRef} position={[0.92, 0.68, -0.05]} castShadow raycast={() => null}>
-        <boxGeometry args={[1.55, 0.11, 0.82]} />
-        <meshStandardMaterial color="#291002" roughness={0.78} />
-      </mesh>
-      <mesh ref={rightWingRef} position={[-0.92, 0.68, -0.05]} castShadow raycast={() => null}>
-        <boxGeometry args={[1.55, 0.11, 0.82]} />
-        <meshStandardMaterial color="#291002" roughness={0.78} />
-      </mesh>
+      {/* Wide Sweeping Dark-Brown Wings with Super Violet-Gold Energy Trim */}
+      <group ref={leftWingRef} position={[0.92, 0.68, -0.05]}>
+        <mesh castShadow raycast={() => null}>
+          <boxGeometry args={[1.55, 0.11, 0.82]} />
+          <meshStandardMaterial color="#291002" roughness={0.78} />
+        </mesh>
+        <mesh position={[0.62, 0.02, -0.15]} raycast={() => null}>
+          <boxGeometry args={[0.38, 0.06, 0.72]} />
+          <meshBasicMaterial color="#d946ef" transparent opacity={0.85} />
+        </mesh>
+      </group>
+      <group ref={rightWingRef} position={[-0.92, 0.68, -0.05]}>
+        <mesh castShadow raycast={() => null}>
+          <boxGeometry args={[1.55, 0.11, 0.82]} />
+          <meshStandardMaterial color="#291002" roughness={0.78} />
+        </mesh>
+        <mesh position={[-0.62, 0.02, -0.15]} raycast={() => null}>
+          <boxGeometry args={[0.38, 0.06, 0.72]} />
+          <meshBasicMaterial color="#d946ef" transparent opacity={0.85} />
+        </mesh>
+      </group>
       {/* White Fan Tail */}
       <mesh position={[0, 0.5, -0.92]} rotation={[0.25, 0, 0]} castShadow raycast={() => null}>
         <boxGeometry args={[0.72, 0.08, 0.68]} />
@@ -1725,7 +1983,7 @@ export function EagleLandingMesh({
       >
         <meshStandardMaterial color="#d4a373" roughness={0.62} emissive="#a855f7" emissiveIntensity={0.22} />
       </RoundedBox>
-      <Sparkles count={18} scale={[3.4, 2.2, 3.4]} position={[0, 0.7, 0]} size={2.8} speed={1.1} color="#c084fc" />
+      <Sparkles count={28} scale={[4.0, 2.5, 4.0]} position={[0, 0.7, 0]} size={3.4} speed={1.25} color="#e879f9" />
     </group>
   );
 }
@@ -1747,6 +2005,8 @@ export function MirageHellMist3D({
   const groupRef = useRef<THREE.Group>(null);
   const coreShellRef = useRef<THREE.Mesh>(null);
   const outerShellRef = useRef<THREE.Mesh>(null);
+  const runeRingARef = useRef<THREE.Mesh>(null);
+  const runeRingBRef = useRef<THREE.Mesh>(null);
   const puffsGroupRef = useRef<THREE.Group>(null);
   const lightRef = useRef<THREE.PointLight>(null);
 
@@ -1805,6 +2065,16 @@ export function MirageHellMist3D({
         0.92 * opacityEnv
       );
     }
+    if (runeRingARef.current) {
+      runeRingARef.current.rotation.z = t * 1.4;
+      runeRingARef.current.position.y = mistHeight * 0.35 + Math.sin(t * 2.2) * 0.8;
+      (runeRingARef.current.material as THREE.MeshBasicMaterial).opacity = 0.82 * opacityEnv;
+    }
+    if (runeRingBRef.current) {
+      runeRingBRef.current.rotation.z = -t * 1.15;
+      runeRingBRef.current.position.y = mistHeight * 0.72 + Math.cos(t * 2.0) * 0.8;
+      (runeRingBRef.current.material as THREE.MeshBasicMaterial).opacity = 0.78 * opacityEnv;
+    }
     if (puffsGroupRef.current) {
       puffsGroupRef.current.children.forEach((child, idx) => {
         const p = puffs[idx];
@@ -1859,6 +2129,25 @@ export function MirageHellMist3D({
           opacity={0.92}
           side={THREE.DoubleSide}
         />
+      </mesh>
+      {/* Counter-rotating arcane fuchsia vortex rings orbiting the Mirage Hell mist */}
+      <mesh
+        ref={runeRingARef}
+        position={[0, mistHeight * 0.35, 0]}
+        rotation={[Math.PI / 2 + 0.14, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[6.1, 0.12, 12, 48]} />
+        <meshBasicMaterial color="#e879f9" transparent opacity={0.82} depthWrite={false} />
+      </mesh>
+      <mesh
+        ref={runeRingBRef}
+        position={[0, mistHeight * 0.72, 0]}
+        rotation={[Math.PI / 2 - 0.14, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[5.9, 0.11, 12, 48]} />
+        <meshBasicMaterial color="#c084fc" transparent opacity={0.78} depthWrite={false} />
       </mesh>
       {/* Dense billowing purple fog puffs */}
       <group ref={puffsGroupRef}>

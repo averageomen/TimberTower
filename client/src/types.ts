@@ -100,6 +100,7 @@ export interface CustomGameConfig {
   enabledPowerUps: PowerUpType[];
   spawnRate: number; // 0.0 to 1.0 chance per turn
   superPowerUpsEnabled?: boolean; // default true
+  superUpgradeChance?: number; // 0.0 to 1.0 chance when rolling a Super-capable base ability (default 0.1)
 }
 
 export type ZoneCallTarget = 'BOTTOM' | 'MIDDLE' | 'TOP';
@@ -164,6 +165,7 @@ export interface DivineAscensionEffect {
   position: Vec3;
   quaternion: Quat;
   spawnedAt: number;
+  isSuper?: boolean;
 }
 
 export interface SmiteEffectState {
@@ -225,7 +227,7 @@ export interface DramaticBannerState {
   id: number;
   title: string;
   subtitle?: string;
-  tone: 'HEAVENLY' | 'DIVINE' | 'SMITE' | 'HOT_POTATO';
+  tone: 'HEAVENLY' | 'DIVINE' | 'DIVINE_SUPER' | 'SMITE' | 'HOT_POTATO' | 'INFERNO';
   createdAt: number;
   durationMs: number;
 }
@@ -279,7 +281,8 @@ export type PowerUpType =
   | 'MIRAGE_HELL'
   | 'TUNGSTEN_BLOCK'
   | 'ROW_CALL'
-  | 'DIVINE_PROTECTION';
+  | 'DIVINE_PROTECTION'
+  | 'INFERNO';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -321,6 +324,7 @@ export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
   LEAD_BLOCK: 'TUNGSTEN_BLOCK',
   ZONE_CALL: 'ROW_CALL',
   DIVINE_INTERVENTION: 'DIVINE_PROTECTION',
+  BURNING_HAND: 'INFERNO',
 };
 
 export const SUPER_STACK_POWER_UPS: readonly PowerUpType[] = Object.keys(
@@ -332,6 +336,7 @@ export function createDefaultCustomConfig(): CustomGameConfig {
     enabledPowerUps: [...ALL_POWER_UPS],
     spawnRate: DEFAULT_POWER_UP_SPAWN_RATE,
     superPowerUpsEnabled: true,
+    superUpgradeChance: SUPER_UPGRADE_CHANCE,
   };
 }
 
@@ -347,9 +352,20 @@ export function isSuperPowerUpsEnabledInRoom(state: RoomState): boolean {
   return false;
 }
 
+export function getEffectiveSuperUpgradeChance(state: RoomState): number {
+  if (!isSuperPowerUpsEnabledInRoom(state)) return 0;
+  if (state.presetMode === 'CUSTOM') {
+    const raw = state.customConfig?.superUpgradeChance;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(0, Math.min(1, raw));
+    }
+  }
+  return SUPER_UPGRADE_CHANCE;
+}
+
 export function pickRandomPowerUp(
   enabledPool?: readonly PowerUpType[],
-  allowSuper: boolean = true
+  superChance: boolean | number = true
 ): PowerUpType | null {
   const pool =
     enabledPool && enabledPool.length > 0
@@ -357,8 +373,14 @@ export function pickRandomPowerUp(
       : ALL_POWER_UPS;
   if (pool.length === 0) return null;
   const baseChoice = pool[Math.floor(Math.random() * pool.length)];
-  const superChoice = allowSuper ? SUPER_UPGRADE_MAP[baseChoice] : undefined;
-  if (superChoice && Math.random() < SUPER_UPGRADE_CHANCE) {
+  const effectiveSuperChance =
+    typeof superChance === 'number'
+      ? Math.max(0, Math.min(1, superChance))
+      : superChance
+        ? SUPER_UPGRADE_CHANCE
+        : 0;
+  const superChoice = effectiveSuperChance > 0 ? SUPER_UPGRADE_MAP[baseChoice] : undefined;
+  if (superChoice && Math.random() < effectiveSuperChance) {
     return superChoice;
   }
   return baseChoice;
@@ -632,6 +654,16 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     isSuper: true,
     baseAbility: 'DIVINE_INTERVENTION',
   },
+  INFERNO: {
+    name: 'Inferno',
+    emoji: '🔥',
+    iconPath: './icons/inferno.png',
+    description:
+      'SUPER: Ignites victim’s pull AND engulfs every block touching it in unpullable purple hellfire for 3 turns!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'BURNING_HAND',
+  },
 };
 
 export interface MirageBlockState {
@@ -695,6 +727,7 @@ export interface BlockState {
   /** Local [minX, maxX, minZ, maxZ] oiled patches for underlayer blocks exposed beneath an incomplete top layer. */
   babyOilZones?: Array<[number, number, number, number]> | null;
   heavenlyTurnsRemaining?: number | null;
+  infernoTurnsRemaining?: number | null;
 }
 
 export interface RoomState {
@@ -724,6 +757,7 @@ export interface RoomState {
   activeTurnLeadBlock?: boolean;
   activeTurnTungstenBlock?: boolean;
   activeTurnBurningHand?: boolean;
+  activeTurnInferno?: boolean;
   activeTurnShotClock?: boolean;
   activeTurnSpeedrunWager?: boolean;
   activeTurnSmokeScreen?: boolean;
@@ -755,6 +789,7 @@ export interface RoomState {
   nextTurnLeadBlock?: boolean;
   nextTurnTungstenBlock?: boolean;
   nextTurnBurningHand?: boolean;
+  nextTurnInferno?: boolean;
   nextTurnDoublePull?: boolean;
   nextTurnShotClock?: boolean;
   nextTurnSpeedrunWager?: boolean;
@@ -801,6 +836,7 @@ export const SPEEDRUN_WAGER_DURATION_MS = 6_000;
 export const SETTLING_DURATION_MS = 3_000;
 export const BURN_DURATION_MS = 10_000;
 export const BURN_MAX_TURNS = 3;
+export const INFERNO_BLOCK_TURNS = 3;
 export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
 export const ICE_BLOCK_MAX_TARGETS = 3;
@@ -1050,7 +1086,7 @@ export function maybeSpawnMysteryBlock(
   );
 }
 
-/** Decrements turn timers on active burning, heavenly, and baby-oiled blocks each turn. */
+/** Decrements turn timers on active burning, inferno, heavenly, and baby-oiled blocks each turn. */
 export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
   blocks: BlockState[];
   extinguishedCount: number;
@@ -1059,6 +1095,7 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
     (b) =>
       !b.isRemoved &&
       (b.effect === 'BURN' ||
+        (b.infernoTurnsRemaining ?? 0) > 0 ||
         (b.heavenlyTurnsRemaining ?? 0) > 0 ||
         (b.babyOilTurnsRemaining ?? 0) > 0)
   );
@@ -1073,6 +1110,7 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
         ...b,
         effect: null,
         burnTurnsRemaining: null,
+        infernoTurnsRemaining: null,
         heavenlyTurnsRemaining: null,
         babyOilTurnsRemaining: null,
         babyOilZones: null,
@@ -1088,6 +1126,13 @@ export function advanceBurningBlocksOnTurn(blocks: BlockState[]): {
       } else {
         updated = { ...updated, effect: 'BURN' as const, burnTurnsRemaining: nextRemaining };
       }
+    }
+    if ((updated.infernoTurnsRemaining ?? 0) > 0) {
+      const nextInferno = (updated.infernoTurnsRemaining ?? 1) - 1;
+      updated = {
+        ...updated,
+        infernoTurnsRemaining: nextInferno > 0 ? nextInferno : null,
+      };
     }
     if ((updated.heavenlyTurnsRemaining ?? 0) > 0) {
       const nextHeaven = (updated.heavenlyTurnsRemaining ?? 1) - 1;
@@ -1498,6 +1543,62 @@ export function getZoneCallLayerRange(
   return { minLayer: midStart, maxLayer: midEnd };
 }
 
+/**
+ * Finds all non-removed blocks physically touching `targetBlockId` (same-layer side neighbors
+ * plus overlapping blocks on the layer directly above and directly below).
+ */
+export function findTouchingBlockIds(
+  blocks: readonly BlockState[],
+  targetBlockId: number
+): number[] {
+  const target = blocks.find((b) => b.id === targetBlockId);
+  if (!target || target.isRemoved) return [];
+
+  const invQ = invertQuat(target.quaternion);
+  const halfW = BLOCK_WIDTH / 2;
+  const halfL = BLOCK_LENGTH / 2;
+  const touchEps = 0.24;
+  const maxVerticalDelta = BLOCK_HEIGHT * 1.45;
+  const touching: number[] = [];
+
+  for (const other of blocks) {
+    if (other.id === target.id || other.isRemoved) continue;
+    const dy = Math.abs(other.position[1] - target.position[1]);
+    if (dy > maxVerticalDelta && Math.abs(other.layer - target.layer) > 1) continue;
+    if (dy > BLOCK_HEIGHT * 1.75) continue;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const sx of [-halfW, halfW]) {
+      for (const sz of [-halfL, halfL]) {
+        const wOff = rotateVecByQuat([sx, 0, sz], other.quaternion);
+        const relWorld: Vec3 = [
+          other.position[0] + wOff[0] - target.position[0],
+          0,
+          other.position[2] + wOff[2] - target.position[2],
+        ];
+        const local = rotateVecByQuat(relWorld, invQ);
+        if (local[0] < minX) minX = local[0];
+        if (local[0] > maxX) maxX = local[0];
+        if (local[2] < minZ) minZ = local[2];
+        if (local[2] > maxZ) maxZ = local[2];
+      }
+    }
+    if (
+      maxX >= -halfW - touchEps &&
+      minX <= halfW + touchEps &&
+      maxZ >= -halfL - touchEps &&
+      minZ <= halfL + touchEps
+    ) {
+      touching.push(other.id);
+    }
+  }
+
+  return touching;
+}
+
 /** Returns all 0-based layer indices selectable for Row Call (every row except bottom row 0 and top row). */
 export function getSelectableRowCallLayers(blocks: BlockState[]): number[] {
   const { highestLayer } = getHighestOccupiedLayer(blocks);
@@ -1509,6 +1610,7 @@ export function getSelectableRowCallLayers(blocks: BlockState[]): number[] {
         !b.isRemoved &&
         !b.isGlued &&
         (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+        (b.infernoTurnsRemaining ?? 0) <= 0 &&
         b.layer === layer
     );
     if (hasPullable) {
@@ -1525,7 +1627,13 @@ export function isBlockSelectable(
   rowCall: number | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
-  if (!target || target.isRemoved || target.isGlued || (target.heavenlyTurnsRemaining ?? 0) > 0) {
+  if (
+    !target ||
+    target.isRemoved ||
+    target.isGlued ||
+    (target.heavenlyTurnsRemaining ?? 0) > 0 ||
+    (target.infernoTurnsRemaining ?? 0) > 0
+  ) {
     return false;
   }
 
@@ -1539,6 +1647,7 @@ export function isBlockSelectable(
         !b.isRemoved &&
         !b.isGlued &&
         (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+        (b.infernoTurnsRemaining ?? 0) <= 0 &&
         b.layer === rowCall
     );
     if (hasSelectableInRow) {
@@ -1556,6 +1665,8 @@ export function isBlockSelectable(
       (b) =>
         !b.isRemoved &&
         !b.isGlued &&
+        (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+        (b.infernoTurnsRemaining ?? 0) <= 0 &&
         b.layer >= range.minLayer &&
         b.layer <= range.maxLayer &&
         b.layer <= maxLegalLayer

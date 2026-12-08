@@ -31,11 +31,13 @@ import {
   DramaticBannerState,
   findEmptyGapSlot,
   findLoosestSafestBlock,
+  findTouchingBlockIds,
   GameMode,
   GamePresetMode,
   GameRulesMode,
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
+  getEffectiveSuperUpgradeChance,
   getHighestOccupiedLayer,
   getInheritedBabyOilTurns,
   getSelectableRowCallLayers,
@@ -45,10 +47,10 @@ import {
   GROUP_EFFORT_WHEEL_DURATION_MS,
   HEAVENLY_BLOCK_TURNS,
   ICE_BLOCK_MAX_TARGETS,
+  INFERNO_BLOCK_TURNS,
   INITIAL_LAYERS,
   isBlockSelectable,
   isSuperPowerUp,
-  isSuperPowerUpsEnabledInRoom,
   KARATE_SMASH_FLIGHT_MS,
   KARATE_SMASH_IMPACT_MS,
   KARATE_SMASH_KO_MS,
@@ -84,6 +86,7 @@ const CLEAR_LOCAL_ABILITIES = {
   activeTurnLeadBlock: false,
   activeTurnTungstenBlock: false,
   activeTurnBurningHand: false,
+  activeTurnInferno: false,
   activeTurnShotClock: false,
   activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
@@ -115,6 +118,7 @@ const CLEAR_LOCAL_ABILITIES = {
   nextTurnLeadBlock: false,
   nextTurnTungstenBlock: false,
   nextTurnBurningHand: false,
+  nextTurnInferno: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
   nextTurnSpeedrunWager: false,
@@ -972,10 +976,16 @@ export default function App() {
                 : ALL_POWER_UPS
         ).filter((p) => p !== 'BABY_OIL');
         const grantedPowerUp: PowerUpType | null = collected
-          ? pickRandomPowerUp(localPool, isSuperPowerUpsEnabledInRoom(localRoomState))
+          ? pickRandomPowerUp(localPool, getEffectiveSuperUpgradeChance(localRoomState))
           : null;
+        const applyInfernoNow = Boolean(
+          powerUpsOn &&
+            localRoomState.activeTurnInferno &&
+            localRoomState.activeBlockId === null
+        );
         const applyBurnCurseNow = Boolean(
-          ((powerUpsOn && localRoomState.activeTurnBurningHand) || isHotTower) &&
+          ((powerUpsOn && (localRoomState.activeTurnBurningHand || applyInfernoNow)) ||
+            isHotTower) &&
             localRoomState.burningBlock?.blockId !== blockId
         );
         const startedBurn = Boolean(
@@ -998,12 +1008,16 @@ export default function App() {
           localRoomState.activeBlockId === blockId &&
           !collected &&
           !startedBurn &&
+          !applyInfernoNow &&
           !applyLeadNow &&
           !applyTungstenNow
         ) {
           return;
         }
 
+        const touchingForInferno = applyInfernoNow
+          ? findTouchingBlockIds(localRoomState.blocks, blockId)
+          : [];
         const now = Date.now();
         const actorName = activePlayer?.name ?? 'Player';
         const superPullNoticeToStamp: SuperPullNoticeState | null =
@@ -1016,34 +1030,43 @@ export default function App() {
                 createdAt: now,
               }
             : null;
-        const grabAbilityNotice: AbilityNoticeState | null = applyTungstenNow
+        const grabAbilityNotice: AbilityNoticeState | null = applyInfernoNow
           ? {
               id: now + Math.floor(Math.random() * 1000) + 1,
-              powerUp: 'TUNGSTEN_BLOCK',
+              powerUp: 'INFERNO',
               actorName,
-              summary: `Block #${blockId + 1} turned into an ultra-heavy 10× Tungsten Block!`,
+              summary: `Inferno engulfed ${touchingForInferno.length} touching block${touchingForInferno.length === 1 ? '' : 's'} in cursed purple flames for 3 turns!`,
               isSuper: true,
               createdAt: now,
             }
-          : applyLeadNow
+          : applyTungstenNow
             ? {
                 id: now + Math.floor(Math.random() * 1000) + 1,
-                powerUp: 'LEAD_BLOCK',
+                powerUp: 'TUNGSTEN_BLOCK',
                 actorName,
-                summary: `Block #${blockId + 1} turned into a 3× heavy Lead Block!`,
-                isSuper: false,
+                summary: `Block #${blockId + 1} turned into an ultra-heavy 10× Tungsten Block!`,
+                isSuper: true,
                 createdAt: now,
               }
-            : startedBurn
+            : applyLeadNow
               ? {
                   id: now + Math.floor(Math.random() * 1000) + 1,
-                  powerUp: 'BURNING_HAND',
+                  powerUp: 'LEAD_BLOCK',
                   actorName,
-                  summary: `Block #${blockId + 1} IGNITED — place it within 10s!`,
+                  summary: `Block #${blockId + 1} turned into a 3× heavy Lead Block!`,
                   isSuper: false,
                   createdAt: now,
                 }
-              : null;
+              : startedBurn
+                ? {
+                    id: now + Math.floor(Math.random() * 1000) + 1,
+                    powerUp: 'BURNING_HAND',
+                    actorName,
+                    summary: `Block #${blockId + 1} IGNITED — place it within 10s!`,
+                    isSuper: false,
+                    createdAt: now,
+                  }
+                : null;
 
         setLocalRoomState((prev) => {
           if (!prev || prev.status !== 'PLAYING') return prev;
@@ -1052,8 +1075,11 @@ export default function App() {
           const prevHotTower = prev.presetMode === 'HOT_TOWER';
           const canCollect =
             prevPowerUpsOn && Boolean(prevTarget?.hasMysteryPowerUp) && grantedPowerUp;
+          const canInferno =
+            prevPowerUpsOn && Boolean(prev.activeTurnInferno) && prev.activeBlockId === null;
           const canBurnCurse =
-            ((prevPowerUpsOn && Boolean(prev.activeTurnBurningHand)) || prevHotTower) &&
+            ((prevPowerUpsOn && (Boolean(prev.activeTurnBurningHand) || canInferno)) ||
+              prevHotTower) &&
             prev.burningBlock?.blockId !== blockId;
           const canBurn =
             (prevPowerUpsOn || prevHotTower) &&
@@ -1069,11 +1095,22 @@ export default function App() {
             Boolean(prev.activeTurnLeadBlock) &&
             !prevTarget?.isHeavy &&
             !prevTarget?.isTungsten;
+          const infernoTouchSet = canInferno
+            ? new Set(findTouchingBlockIds(prev.blocks, blockId))
+            : null;
+          const infernoTurns = INFERNO_BLOCK_TURNS + 1;
 
           const updateBlock = (b: BlockState) => {
-            if (b.id !== blockId) return b;
+            let nextB = b;
+            if (infernoTouchSet?.has(b.id)) {
+              nextB = {
+                ...nextB,
+                infernoTurnsRemaining: Math.max(nextB.infernoTurnsRemaining ?? 0, infernoTurns),
+              };
+            }
+            if (b.id !== blockId) return nextB;
             return {
-              ...b,
+              ...nextB,
               ...(canCollect ? { hasMysteryPowerUp: false } : {}),
               ...(canTungsten ? { isTungsten: true, isHeavy: false } : {}),
               ...(canLead ? { isHeavy: true } : {}),
@@ -1083,7 +1120,9 @@ export default function App() {
             };
           };
 
-          const mutateBlocks = Boolean(canCollect || canTungsten || canLead || canBurnCurse);
+          const mutateBlocks = Boolean(
+            canCollect || canTungsten || canLead || canBurnCurse || canInferno
+          );
 
           const nextBurning = canBurn
             ? {
@@ -1120,6 +1159,7 @@ export default function App() {
             activeTurnBurningHand: canBurnCurse
               ? false
               : Boolean(prev.activeTurnBurningHand),
+            activeTurnInferno: canInferno ? false : Boolean(prev.activeTurnInferno),
             ...(superPullNoticeToStamp ? { superPullNotice: superPullNoticeToStamp } : {}),
             ...(grabAbilityNotice ? { abilityNotice: grabAbilityNotice } : {}),
             lastEliminatedPlayerId: null,
@@ -1144,6 +1184,9 @@ export default function App() {
           } else {
             soundEngine.playPowerUpCollect(false);
           }
+        }
+        if (applyInfernoNow) {
+          soundEngine.playInfernoBurn(false);
         }
         if (applyTungstenNow) {
           soundEngine.playTungstenTransform(false);
@@ -1260,6 +1303,29 @@ export default function App() {
     [activeRoomState, mode, showDramaticBanner]
   );
 
+  const handleInfernoDisallow = useCallback(
+    (blockId: number) => {
+      const target = activeRoomState?.blocks.find((b) => b.id === blockId);
+      const turnsLeft = target?.infernoTurnsRemaining ?? 1;
+      const now = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+      const banner: DramaticBannerState = {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        title: 'OUCH! Too Hot to Pull!',
+        subtitle: `Block #${blockId + 1} is engulfed in Inferno flames (${turnsLeft} turn${turnsLeft === 1 ? '' : 's'} remaining)!`,
+        tone: 'INFERNO',
+        createdAt: now,
+        durationMs: 2200,
+      };
+      soundEngine.playInfernoBurn(mode === 'ONLINE');
+      if (mode === 'ONLINE') {
+        supabaseMultiplayer.broadcastDramaticBanner(banner);
+      } else {
+        showDramaticBanner(banner);
+      }
+    },
+    [activeRoomState, mode, showDramaticBanner]
+  );
+
   const handleDivineInterventionTrigger = useCallback(
     (_fallenBlockId: number, transform: { position: Vec3; quaternion: Quat }) => {
       if (mode === 'LOCAL') {
@@ -1306,6 +1372,7 @@ export default function App() {
               position: [...transform.position],
               quaternion: [...transform.quaternion],
               spawnedAt: now,
+              isSuper: isPersistent,
             },
             dramaticBanner: {
               id: Date.now() + Math.floor(Math.random() * 1000) + 1,
@@ -1317,7 +1384,7 @@ export default function App() {
               subtitle: isPersistent
                 ? 'Tower restored to its last stable state — Divine Protection remains active for the rest of this turn!'
                 : 'The tower was restored to its last stable state!',
-              tone: 'DIVINE',
+              tone: isPersistent ? 'DIVINE_SUPER' : 'DIVINE',
               createdAt: now,
               durationMs: 3800,
             },
@@ -1664,10 +1731,13 @@ export default function App() {
           return;
         }
 
-        if (powerUp === 'BURNING_HAND') {
+        if (powerUp === 'BURNING_HAND' || powerUp === 'INFERNO') {
+          const isInferno = powerUp === 'INFERNO';
           const notice = makeNotice(
-            'BURNING_HAND',
-            "Armed Burning Hand — next player's pulled block will ignite (10s to place)!"
+            powerUp,
+            isInferno
+              ? "Armed INFERNO — all blocks touching the next player's pull will burn & lock for 3 turns!"
+              : "Armed Burning Hand — next player's pulled block will ignite (10s to place)!"
           );
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING') return prev;
@@ -1676,13 +1746,13 @@ export default function App() {
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
-              nextTurnBurningHand: true,
+              ...(isInferno ? { nextTurnInferno: true } : { nextTurnBurningHand: true }),
               abilityNotice: notice,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
           });
-          soundEngine.playAbility('BURNING_HAND', false);
+          soundEngine.playAbility(powerUp, false);
           return;
         }
 
@@ -2609,6 +2679,9 @@ export default function App() {
           activeTurnBurningHand: continueSamePlayer
             ? Boolean(prev.activeTurnBurningHand)
             : Boolean(prev.nextTurnBurningHand),
+          activeTurnInferno: continueSamePlayer
+            ? Boolean(prev.activeTurnInferno)
+            : Boolean(prev.nextTurnInferno),
           activeTurnShotClock: continueSamePlayer
             ? Boolean(prev.activeTurnShotClock)
             : applyShotClockNext,
@@ -2631,6 +2704,7 @@ export default function App() {
             ? Boolean(prev.nextTurnTungstenBlock)
             : false,
           nextTurnBurningHand: continueSamePlayer ? Boolean(prev.nextTurnBurningHand) : false,
+          nextTurnInferno: continueSamePlayer ? Boolean(prev.nextTurnInferno) : false,
           nextTurnShotClock: continueSamePlayer ? Boolean(prev.nextTurnShotClock) : false,
           nextTurnSpeedrunWager: continueSamePlayer
             ? Boolean(prev.nextTurnSpeedrunWager)
@@ -3014,6 +3088,7 @@ export default function App() {
             activeTurnLeadBlock: Boolean(prev.nextTurnLeadBlock),
             activeTurnTungstenBlock: Boolean(prev.nextTurnTungstenBlock),
             activeTurnBurningHand: Boolean(prev.nextTurnBurningHand),
+            activeTurnInferno: Boolean(prev.nextTurnInferno),
             activeTurnShotClock: applyShotClockNext,
             activeTurnSpeedrunWager: applySpeedrunNext,
             activeTurnSmokeScreen: Boolean(prev.nextTurnSmokeScreen),
@@ -3023,6 +3098,7 @@ export default function App() {
             nextTurnLeadBlock: false,
             nextTurnTungstenBlock: false,
             nextTurnBurningHand: false,
+            nextTurnInferno: false,
             nextTurnShotClock: false,
             nextTurnSpeedrunWager: false,
             nextTurnSmokeScreen: false,
@@ -3699,6 +3775,9 @@ export default function App() {
             babyOilPuddle={activeRoomState?.babyOilPuddle ?? null}
             raptureState={activeRoomState?.raptureState ?? null}
             divineInterventionArmed={Boolean(activeRoomState?.divineIntervention)}
+            divineProtectionActive={Boolean(
+              activeRoomState?.divineIntervention?.persistentForTurn
+            )}
             divineAscension={activeRoomState?.divineAscension ?? null}
             smiteEffect={activeRoomState?.smiteEffect ?? null}
             karateSmash={activeRoomState?.karateSmash ?? null}
@@ -3721,6 +3800,7 @@ export default function App() {
             onPigeonPoopBlock={handlePigeonPoopBlock}
             onEagleGrabBlock={handleEagleGrabBlock}
             onHeavenlyDisallow={handleHeavenlyDisallow}
+            onInfernoDisallow={handleInfernoDisallow}
             onDivineInterventionTrigger={handleDivineInterventionTrigger}
             onFloatingBlockChange={setFloatingBlockId}
             onBlinkPlaceFallback={handleBlinkPlaceFallback}

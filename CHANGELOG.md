@@ -1,5 +1,23 @@
 # Timber Stack Changelog
 
+## v1.0.40
+### New Super Power-Up ("Inferno"), Distinct 3D Super Visuals, Custom Super Chance Slider & Centered HUD
+- **🔥 New Super Power-Up — Inferno (`BURNING_HAND` → `INFERNO`)**:
+  - Arms for the next player's turn (inheriting Burning Hand's activation rules) and joins the **⚡ Super Stack** pool automatically.
+  - When the victim pulls a block out, it ignites AND **every block touching the pulled block** (adjacent side neighbors + overlapping blocks directly above and below) gets engulfed in cursed purple-orange **Inferno** flames for **3 turns** (`★ 🔥 3T`).
+  - Attempting to pull an Inferno block triggers a sizzling **burning sound effect** + dramatic warning banner and prevents the block from being pulled out!
+- **✨ Distinct In-Game 3D Visuals for All Super Power-Ups**:
+  - **🪨 Tungsten Block**: Solid forged obsidian-violet metallic ingot (no wood grain, high-gloss `0.96` metalness) wrapped in glowing violet-fuchsia forge bands, sparkles, and a `★ 🪨 10×` badge.
+  - **🎯 Row Call**: Neon royal-purple holographic laser perimeter frame + 4 corner target-lock pillars + `★ 🎯 ROW #X ONLY` tag wrapped directly around the locked row, with purple-highlighted selectable blocks.
+  - **🛡️ Divine Protection**: Translucent amethyst guardian barrier dome + counter-rotating purple/gold angelic halo rings around the tower while armed, plus purple-gold `DivineAscension3D` beam & royal-purple `DIVINE_SUPER` dramatic banner on save.
+  - **⚡ Super-Smite**: Thicker magenta-white mega-bolts + expanding purple plasma shockwave rings at all 3 struck blocks.
+  - **🦅 Eagle Landing**: Larger (`1.18×`) Bald Eagle with glowing magenta wingtip trim & cosmic purple aura halo.
+  - **🔮 Mirage Hell**: Counter-rotating glowing fuchsia arcane vortex rings orbiting outside the 3-second opaque purple mist.
+- **🎛️ Custom Mode Super Upgrade Chance Slider**:
+  - Added a **Super Upgrade Chance (`5%`–`100%`, step `5%`)** purple slider inside Custom Mode controlling how often a pulled `★` base ability upgrades into its Super form.
+- **🎯 Centered HUD Layout**:
+  - Switched both the top Turn/Timer bar and bottom Power-Up bar to balanced 3-column CSS grids (`grid-cols-[1fr_auto_1fr]`) so the Turn/Timer panel and Power-Up bar stay dead-center horizontally at all times (even when badges wrap or Chat opens/closes).
+
 ## v1.0.39
 ### Super Power-Ups, "Super Stack" Mode, Prominent UI Ability Notices & Divine Intervention Fix
 - **★ Super Power-Ups (1:10 Upgrade Chance)**:

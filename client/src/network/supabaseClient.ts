@@ -29,10 +29,12 @@ import {
   DramaticBannerState,
   findEmptyGapSlot,
   findLoosestSafestBlock,
+  findTouchingBlockIds,
   GamePresetMode,
   GameRulesMode,
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
+  getEffectiveSuperUpgradeChance,
   getHighestOccupiedLayer,
   getInheritedBabyOilTurns,
   getSelectableRowCallLayers,
@@ -42,10 +44,10 @@ import {
   GROUP_EFFORT_WHEEL_DURATION_MS,
   HEAVENLY_BLOCK_TURNS,
   ICE_BLOCK_MAX_TARGETS,
+  INFERNO_BLOCK_TURNS,
   INITIAL_LAYERS,
   isBlockSelectable,
   isSuperPowerUp,
-  isSuperPowerUpsEnabledInRoom,
   KARATE_SMASH_FLIGHT_MS,
   KARATE_SMASH_IMPACT_MS,
   KARATE_SMASH_KO_MS,
@@ -82,6 +84,7 @@ const CLEAR_TURN_ABILITIES = {
   activeTurnLeadBlock: false,
   activeTurnTungstenBlock: false,
   activeTurnBurningHand: false,
+  activeTurnInferno: false,
   activeTurnShotClock: false,
   activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
@@ -113,6 +116,7 @@ const CLEAR_TURN_ABILITIES = {
   nextTurnLeadBlock: false,
   nextTurnTungstenBlock: false,
   nextTurnBurningHand: false,
+  nextTurnInferno: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
   nextTurnSpeedrunWager: false,
@@ -927,6 +931,7 @@ class SupabaseRoomController {
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
     const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
     const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
+    const applyInfernoNext = powerUpsOn && Boolean(this.roomState.nextTurnInferno);
     const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
     const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
     const applyShotClockNext =
@@ -960,6 +965,7 @@ class SupabaseRoomController {
       activeTurnLeadBlock: applyLeadNext,
       activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
+      activeTurnInferno: applyInfernoNext,
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
@@ -982,6 +988,7 @@ class SupabaseRoomController {
       nextTurnLeadBlock: false,
       nextTurnTungstenBlock: false,
       nextTurnBurningHand: false,
+      nextTurnInferno: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
@@ -1632,6 +1639,7 @@ class SupabaseRoomController {
     if (Boolean(incoming.activeTurnLeadBlock) !== Boolean(local.activeTurnLeadBlock)) return true;
     if (Boolean(incoming.activeTurnTungstenBlock) !== Boolean(local.activeTurnTungstenBlock)) return true;
     if (Boolean(incoming.activeTurnBurningHand) !== Boolean(local.activeTurnBurningHand)) return true;
+    if (Boolean(incoming.activeTurnInferno) !== Boolean(local.activeTurnInferno)) return true;
     if (Boolean(incoming.activeTurnShotClock) !== Boolean(local.activeTurnShotClock)) return true;
     if (Boolean(incoming.activeTurnSpeedrunWager) !== Boolean(local.activeTurnSpeedrunWager)) return true;
     if (Boolean(incoming.activeTurnSmokeScreen) !== Boolean(local.activeTurnSmokeScreen)) return true;
@@ -2402,7 +2410,7 @@ class SupabaseRoomController {
     if (collectedPowerUp) {
       grantedPowerUp = pickRandomPowerUp(
         GROUP_EFFORT_HELPFUL_POWER_UPS,
-        isSuperPowerUpsEnabledInRoom(this.roomState)
+        getEffectiveSuperUpgradeChance(this.roomState)
       );
       if (grantedPowerUp) {
         nextPlayers = nextPlayers.map((p) =>
@@ -2992,13 +3000,21 @@ class SupabaseRoomController {
       !isBlockSelectable(
         this.roomState.blocks,
         blockId,
-        this.roomState.activeTurnZoneCall ?? null
+        this.roomState.activeTurnZoneCall ?? null,
+        this.roomState.activeTurnRowCall ?? null
       )
     ) {
+      const clicked = this.roomState.blocks.find((b) => b.id === blockId);
+      if ((clicked?.infernoTurnsRemaining ?? 0) > 0) {
+        soundEngine.playInfernoBurn(true);
+        return;
+      }
       this.callbacks?.onError(
-        this.roomState.activeTurnZoneCall
-          ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
-          : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
+        typeof this.roomState.activeTurnRowCall === 'number'
+          ? `Row Call: You must pull from Row #${this.roomState.activeTurnRowCall + 1}!`
+          : this.roomState.activeTurnZoneCall
+            ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
+            : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
       );
       return;
     }
@@ -3016,8 +3032,14 @@ class SupabaseRoomController {
     const isHotTower = this.roomState.presetMode === 'HOT_TOWER';
     let grantedPowerUp: PowerUpType | null = null;
     const collectedPowerUp = powerUpsOn && Boolean(targetBlock?.hasMysteryPowerUp);
+    const applyInfernoCurseNow =
+      powerUpsOn &&
+      Boolean(this.roomState.activeTurnInferno) &&
+      this.roomState.activeBlockId === null;
     const applyBurnCurseNow =
-      ((powerUpsOn && Boolean(this.roomState.activeTurnBurningHand)) || isHotTower) &&
+      ((powerUpsOn &&
+        (Boolean(this.roomState.activeTurnBurningHand) || applyInfernoCurseNow)) ||
+        isHotTower) &&
       this.roomState.burningBlock?.blockId !== blockId;
     const startedBurn =
       (powerUpsOn || isHotTower) &&
@@ -3036,6 +3058,7 @@ class SupabaseRoomController {
       this.roomState.activeBlockId !== blockId ||
       collectedPowerUp ||
       startedBurn ||
+      applyInfernoCurseNow ||
       applyLeadNow ||
       applyTungstenNow;
 
@@ -3048,6 +3071,7 @@ class SupabaseRoomController {
     let nextActiveTurnLead = Boolean(this.roomState.activeTurnLeadBlock);
     let nextActiveTurnTungsten = Boolean(this.roomState.activeTurnTungstenBlock);
     let nextActiveTurnBurn = Boolean(this.roomState.activeTurnBurningHand);
+    let nextActiveTurnInferno = Boolean(this.roomState.activeTurnInferno);
     let nextSuperPullNotice: SuperPullNoticeState | null | undefined = undefined;
     let nextAbilityNotice: AbilityNoticeState | null | undefined = undefined;
     const serverNow = this.getServerNow();
@@ -3055,7 +3079,7 @@ class SupabaseRoomController {
     if (collectedPowerUp) {
       grantedPowerUp = pickRandomPowerUp(
         getEffectivePowerUpPool(this.roomState),
-        isSuperPowerUpsEnabledInRoom(this.roomState)
+        getEffectiveSuperUpgradeChance(this.roomState)
       );
       if (grantedPowerUp) {
         nextPlayers = nextPlayers.map((p, idx) =>
@@ -3113,6 +3137,29 @@ class SupabaseRoomController {
       };
     }
 
+    if (applyInfernoCurseNow) {
+      nextActiveTurnInferno = false;
+      const touchingIds = new Set(findTouchingBlockIds(nextBlocks, blockId));
+      const infernoTurns = INFERNO_BLOCK_TURNS + 1;
+      const markInferno = (b: BlockState) =>
+        touchingIds.has(b.id)
+          ? {
+              ...b,
+              infernoTurnsRemaining: Math.max(b.infernoTurnsRemaining ?? 0, infernoTurns),
+            }
+          : b;
+      nextBlocks = nextBlocks.map(markInferno);
+      nextStableBlocks = nextStableBlocks.map(markInferno);
+      nextAbilityNotice = {
+        id: Date.now() + Math.floor(Math.random() * 1000) + 3,
+        powerUp: 'INFERNO',
+        actorName: active.name,
+        summary: `Inferno engulfed ${touchingIds.size} touching block${touchingIds.size === 1 ? '' : 's'} in cursed purple flames for 3 turns!`,
+        isSuper: true,
+        createdAt: serverNow,
+      };
+    }
+
     if (applyBurnCurseNow) {
       nextActiveTurnBurn = false;
       nextBlocks = nextBlocks.map((b) =>
@@ -3142,6 +3189,7 @@ class SupabaseRoomController {
       activeTurnLeadBlock: nextActiveTurnLead,
       activeTurnTungstenBlock: nextActiveTurnTungsten,
       activeTurnBurningHand: nextActiveTurnBurn,
+      activeTurnInferno: nextActiveTurnInferno,
       players: nextPlayers,
       blocks: nextBlocks,
       lastStableBlocks: nextStableBlocks,
@@ -3160,6 +3208,9 @@ class SupabaseRoomController {
       } else {
         soundEngine.playPowerUpCollect(true);
       }
+    }
+    if (applyInfernoCurseNow) {
+      soundEngine.playInfernoBurn(true);
     }
     if (applyTungstenNow) {
       soundEngine.playTungstenTransform(true);
@@ -3889,21 +3940,24 @@ class SupabaseRoomController {
     }
 
     // Non-targeted instant / self-buff / next-turn curse abilities
-    if (powerUp === 'BURNING_HAND') {
+    if (powerUp === 'BURNING_HAND' || powerUp === 'INFERNO') {
+      const isInferno = powerUp === 'INFERNO';
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
-        nextTurnBurningHand: true,
+        ...(isInferno ? { nextTurnInferno: true } : { nextTurnBurningHand: true }),
         abilityNotice: makeNotice(
-          'BURNING_HAND',
+          powerUp,
           active.name,
-          "Next player's pulled block will ignite with a 10s burn timer!"
+          isInferno
+            ? "Armed INFERNO — all blocks touching the next player's pull will burn & lock for 3 turns!"
+            : "Next player's pulled block will ignite with a 10s burn timer!"
         ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('BURNING_HAND', true);
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -4557,6 +4611,7 @@ class SupabaseRoomController {
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
     const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
     const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
+    const applyInfernoNext = powerUpsOn && Boolean(this.roomState.nextTurnInferno);
     const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
     const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
     const applyShotClockNext =
@@ -4591,6 +4646,7 @@ class SupabaseRoomController {
       activeTurnLeadBlock: applyLeadNext,
       activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
+      activeTurnInferno: applyInfernoNext,
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
@@ -4612,6 +4668,7 @@ class SupabaseRoomController {
       nextTurnLeadBlock: false,
       nextTurnTungstenBlock: false,
       nextTurnBurningHand: false,
+      nextTurnInferno: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
@@ -4699,12 +4756,13 @@ class SupabaseRoomController {
         position: [...transform.position],
         quaternion: [...transform.quaternion],
         spawnedAt: serverNow,
+        isSuper: stayArmed,
       },
       dramaticBanner: {
         id: Date.now() + Math.floor(Math.random() * 1000) + 1,
         title: bannerTitle,
         subtitle: bannerSubtitle,
-        tone: 'DIVINE',
+        tone: stayArmed ? 'DIVINE_SUPER' : 'DIVINE',
         createdAt: serverNow,
         durationMs: 3800,
       },

@@ -393,6 +393,7 @@ function GameModePanel({
 
   const spawnPct = Math.round((customConfig.spawnRate ?? 0.45) * 100);
   const customSupersEnabled = customConfig.superPowerUpsEnabled !== false;
+  const customSuperChancePct = Math.round((customConfig.superUpgradeChance ?? 0.1) * 100);
 
   return (
     <div className="space-y-2.5 rounded-xl border border-stone-800 bg-stone-950/60 p-3">
@@ -547,42 +548,74 @@ function GameModePanel({
 
       {presetMode === 'CUSTOM' && (
         <div className="space-y-2.5 rounded-xl border border-cyan-500/25 bg-stone-900/80 p-2.5">
-          {/* Super Power-Ups Toggle inside Custom Menu */}
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-purple-500/35 bg-purple-950/35 px-2.5 py-1.5">
-            <div>
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
-                <span>★ Super Power-Ups</span>
-                <span className="rounded bg-purple-500/25 px-1 py-0.5 text-[9px] font-bold text-purple-200">
-                  1:10
-                </span>
+          {/* Super Power-Ups Toggle & Upgrade Chance Slider inside Custom Menu */}
+          <div className="space-y-2 rounded-lg border border-purple-500/35 bg-purple-950/35 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
+                  <span>★ Super Power-Ups</span>
+                  {customSupersEnabled && (
+                    <span className="rounded bg-purple-500/30 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-purple-100">
+                      {customSuperChancePct === 10 ? '10% (1:10)' : `${customSuperChancePct}%`}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[9.5px] text-purple-200/70">
+                  Allow enabled ★ abilities to upgrade into Super forms
+                </div>
               </div>
-              <div className="text-[9.5px] text-purple-200/70">
-                Allow enabled ★ abilities to upgrade into Super forms
-              </div>
+              <button
+                type="button"
+                disabled={!editable}
+                onClick={() =>
+                  onChangeCustomConfig({
+                    ...customConfig,
+                    superPowerUpsEnabled: !customSupersEnabled,
+                  })
+                }
+                className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full border transition ${
+                  customSupersEnabled
+                    ? 'border-purple-400/80 bg-purple-500/80'
+                    : 'border-stone-700 bg-stone-800'
+                } ${!editable ? 'cursor-default opacity-75' : 'cursor-pointer hover:brightness-110'}`}
+                aria-pressed={customSupersEnabled}
+                title={customSupersEnabled ? 'Disable Super Power-Ups' : 'Enable Super Power-Ups'}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                    customSupersEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={!editable}
-              onClick={() =>
-                onChangeCustomConfig({
-                  ...customConfig,
-                  superPowerUpsEnabled: !customSupersEnabled,
-                })
-              }
-              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full border transition ${
-                customSupersEnabled
-                  ? 'border-purple-400/80 bg-purple-500/80'
-                  : 'border-stone-700 bg-stone-800'
-              } ${!editable ? 'cursor-default opacity-75' : 'cursor-pointer hover:brightness-110'}`}
-              aria-pressed={customSupersEnabled}
-              title={customSupersEnabled ? 'Disable Super Power-Ups' : 'Enable Super Power-Ups'}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
-                  customSupersEnabled ? 'translate-x-5' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+
+            {customSupersEnabled && (
+              <div className="border-t border-purple-500/20 pt-1.5">
+                <div className="mb-1 flex items-center justify-between text-[10.5px]">
+                  <span className="font-semibold text-purple-200/90">
+                    Super Upgrade Chance (when pulling base ★)
+                  </span>
+                  <span className="rounded bg-purple-900/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-fuchsia-200">
+                    {customSuperChancePct}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={100}
+                  step={5}
+                  disabled={!editable}
+                  value={Math.max(5, Math.min(100, customSuperChancePct || 10))}
+                  onChange={(e) =>
+                    onChangeCustomConfig({
+                      ...customConfig,
+                      superUpgradeChance: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="h-1.5 w-full cursor-pointer accent-purple-400 disabled:cursor-default disabled:opacity-60"
+                />
+              </div>
+            )}
           </div>
 
           {/* Spawn Rate Slider */}

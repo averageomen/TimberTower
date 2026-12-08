@@ -23,6 +23,7 @@ interface JengaBlockProps {
   isDynamic: boolean;
   isAnchoredByEasyExtract?: boolean;
   isLockedOutByZone?: boolean;
+  isRowCallTarget?: boolean;
   lockedOutTooltip?: string | null;
   isLoosestPinged?: boolean;
   isPieceOnHandWaiting?: boolean;
@@ -54,6 +55,7 @@ export function JengaBlock({
   isDynamic,
   isAnchoredByEasyExtract = false,
   isLockedOutByZone = false,
+  isRowCallTarget = false,
   lockedOutTooltip = null,
   isLoosestPinged = false,
   isPieceOnHandWaiting = false,
@@ -99,6 +101,8 @@ export function JengaBlock({
   const useLowerOilFriction = isBabyOiled && !hasPartialBabyOilZones;
   const heavenlyTurns = block.heavenlyTurnsRemaining ?? 0;
   const isHeavenly = heavenlyTurns > 0;
+  const infernoTurns = block.infernoTurnsRemaining ?? 0;
+  const isInferno = infernoTurns > 0;
 
   // Compute visible Baby Oil coating patches across the wide central 3.6 x 3.6 top zone,
   // including exposed sticking-out sections on the layer immediately below an incomplete top layer.
@@ -219,14 +223,18 @@ export function JengaBlock({
     tintColor = '#67e8f9';
     emissive = '#0284c7';
     emissiveIntensity = isHovered || isBeingDragged ? 0.65 : 0.4;
+  } else if (isInferno) {
+    tintColor = '#2e0845';
+    emissive = '#d946ef';
+    emissiveIntensity = 0.85;
   } else if (isBurnBlock) {
     tintColor = '#fb923c';
     emissive = '#ea580c';
     emissiveIntensity = 0.55;
   } else if (isTungsten) {
-    tintColor = '#312e4a';
-    emissive = '#9333ea';
-    emissiveIntensity = 0.36;
+    tintColor = '#251a45';
+    emissive = '#a855f7';
+    emissiveIntensity = isHovered || isBeingDragged ? 0.82 : 0.56;
   } else if (isHeavy) {
     tintColor = '#64748b';
     emissive = '#4338ca';
@@ -239,6 +247,10 @@ export function JengaBlock({
     tintColor = '#bfdbfe';
     emissive = '#2563eb';
     emissiveIntensity = 0.2;
+  } else if (isRowCallTarget && !isMystery) {
+    tintColor = '#e9d5ff';
+    emissive = '#a855f7';
+    emissiveIntensity = isHovered || isBeingDragged ? 0.65 : 0.34;
   } else if (isMystery) {
     tintColor = '#fde047';
     emissive = '#f59e0b';
@@ -309,6 +321,16 @@ export function JengaBlock({
       mat.color.set('#6ee7b7');
       mat.emissive.set('#10b981');
       mat.emissiveIntensity = 0.45 + 0.75 * pulse;
+    } else if (isInferno) {
+      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 8.5 + block.id);
+      mat.color.set(pulse > 0.55 ? '#581c87' : '#2e0845');
+      mat.emissive.set(pulse > 0.6 ? '#f97316' : '#d946ef');
+      mat.emissiveIntensity = 0.62 + 0.68 * pulse;
+    } else if (isTungsten) {
+      const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 4.2);
+      mat.color.set('#251a45');
+      mat.emissive.set('#a855f7');
+      mat.emissiveIntensity = (isHovered || isBeingDragged ? 0.65 : 0.42) + 0.35 * pulse;
     } else if (isHeavenly || isRaptureRising || isRaptureReady) {
       const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * 2.2);
       mat.color.set('#fef9c3');
@@ -389,24 +411,24 @@ export function JengaBlock({
       >
         <meshStandardMaterial
           ref={materialRef}
-          map={maps.map}
-          bumpMap={maps.bumpMap}
+          map={isTungsten ? null : maps.map}
+          bumpMap={isTungsten ? null : maps.bumpMap}
           bumpScale={0.012}
-          roughnessMap={maps.roughnessMap}
+          roughnessMap={isTungsten ? null : maps.roughnessMap}
           roughness={
             isLockedOutByZone
               ? 0.88
               : isIceBlock
                 ? 0.08
                 : isTungsten
-                  ? 0.2
+                  ? 0.14
                   : isHeavy
                     ? 0.28
                   : isGlued
                     ? 0.22
                     : 0.62
           }
-          metalness={isIceBlock ? 0.35 : isTungsten ? 0.92 : isHeavy ? 0.78 : 0.03}
+          metalness={isIceBlock ? 0.35 : isTungsten ? 0.96 : isHeavy ? 0.78 : 0.03}
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -440,7 +462,7 @@ export function JengaBlock({
         />
       )}
 
-      {isBurnBlock && (
+      {isBurnBlock && !isInferno && (
         <Sparkles
           count={14}
           scale={[1.8, 0.9, 4.8]}
@@ -450,12 +472,95 @@ export function JengaBlock({
         />
       )}
 
-      {isTungsten && !isBeingDragged && (
-        <Html position={[0, 0.44, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
-          <div className="pointer-events-none whitespace-nowrap rounded-full border border-purple-400/90 bg-purple-950/95 px-2 py-0.5 text-[10px] font-black text-purple-100 shadow-lg shadow-purple-500/40">
-            🪨 10×
-          </div>
-        </Html>
+      {isInferno && (
+        <>
+          {/* Blazing cursed royal-purple & hellfire flames engulfing the unpullable Inferno block */}
+          {[-1.55, -0.5, 0.55, 1.55].map((zOff, fIdx) => (
+            <group key={`inf-flame-${fIdx}`} position={[0, BLOCK_HEIGHT / 2 + 0.14, zOff]}>
+              <mesh raycast={() => null}>
+                <coneGeometry args={[0.28, 0.56, 6]} />
+                <meshBasicMaterial
+                  color={fIdx % 2 === 0 ? '#d946ef' : '#a855f7'}
+                  transparent
+                  opacity={0.78}
+                  depthWrite={false}
+                />
+              </mesh>
+              <mesh position={[0, -0.05, 0]} raycast={() => null}>
+                <coneGeometry args={[0.14, 0.34, 5]} />
+                <meshBasicMaterial
+                  color="#fb923c"
+                  transparent
+                  opacity={0.85}
+                  depthWrite={false}
+                />
+              </mesh>
+            </group>
+          ))}
+          <Sparkles
+            count={22}
+            scale={[2.0, 1.15, 5.0]}
+            position={[0, 0.2, 0]}
+            size={3.2}
+            speed={1.2}
+            color="#e879f9"
+          />
+          <Sparkles
+            count={10}
+            scale={[1.8, 1.0, 4.7]}
+            position={[0, 0.18, 0]}
+            size={2.6}
+            speed={1.1}
+            color="#fb923c"
+          />
+          {!isBeingDragged && (
+            <Html position={[0, 0.52, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
+              <div className="pointer-events-none whitespace-nowrap rounded-full border border-fuchsia-300/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/95 to-orange-950/95 px-2 py-0.5 text-[10px] font-black text-fuchsia-100 shadow-lg shadow-fuchsia-500/55">
+                ★ 🔥 {infernoTurns}T
+              </div>
+            </Html>
+          )}
+        </>
+      )}
+
+      {isTungsten && (
+        <>
+          {/* Forged glowing violet-fuchsia metallic bands wrapping the 10× Tungsten ingot */}
+          <mesh position={[0, 0, -1.45]} raycast={() => null}>
+            <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, 0.22]} />
+            <meshStandardMaterial
+              color="#c084fc"
+              emissive="#d946ef"
+              emissiveIntensity={1.15}
+              metalness={0.88}
+              roughness={0.18}
+            />
+          </mesh>
+          <mesh position={[0, 0, 1.45]} raycast={() => null}>
+            <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, 0.22]} />
+            <meshStandardMaterial
+              color="#c084fc"
+              emissive="#d946ef"
+              emissiveIntensity={1.15}
+              metalness={0.88}
+              roughness={0.18}
+            />
+          </mesh>
+          <Sparkles
+            count={18}
+            scale={[1.9, 0.95, 4.9]}
+            size={2.8}
+            speed={0.45}
+            color="#e879f9"
+          />
+          {!isBeingDragged && (
+            <Html position={[0, 0.48, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
+              <div className="pointer-events-none whitespace-nowrap rounded-full border border-fuchsia-300/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/95 to-indigo-950/95 px-2 py-0.5 text-[10px] font-black text-purple-100 shadow-lg shadow-purple-500/60">
+                ★ 🪨 10×
+              </div>
+            </Html>
+          )}
+        </>
       )}
 
       {isHeavy && !isTungsten && (
