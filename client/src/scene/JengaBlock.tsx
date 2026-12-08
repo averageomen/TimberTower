@@ -316,7 +316,7 @@ export function JengaBlock({
     }
   });
 
-  if (block.isRemoved) {
+  if (block.isRemoved || isKarateLaunched) {
     return null;
   }
 

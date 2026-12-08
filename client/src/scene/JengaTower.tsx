@@ -3362,17 +3362,25 @@ function TowerPhysicsContent({
                 glueJointsRef.current.delete(key);
               }
             }
-            // Move the sensor body safely out of the tower so it has zero physical interference
+            // Synchronously disable all colliders & body in Rapier WASM BEFORE the next physics step
+            // (never sweep with setNextKinematicTranslation, which bulldozes blocks below!).
             const flickedBody = getLiveBody(flickedId);
             if (flickedBody) {
               try {
+                const nCols = flickedBody.numColliders();
+                for (let ci = 0; ci < nCols; ci++) {
+                  const col = flickedBody.collider(ci);
+                  col.setSensor(true);
+                  col.setEnabled(false);
+                }
                 flickedBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
                 flickedBody.setAngvel({ x: 0, y: 0, z: 0 }, false);
-                flickedBody.setNextKinematicTranslation({ x: 0, y: -60, z: 0 });
+                flickedBody.setEnabled(false);
               } catch {
                 // Ignore already-disposed body
               }
             }
+            bodyRefs.current.delete(flickedId);
             // Wake immediate neighbors so the tower reacts naturally to losing this block
             const flickedBlock = blocks.find((b) => b.id === flickedId);
             const flickLayer = flickedBlock?.layer ?? 0;

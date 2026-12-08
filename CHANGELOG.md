@@ -1,5 +1,9 @@
 # Timber Stack Changelog
 
+## v1.0.38
+### Karate Flick Zero-Collision Launch Fix
+- **🥋 Clean Collision-Free Final Smash Launch**: Fixed a physics bug where the Final Smashed block swept downward through the tower on launch before React flipped `sensor={true}`. Colliders and the rigid body are now disabled synchronously inside Rapier WASM at the exact moment of launch (`col.setSensor(true)`, `col.setEnabled(false)`, `body.setEnabled(false)`) and unmounted cleanly, so the block launches out with **zero collision** and never scrambles the tower.
+
 ## v1.0.37
 ### Smash Bros Karate Flick Rework, New Ability ("Law & Order") & Baby Oil Friction Tune
 - **🥋 Karate Flick — Super Smash Bros. Ultimate Rework**:
