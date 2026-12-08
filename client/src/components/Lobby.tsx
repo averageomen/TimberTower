@@ -38,6 +38,8 @@ import {
   POWER_UP_META,
   PowerUpType,
   RoomState,
+  SUPER_STACK_POWER_UPS,
+  SUPER_UPGRADE_MAP,
 } from '../types';
 import {
   APP_VERSION,
@@ -232,15 +234,18 @@ interface GameModePanelProps {
   rulesMode: GameRulesMode;
   presetMode: GamePresetMode;
   customConfig: CustomGameConfig;
+  superPowerUpsEnabled: boolean;
   editable: boolean;
   isLocalMode?: boolean;
   onSelectGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
   onChangeCustomConfig: (config: CustomGameConfig) => void;
+  onToggleSuperPowerUps: (enabled: boolean) => void;
 }
 
 type TopGameModeId =
   | 'CLASSIC'
   | 'STANDARD'
+  | 'SUPER_STACK'
   | 'HOT_TOWER'
   | 'BOUNCE_HOUSE'
   | 'CUSTOM'
@@ -267,6 +272,12 @@ const GAME_MODE_CARDS: Array<{
     accent: 'border-amber-400/75 bg-amber-500/20 text-amber-100',
   },
   {
+    id: 'SUPER_STACK',
+    title: '⚡ Super Stack',
+    subtitle: 'Only Super-capable abilities (1:10)',
+    accent: 'border-purple-400/85 bg-purple-500/25 text-purple-100',
+  },
+  {
     id: 'HOT_TOWER',
     title: '🔥 Hot Tower',
     subtitle: 'Every pulled block burns',
@@ -281,7 +292,7 @@ const GAME_MODE_CARDS: Array<{
   {
     id: 'CUSTOM',
     title: '⚙️ Custom',
-    subtitle: 'Pick abilities & spawn rate',
+    subtitle: 'Pick abilities, Supers & rate',
     accent: 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100',
   },
   {
@@ -295,12 +306,11 @@ const GAME_MODE_CARDS: Array<{
     title: '🤝 Group Effort',
     subtitle: 'Co-op turns • Debuff wheel',
     accent: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100',
-    fullWidth: true,
   },
 ];
 
 const ELIMINATION_SUBMODES: Array<{
-  id: 'CLASSIC' | 'STANDARD' | 'CUSTOM';
+  id: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'CUSTOM';
   title: string;
   subtitle: string;
   accent: string;
@@ -314,8 +324,14 @@ const ELIMINATION_SUBMODES: Array<{
   {
     id: 'STANDARD',
     title: '✨ Standard',
-    subtitle: 'With abilities',
+    subtitle: 'All abilities',
     accent: 'border-amber-400/80 bg-amber-500/20 text-amber-100',
+  },
+  {
+    id: 'SUPER_STACK',
+    title: '⚡ Super Stack',
+    subtitle: 'Super-capable only',
+    accent: 'border-purple-400/85 bg-purple-500/25 text-purple-100',
   },
   {
     id: 'CUSTOM',
@@ -329,10 +345,12 @@ function GameModePanel({
   rulesMode,
   presetMode,
   customConfig,
+  superPowerUpsEnabled,
   editable,
   isLocalMode = false,
   onSelectGameMode,
   onChangeCustomConfig,
+  onToggleSuperPowerUps,
 }: GameModePanelProps) {
   const availableAbilities = isLocalMode
     ? ALL_POWER_UPS.filter((a) => a !== 'BABY_OIL')
@@ -343,14 +361,19 @@ function GameModePanel({
 
   const isElimination = rulesMode === 'ELIMINATION';
   const activeTopMode: TopGameModeId = isElimination ? 'ELIMINATION' : presetMode;
-  const eliminationSubmode: 'CLASSIC' | 'STANDARD' | 'CUSTOM' =
-    presetMode === 'CLASSIC' || presetMode === 'CUSTOM' ? presetMode : 'STANDARD';
+  const eliminationSubmode: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'CUSTOM' =
+    presetMode === 'CLASSIC' || presetMode === 'SUPER_STACK' || presetMode === 'CUSTOM'
+      ? presetMode
+      : 'STANDARD';
 
   const handleTopModeClick = (id: TopGameModeId) => {
     if (!editable) return;
     if (id === 'ELIMINATION') {
       const nextSub =
-        presetMode === 'CLASSIC' || presetMode === 'STANDARD' || presetMode === 'CUSTOM'
+        presetMode === 'CLASSIC' ||
+        presetMode === 'STANDARD' ||
+        presetMode === 'SUPER_STACK' ||
+        presetMode === 'CUSTOM'
           ? presetMode
           : 'STANDARD';
       onSelectGameMode('ELIMINATION', nextSub);
@@ -369,6 +392,7 @@ function GameModePanel({
   };
 
   const spawnPct = Math.round((customConfig.spawnRate ?? 0.45) * 100);
+  const customSupersEnabled = customConfig.superPowerUpsEnabled !== false;
 
   return (
     <div className="space-y-2.5 rounded-xl border border-stone-800 bg-stone-950/60 p-3">
@@ -421,7 +445,7 @@ function GameModePanel({
               Collapse eliminates 1 &amp; restores tower
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {ELIMINATION_SUBMODES.map((sub) => {
               const active = eliminationSubmode === sub.id;
               return (
@@ -445,6 +469,70 @@ function GameModePanel({
         </div>
       )}
 
+      {presetMode === 'STANDARD' && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-500/35 bg-purple-950/30 px-3 py-2">
+          <div>
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
+              <span>★ Super Power-Ups</span>
+              <span className="rounded bg-purple-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-purple-200">
+                1:10 Chance
+              </span>
+            </div>
+            <div className="text-[10px] text-purple-200/70">
+              Base abilities can upgrade into stronger purple Super forms
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!editable}
+            onClick={() => onToggleSuperPowerUps(!superPowerUpsEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition ${
+              superPowerUpsEnabled
+                ? 'border-purple-400/80 bg-purple-500/80'
+                : 'border-stone-700 bg-stone-800'
+            } ${!editable ? 'cursor-default opacity-75' : 'cursor-pointer hover:brightness-110'}`}
+            aria-pressed={superPowerUpsEnabled}
+            title={superPowerUpsEnabled ? 'Disable Super Power-Ups' : 'Enable Super Power-Ups'}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                superPowerUpsEnabled ? 'translate-x-5' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+      )}
+
+      {presetMode === 'SUPER_STACK' && (
+        <div className="rounded-xl border border-purple-400/45 bg-gradient-to-br from-purple-950/55 to-fuchsia-950/30 px-3 py-2.5 text-[11px] text-purple-100/90">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-purple-200">⚡ Super Stack Pool</span>
+            <span className="rounded bg-purple-500/30 px-1.5 py-0.5 text-[9.5px] font-bold text-purple-100">
+              1:10 Super Upgrade
+            </span>
+          </div>
+          <p className="mt-1 text-[10px] text-purple-200/75">
+            Only abilities with Super versions can spawn — base abilities remain active with a 1:10 chance to turn Super:
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {SUPER_STACK_POWER_UPS.map((basePw) => {
+              const superPw = SUPER_UPGRADE_MAP[basePw];
+              const baseMeta = POWER_UP_META[basePw];
+              const superMeta = superPw ? POWER_UP_META[superPw] : null;
+              return (
+                <span
+                  key={basePw}
+                  className="inline-flex items-center gap-1 rounded-md border border-purple-400/35 bg-purple-950/70 px-1.5 py-0.5 text-[10px] font-semibold text-purple-100"
+                >
+                  {baseMeta.name}
+                  {superMeta ? <span className="text-fuchsia-300">→ {superMeta.name}</span> : null}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {!isElimination && presetMode === 'GROUP_EFFORT' && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/35 px-3 py-2 text-[11px] leading-relaxed text-emerald-100/90">
           <div className="font-bold text-emerald-300">Co-op Survival Rules</div>
@@ -459,6 +547,44 @@ function GameModePanel({
 
       {presetMode === 'CUSTOM' && (
         <div className="space-y-2.5 rounded-xl border border-cyan-500/25 bg-stone-900/80 p-2.5">
+          {/* Super Power-Ups Toggle inside Custom Menu */}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-purple-500/35 bg-purple-950/35 px-2.5 py-1.5">
+            <div>
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
+                <span>★ Super Power-Ups</span>
+                <span className="rounded bg-purple-500/25 px-1 py-0.5 text-[9px] font-bold text-purple-200">
+                  1:10
+                </span>
+              </div>
+              <div className="text-[9.5px] text-purple-200/70">
+                Allow enabled ★ abilities to upgrade into Super forms
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!editable}
+              onClick={() =>
+                onChangeCustomConfig({
+                  ...customConfig,
+                  superPowerUpsEnabled: !customSupersEnabled,
+                })
+              }
+              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full border transition ${
+                customSupersEnabled
+                  ? 'border-purple-400/80 bg-purple-500/80'
+                  : 'border-stone-700 bg-stone-800'
+              } ${!editable ? 'cursor-default opacity-75' : 'cursor-pointer hover:brightness-110'}`}
+              aria-pressed={customSupersEnabled}
+              title={customSupersEnabled ? 'Disable Super Power-Ups' : 'Enable Super Power-Ups'}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                  customSupersEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
           {/* Spawn Rate Slider */}
           <div>
             <div className="mb-1 flex items-center justify-between text-[11px]">
@@ -544,7 +670,21 @@ function GameModePanel({
                       alt={meta.name}
                       className="h-5 w-5 shrink-0 rounded object-cover"
                     />
-                    <span className="truncate text-[11px] font-semibold">{meta.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">
+                      {meta.name}
+                    </span>
+                    {SUPER_UPGRADE_MAP[ability] && (
+                      <span
+                        title={`Has Super version: ${POWER_UP_META[SUPER_UPGRADE_MAP[ability]!].name}`}
+                        className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-black ${
+                          customSupersEnabled
+                            ? 'bg-purple-500/35 text-purple-200'
+                            : 'bg-stone-800 text-stone-500'
+                        }`}
+                      >
+                        ★
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -569,6 +709,7 @@ interface LobbyProps {
   onSaveSupabaseConfig: (url: string, anonKey: string) => void;
   onSetOnlineGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
   onSetOnlineCustomConfig: (customConfig: CustomGameConfig) => void;
+  onSetOnlineSuperPowerUpsEnabled: (enabled: boolean) => void;
   onCreateOnlineRoom: (playerName: string) => void;
   onJoinOnlineRoom: (roomId: string, playerName: string) => void;
   onStartOnlineGame: () => void;
@@ -576,7 +717,8 @@ interface LobbyProps {
     playerNames: string[],
     rulesMode: GameRulesMode,
     presetMode: GamePresetMode,
-    customConfig: CustomGameConfig
+    customConfig: CustomGameConfig,
+    superPowerUpsEnabled: boolean
   ) => void;
   onLeaveOnlineRoom: () => void;
   onClearError: () => void;
@@ -595,6 +737,7 @@ export function Lobby({
   onSaveSupabaseConfig,
   onSetOnlineGameMode,
   onSetOnlineCustomConfig,
+  onSetOnlineSuperPowerUpsEnabled,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
   onStartOnlineGame,
@@ -610,6 +753,7 @@ export function Lobby({
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [localRulesMode, setLocalRulesMode] = useState<GameRulesMode>('CLASSIC');
   const [localPresetMode, setLocalPresetMode] = useState<GamePresetMode>('STANDARD');
+  const [localSuperPowerUpsEnabled, setLocalSuperPowerUpsEnabled] = useState<boolean>(true);
   const [localCustomConfig, setLocalCustomConfig] = useState<CustomGameConfig>(() =>
     createDefaultCustomConfig()
   );
@@ -1544,9 +1688,11 @@ export function Lobby({
                   (roomState.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD')
                 }
                 customConfig={roomState.customConfig ?? createDefaultCustomConfig()}
+                superPowerUpsEnabled={roomState.superPowerUpsEnabled !== false}
                 editable={isHost}
                 onSelectGameMode={onSetOnlineGameMode}
                 onChangeCustomConfig={onSetOnlineCustomConfig}
+                onToggleSuperPowerUps={onSetOnlineSuperPowerUpsEnabled}
               />
 
               <div>
@@ -1761,6 +1907,7 @@ export function Lobby({
                     rulesMode={localRulesMode}
                     presetMode={localPresetMode}
                     customConfig={localCustomConfig}
+                    superPowerUpsEnabled={localSuperPowerUpsEnabled}
                     editable={true}
                     isLocalMode={true}
                     onSelectGameMode={(nextRules, nextPreset) => {
@@ -1768,6 +1915,7 @@ export function Lobby({
                       setLocalPresetMode(nextPreset);
                     }}
                     onChangeCustomConfig={setLocalCustomConfig}
+                    onToggleSuperPowerUps={setLocalSuperPowerUpsEnabled}
                   />
 
                   <div className="flex items-center justify-between">
@@ -1820,7 +1968,8 @@ export function Lobby({
                         localPlayers.map((n, i) => n.trim() || `Player ${i + 1}`),
                         localRulesMode,
                         localPresetMode,
-                        localCustomConfig
+                        localCustomConfig,
+                        localSuperPowerUpsEnabled
                       )
                     }
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"

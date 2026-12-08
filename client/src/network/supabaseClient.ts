@@ -8,6 +8,7 @@ import {
 } from '../utils/updater';
 import {
   advanceBurningBlocksOnTurn,
+  AbilityNoticeState,
   applyLawAndOrderMovesToBlocks,
   BABY_OIL_ROUNDS,
   BlockState,
@@ -34,6 +35,7 @@ import {
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
   getInheritedBabyOilTurns,
+  getSelectableRowCallLayers,
   getValidTopPlacements,
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
@@ -42,12 +44,15 @@ import {
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   isBlockSelectable,
+  isSuperPowerUp,
+  isSuperPowerUpsEnabledInRoom,
   KARATE_SMASH_FLIGHT_MS,
   KARATE_SMASH_IMPACT_MS,
   KARATE_SMASH_KO_MS,
   LAW_AND_ORDER_DURATION_MS,
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
+  MIRAGE_HELL_MIST_DURATION_MS,
   pickDivineReplacementSlot,
   pickRandomPowerUp,
   Player,
@@ -63,6 +68,8 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
+  SUPER_STACK_POWER_UPS,
+  SuperPullNoticeState,
   THIS_AINT_MINE_DURATION_MS,
   TURN_DURATION_MS,
   Vec3,
@@ -73,11 +80,13 @@ const CLEAR_TURN_ABILITIES = {
   turnDurationMs: TURN_DURATION_MS,
   pullsRemainingThisTurn: 1,
   activeTurnLeadBlock: false,
+  activeTurnTungstenBlock: false,
   activeTurnBurningHand: false,
   activeTurnShotClock: false,
   activeTurnSpeedrunWager: false,
   activeTurnSmokeScreen: false,
   activeTurnZoneCall: null,
+  activeTurnRowCall: null,
   pieceOnHandBlockId: null,
   superglueArmed: false,
   bouncyCastleArmed: false,
@@ -85,6 +94,7 @@ const CLEAR_TURN_ABILITIES = {
   blinkPlaceArmed: false,
   mirageBlock: null,
   mirageBlocks: [],
+  mirageHellMist: null,
   shimWedges: [],
   pigeonLanding: null,
   discoFever: null,
@@ -98,13 +108,17 @@ const CLEAR_TURN_ABILITIES = {
   lawAndOrder: null,
   thisAintMine: null,
   dramaticBanner: null,
+  abilityNotice: null,
+  superPullNotice: null,
   nextTurnLeadBlock: false,
+  nextTurnTungstenBlock: false,
   nextTurnBurningHand: false,
   nextTurnDoublePull: false,
   nextTurnShotClock: false,
   nextTurnSpeedrunWager: false,
   nextTurnSmokeScreen: false,
   nextTurnZoneCall: null,
+  nextTurnRowCall: null,
 } as const;
 
 function getEffectiveSpawnRate(state: RoomState): number {
@@ -122,6 +136,9 @@ function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | und
   if (state.presetMode === 'GROUP_EFFORT') {
     return GROUP_EFFORT_HELPFUL_POWER_UPS;
   }
+  if (state.presetMode === 'SUPER_STACK') {
+    return SUPER_STACK_POWER_UPS;
+  }
   if (state.presetMode === 'CUSTOM') {
     return state.customConfig?.enabledPowerUps ?? [];
   }
@@ -131,7 +148,7 @@ function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | und
 function isPowerUpsActiveInRoom(state: RoomState): boolean {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
   if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return false;
-  if (preset === 'GROUP_EFFORT') return true;
+  if (preset === 'GROUP_EFFORT' || preset === 'SUPER_STACK') return true;
   if (preset === 'CUSTOM') {
     return (state.customConfig?.enabledPowerUps?.length ?? 0) > 0;
   }
@@ -908,6 +925,7 @@ class SupabaseRoomController {
       : burnStep.blocks;
 
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
+    const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
     const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
     const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
     const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
@@ -915,13 +933,16 @@ class SupabaseRoomController {
       !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
     const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
     const applyZoneCallNext = powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null;
+    const applyRowCallNext =
+      powerUpsOn && typeof this.roomState.nextTurnRowCall === 'number'
+        ? this.roomState.nextTurnRowCall
+        : null;
 
     const prevOil = this.roomState.babyOilPuddle ?? null;
     const nextBabyOil =
       prevOil && prevOil.turnsRemaining > 1
         ? { ...prevOil, turnsRemaining: prevOil.turnsRemaining - 1 }
         : null;
-    const babyOilDried = Boolean(prevOil && !nextBabyOil);
 
     const nextState: RoomState = {
       ...this.roomState,
@@ -937,16 +958,19 @@ class SupabaseRoomController {
       burningBlock: null,
       pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
       activeTurnLeadBlock: applyLeadNext,
+      activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
       activeTurnZoneCall: applyZoneCallNext,
+      activeTurnRowCall: applyRowCallNext,
       pieceOnHandBlockId: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
+      mirageHellMist: null,
       pigeonLanding: null,
       babyOilPuddle: nextBabyOil,
       raptureState: null,
@@ -956,12 +980,14 @@ class SupabaseRoomController {
       lawAndOrder: null,
       thisAintMine: null,
       nextTurnLeadBlock: false,
+      nextTurnTungstenBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
       nextTurnSmokeScreen: false,
       nextTurnZoneCall: null,
+      nextTurnRowCall: null,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
       blocks: cloneBlocks(stableBlocks),
@@ -969,53 +995,6 @@ class SupabaseRoomController {
     };
     const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
     if (!committed) return;
-    if (burnStep.extinguishedCount > 0) {
-      await this.broadcastSystemChat(
-        `💨 ${burnStep.extinguishedCount} burning block${burnStep.extinguishedCount > 1 ? 's' : ''} burned out!`,
-        '💨'
-      );
-    }
-    if (babyOilDried) {
-      await this.broadcastSystemChat('🧹 The Baby Oil wore off!', '🧹');
-    }
-    const nextPlayer = nextState.players[nextTurnIndex];
-    const nextName = nextPlayer?.name ?? 'Next player';
-    if (applySpeedrunNext) {
-      await this.broadcastSystemChat(
-        `⚡ Speedrun Wager WON! ${nextName} is now locked into a 6-SECOND turn!`,
-        '⚡'
-      );
-    }
-    if (applyDoublePullNext) {
-      await this.broadcastSystemChat(
-        `✌️ ${nextName} is cursed with Double Pull — must stack 2 blocks!`,
-        '✌️'
-      );
-    }
-    if (applyLeadNext) {
-      await this.broadcastSystemChat(
-        `⚓ ${nextName}'s next pulled block will be a 3× heavy Lead Block!`,
-        '⚓'
-      );
-    }
-    if (applyBurnNext) {
-      await this.broadcastSystemChat(
-        `🔥 ${nextName}'s next pulled block will ignite with Burning Hand (10s to place)!`,
-        '🔥'
-      );
-    }
-    if (applyShotClockNext) {
-      await this.broadcastSystemChat(
-        `⏱️ Shot Clock! ${nextName}'s turn timer is cut in half (22.5s)!`,
-        '⏱️'
-      );
-    }
-    if (applySmokeNext) {
-      await this.broadcastSystemChat(
-        `🌫️ Smoke Screen blankets the bottom half of the tower for ${nextName}'s turn!`,
-        '🌫️'
-      );
-    }
   }
 
   private findNextConnectedPlayerIndex(
@@ -1633,6 +1612,9 @@ class SupabaseRoomController {
     if (incoming.players.some((p, i) => p.powerUp !== local.players[i]?.powerUp)) return true;
     if (incoming.activeBlockId !== local.activeBlockId) return true;
     if (incoming.presetMode !== local.presetMode) return true;
+    if ((incoming.superPowerUpsEnabled !== false) !== (local.superPowerUpsEnabled !== false)) {
+      return true;
+    }
     if (
       JSON.stringify(incoming.customConfig ?? null) !==
       JSON.stringify(local.customConfig ?? null)
@@ -1648,10 +1630,13 @@ class SupabaseRoomController {
     if (incoming.turnDurationMs !== local.turnDurationMs) return true;
     if ((incoming.pullsRemainingThisTurn ?? 1) !== (local.pullsRemainingThisTurn ?? 1)) return true;
     if (Boolean(incoming.activeTurnLeadBlock) !== Boolean(local.activeTurnLeadBlock)) return true;
+    if (Boolean(incoming.activeTurnTungstenBlock) !== Boolean(local.activeTurnTungstenBlock)) return true;
     if (Boolean(incoming.activeTurnBurningHand) !== Boolean(local.activeTurnBurningHand)) return true;
     if (Boolean(incoming.activeTurnShotClock) !== Boolean(local.activeTurnShotClock)) return true;
     if (Boolean(incoming.activeTurnSpeedrunWager) !== Boolean(local.activeTurnSpeedrunWager)) return true;
     if (Boolean(incoming.activeTurnSmokeScreen) !== Boolean(local.activeTurnSmokeScreen)) return true;
+    if ((incoming.activeTurnZoneCall ?? null) !== (local.activeTurnZoneCall ?? null)) return true;
+    if ((incoming.activeTurnRowCall ?? null) !== (local.activeTurnRowCall ?? null)) return true;
     if ((incoming.pieceOnHandBlockId ?? null) !== (local.pieceOnHandBlockId ?? null)) return true;
     if (Boolean(incoming.superglueArmed) !== Boolean(local.superglueArmed)) return true;
     if (Boolean(incoming.easyExtractActive) !== Boolean(local.easyExtractActive)) return true;
@@ -1674,6 +1659,11 @@ class SupabaseRoomController {
     if (Boolean(incoming.nextTurnSmokeScreen) !== Boolean(local.nextTurnSmokeScreen)) return true;
     if ((incoming.activeTurnZoneCall ?? null) !== (local.activeTurnZoneCall ?? null)) return true;
     if ((incoming.nextTurnZoneCall ?? null) !== (local.nextTurnZoneCall ?? null)) return true;
+    if ((incoming.nextTurnRowCall ?? null) !== (local.nextTurnRowCall ?? null)) return true;
+    if (Boolean(incoming.nextTurnTungstenBlock) !== Boolean(local.nextTurnTungstenBlock)) return true;
+    if ((incoming.mirageHellMist?.id ?? null) !== (local.mirageHellMist?.id ?? null)) return true;
+    if ((incoming.abilityNotice?.id ?? null) !== (local.abilityNotice?.id ?? null)) return true;
+    if ((incoming.superPullNotice?.id ?? null) !== (local.superPullNotice?.id ?? null)) return true;
     if (Boolean(incoming.bouncyCastleArmed) !== Boolean(local.bouncyCastleArmed)) return true;
     if ((incoming.shimWedges?.length ?? 0) !== (local.shimWedges?.length ?? 0)) return true;
     if ((incoming.pigeonLanding?.id ?? null) !== (local.pigeonLanding?.id ?? null)) return true;
@@ -1726,6 +1716,7 @@ class SupabaseRoomController {
           b.hasMysteryPowerUp !== local.blocks[i]?.hasMysteryPowerUp ||
           b.isRemoved !== local.blocks[i]?.isRemoved ||
           Boolean(b.isHeavy) !== Boolean(local.blocks[i]?.isHeavy) ||
+          Boolean(b.isTungsten) !== Boolean(local.blocks[i]?.isTungsten) ||
           Boolean(b.isGlued) !== Boolean(local.blocks[i]?.isGlued) ||
           Boolean(b.isBouncy) !== Boolean(local.blocks[i]?.isBouncy) ||
           Boolean(b.isPooped) !== Boolean(local.blocks[i]?.isPooped) ||
@@ -1903,6 +1894,7 @@ class SupabaseRoomController {
       presetMode: 'STANDARD',
       customConfig: createDefaultCustomConfig(),
       powerUpsEnabled: true,
+      superPowerUpsEnabled: true,
       players: [hostPlayer],
       currentTurnIndex: 0,
       startingPlayerIndex: 0,
@@ -2094,6 +2086,7 @@ class SupabaseRoomController {
         : rulesMode;
     const powerUpsOn =
       presetMode === 'STANDARD' ||
+      presetMode === 'SUPER_STACK' ||
       presetMode === 'GROUP_EFFORT' ||
       (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
     const freshBlocks = createInitialBlocks(powerUpsOn);
@@ -2105,6 +2098,17 @@ class SupabaseRoomController {
       powerUpsEnabled: powerUpsOn,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
+    };
+    await this.commitAndBroadcastState(nextState);
+  }
+
+  public async setSuperPowerUpsEnabled(enabled: boolean): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'WAITING') return;
+    const me = this.roomState.players.find((p) => p.id === this.clientId);
+    if (!me?.isHost) return;
+    const nextState: RoomState = {
+      ...this.roomState,
+      superPowerUpsEnabled: enabled,
     };
     await this.commitAndBroadcastState(nextState);
   }
@@ -2127,6 +2131,7 @@ class SupabaseRoomController {
     const customConfig = this.roomState.customConfig ?? createDefaultCustomConfig();
     const powerUpsOn =
       presetMode === 'STANDARD' ||
+      presetMode === 'SUPER_STACK' ||
       presetMode === 'GROUP_EFFORT' ||
       (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
     const freshBlocks = createInitialBlocks(powerUpsOn);
@@ -2257,14 +2262,18 @@ class SupabaseRoomController {
     await this.broadcastSystemChat(
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? 'Bounce House started! Every dropped block turns into a bouncy block!'
-        : nextState.rulesMode === 'ELIMINATION'
-          ? 'Elimination Tower started! Last builder standing wins!'
-          : 'Match started! Pull any block below the top layer.',
+        : nextState.presetMode === 'SUPER_STACK'
+          ? 'Super Stack started! Only abilities with Super forms are enabled (1:10 Super chance)!'
+          : nextState.rulesMode === 'ELIMINATION'
+            ? 'Elimination Tower started! Last builder standing wins!'
+            : 'Match started! Pull any block below the top layer.',
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? '🏰'
-        : nextState.rulesMode === 'ELIMINATION'
-          ? '💥'
-          : '🎯'
+        : nextState.presetMode === 'SUPER_STACK'
+          ? '⚡'
+          : nextState.rulesMode === 'ELIMINATION'
+            ? '💥'
+            : '🎯'
     );
   }
 
@@ -2318,10 +2327,35 @@ class SupabaseRoomController {
     };
     await this.commitAndBroadcastState(nextState);
     soundEngine.playPigeonPoop(true);
-    await this.broadcastSystemChat(
-      `🕊️💩 EW! The pigeon took a slippery dump on Block #${blockId + 1} — blocks placed on it will slide!`,
-      '💩'
-    );
+  }
+
+  public async eagleGrabBlock(blockId: number): Promise<void> {
+    if (
+      !this.roomState ||
+      (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING')
+    ) {
+      return;
+    }
+    const target = this.roomState.blocks.find((b) => b.id === blockId);
+    if (!target || target.isRemoved || (target.heavenlyTurnsRemaining ?? 0) > 0) return;
+
+    const removeBlock = (b: BlockState) =>
+      b.id === blockId
+        ? {
+            ...b,
+            isRemoved: true,
+            effect: null,
+            burnTurnsRemaining: null,
+            hasMysteryPowerUp: false,
+          }
+        : b;
+    const nextState: RoomState = {
+      ...this.roomState,
+      blocks: this.roomState.blocks.map(removeBlock),
+      lastStableBlocks: this.roomState.lastStableBlocks.map(removeBlock),
+    };
+    await this.commitAndBroadcastState(nextState);
+    soundEngine.playAbility('EAGLE_LANDING', true);
   }
 
   private async applyGroupEffortGrab(
@@ -2366,7 +2400,10 @@ class SupabaseRoomController {
     let nextBurning = ps.burningBlock ?? null;
 
     if (collectedPowerUp) {
-      grantedPowerUp = pickRandomPowerUp(GROUP_EFFORT_HELPFUL_POWER_UPS);
+      grantedPowerUp = pickRandomPowerUp(
+        GROUP_EFFORT_HELPFUL_POWER_UPS,
+        isSuperPowerUpsEnabledInRoom(this.roomState)
+      );
       if (grantedPowerUp) {
         nextPlayers = nextPlayers.map((p) =>
           p.id === playerId ? { ...p, powerUp: grantedPowerUp } : p
@@ -2426,28 +2463,49 @@ class SupabaseRoomController {
       blocks: nextBlocks,
       lastStableBlocks: nextStableBlocks,
       groupEffort: nextGe,
+      ...(grantedPowerUp && isSuperPowerUp(grantedPowerUp)
+        ? {
+            superPullNotice: {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              powerUp: grantedPowerUp,
+              playerId,
+              playerName: player?.name ?? 'Teammate',
+              createdAt: this.getServerNow(),
+            },
+          }
+        : {}),
+      ...(applyLeadNow
+        ? {
+            abilityNotice: {
+              id: Date.now() + Math.floor(Math.random() * 1000) + 1,
+              powerUp: 'LEAD_BLOCK' as PowerUpType,
+              actorName: player?.name ?? 'Teammate',
+              summary: `Block #${blockId + 1} turned into a 3× heavy Lead Block!`,
+              isSuper: false,
+              createdAt: this.getServerNow(),
+            },
+          }
+        : applyBurnNow
+          ? {
+              abilityNotice: {
+                id: Date.now() + Math.floor(Math.random() * 1000) + 1,
+                powerUp: 'BURNING_HAND' as PowerUpType,
+                actorName: player?.name ?? 'Teammate',
+                summary: `Block #${blockId + 1} IGNITED — stack it within 10s!`,
+                isSuper: false,
+                createdAt: this.getServerNow(),
+              },
+            }
+          : {}),
     };
 
     await this.commitAndBroadcastState(nextState);
     if (grantedPowerUp) {
-      soundEngine.playPowerUpCollect(true);
-      const meta = POWER_UP_META[grantedPowerUp];
-      void this.broadcastSystemChat(
-        `${meta.emoji} ${player?.name ?? 'Teammate'} picked up ${meta.name}!`,
-        meta.emoji
-      );
-    }
-    if (applyLeadNow) {
-      void this.broadcastSystemChat(
-        `⚓ Lead Block debuff hit ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} (3× mass)!`,
-        '⚓'
-      );
-    }
-    if (applyBurnNow) {
-      void this.broadcastSystemChat(
-        `🔥 ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} IGNITED! Stack it within 10s!`,
-        '🔥'
-      );
+      if (isSuperPowerUp(grantedPowerUp)) {
+        soundEngine.playSuperPull(true);
+      } else {
+        soundEngine.playPowerUpCollect(true);
+      }
     }
   }
 
@@ -2471,6 +2529,14 @@ class SupabaseRoomController {
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'EASY_EXTRACT',
+          actorName: player.name,
+          summary: 'Anchored the tower during pull!',
+          isSuper: false,
+          createdAt: this.getServerNow(),
+        },
         groupEffort: {
           ...ge,
           playerStates: {
@@ -2481,10 +2547,6 @@ class SupabaseRoomController {
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('EASY_EXTRACT', true);
-      await this.broadcastSystemChat(
-        `🔒 ${player.name} activated Easy Extract — anchoring the tower during pull!`,
-        '🔒'
-      );
       return;
     }
 
@@ -2493,6 +2555,14 @@ class SupabaseRoomController {
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'BLINK_PLACE',
+          actorName: player.name,
+          summary: `Teleporting Block #${ps.activeBlockId + 1} straight to the top!`,
+          isSuper: false,
+          createdAt: this.getServerNow(),
+        },
         groupEffort: {
           ...ge,
           playerStates: {
@@ -2503,10 +2573,6 @@ class SupabaseRoomController {
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BLINK_PLACE', true);
-      await this.broadcastSystemChat(
-        `⚡ ${player.name} activated Blink Place — teleporting Block #${ps.activeBlockId + 1} straight to the top!`,
-        '⚡'
-      );
       return;
     }
 
@@ -2543,6 +2609,14 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         blocks: [...this.roomState.blocks, newBlock],
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'PIECE_ON_HAND',
+          actorName: player.name,
+          summary: 'Conjured an extra piece in mid-air — ready to place!',
+          isSuper: false,
+          createdAt: this.getServerNow(),
+        },
         groupEffort: {
           ...ge,
           playerStates: {
@@ -2557,10 +2631,6 @@ class SupabaseRoomController {
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('PIECE_ON_HAND', true);
-      await this.broadcastSystemChat(
-        `🖐️ PIECE ON HAND! ${player.name} conjured an extra piece in mid-air — ready to place!`,
-        '🖐️'
-      );
       return;
     }
 
@@ -2584,13 +2654,17 @@ class SupabaseRoomController {
           triggeredBy: player.name,
           visibleToAll: true,
         },
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'LOOSEST_PING',
+          actorName: player.name,
+          summary: `Scanned the tower — Block #${best.id + 1} is highlighted for everyone!`,
+          isSuper: false,
+          createdAt: this.getServerNow(),
+        },
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('LOOSEST_PING', true);
-      await this.broadcastSystemChat(
-        `📡 PING! ${player.name} scanned the tower — Block #${best.id + 1} is highlighted for everyone!`,
-        '📡'
-      );
       return;
     }
 
@@ -2615,6 +2689,14 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         blocks: cloneBlocks(nextBlocks),
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'RETURN_RECEIPT',
+          actorName: player.name,
+          summary: `Safely returned Block #${returnedBlockId + 1}!`,
+          isSuper: false,
+          createdAt: this.getServerNow(),
+        },
         groupEffort: {
           ...ge,
           playerStates: {
@@ -2631,10 +2713,6 @@ class SupabaseRoomController {
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('RETURN_RECEIPT', true);
-      await this.broadcastSystemChat(
-        `↩️ ${player.name} used Return Receipt — safely returned Block #${returnedBlockId + 1}!`,
-        '↩️'
-      );
     }
   }
 
@@ -2757,6 +2835,18 @@ class SupabaseRoomController {
       blocksMovedCount: this.roomState.blocksMovedCount + 1,
       players: nextPlayers,
       blocks: nextBlocks,
+      ...(applyGlue
+        ? {
+            abilityNotice: {
+              id: Date.now() + Math.floor(Math.random() * 10000),
+              powerUp: 'SUPERGLUE' as PowerUpType,
+              actorName: player?.name ?? 'Teammate',
+              summary: `Superglued Block #${blockId + 1} onto Row #${Math.max(1, resolvedLayer)}!`,
+              isSuper: false,
+              createdAt: this.getServerNow(),
+            },
+          }
+        : {}),
       groupEffort: {
         ...ge,
         peakLayers: nextPeakLayers,
@@ -2767,10 +2857,6 @@ class SupabaseRoomController {
     await this.commitAndBroadcastState(nextState);
     if (applyGlue) {
       soundEngine.playSuperglueBond(true);
-      await this.broadcastSystemChat(
-        `🧴 Superglue bonded ${player?.name ?? 'Teammate'}'s Block #${blockId + 1} onto Row #${Math.max(1, resolvedLayer)}!`,
-        '🧴'
-      );
     }
     if (allCompleted) {
       await this.broadcastSystemChat(
@@ -2940,12 +3026,18 @@ class SupabaseRoomController {
     const applyLeadNow =
       powerUpsOn &&
       Boolean(this.roomState.activeTurnLeadBlock) &&
-      !targetBlock?.isHeavy;
+      !targetBlock?.isHeavy &&
+      !targetBlock?.isTungsten;
+    const applyTungstenNow =
+      powerUpsOn &&
+      Boolean(this.roomState.activeTurnTungstenBlock) &&
+      !targetBlock?.isTungsten;
     const needsCommit =
       this.roomState.activeBlockId !== blockId ||
       collectedPowerUp ||
       startedBurn ||
-      applyLeadNow;
+      applyLeadNow ||
+      applyTungstenNow;
 
     if (!needsCommit) return;
 
@@ -2954,14 +3046,30 @@ class SupabaseRoomController {
     let nextStableBlocks = this.roomState.lastStableBlocks;
     let nextBurning = this.roomState.burningBlock ?? null;
     let nextActiveTurnLead = Boolean(this.roomState.activeTurnLeadBlock);
+    let nextActiveTurnTungsten = Boolean(this.roomState.activeTurnTungstenBlock);
     let nextActiveTurnBurn = Boolean(this.roomState.activeTurnBurningHand);
+    let nextSuperPullNotice: SuperPullNoticeState | null | undefined = undefined;
+    let nextAbilityNotice: AbilityNoticeState | null | undefined = undefined;
+    const serverNow = this.getServerNow();
 
     if (collectedPowerUp) {
-      grantedPowerUp = pickRandomPowerUp(getEffectivePowerUpPool(this.roomState));
+      grantedPowerUp = pickRandomPowerUp(
+        getEffectivePowerUpPool(this.roomState),
+        isSuperPowerUpsEnabledInRoom(this.roomState)
+      );
       if (grantedPowerUp) {
         nextPlayers = nextPlayers.map((p, idx) =>
           idx === this.roomState!.currentTurnIndex ? { ...p, powerUp: grantedPowerUp } : p
         );
+        if (isSuperPowerUp(grantedPowerUp)) {
+          nextSuperPullNotice = {
+            id: Date.now() + Math.floor(Math.random() * 1000),
+            powerUp: grantedPowerUp,
+            playerId: active.id,
+            playerName: active.name,
+            createdAt: serverNow,
+          };
+        }
       }
       nextBlocks = nextBlocks.map((b) =>
         b.id === blockId ? { ...b, hasMysteryPowerUp: false } : b
@@ -2971,7 +3079,23 @@ class SupabaseRoomController {
       );
     }
 
-    if (applyLeadNow) {
+    if (applyTungstenNow) {
+      nextActiveTurnTungsten = false;
+      nextBlocks = nextBlocks.map((b) =>
+        b.id === blockId ? { ...b, isTungsten: true, isHeavy: false } : b
+      );
+      nextStableBlocks = nextStableBlocks.map((b) =>
+        b.id === blockId ? { ...b, isTungsten: true, isHeavy: false } : b
+      );
+      nextAbilityNotice = {
+        id: Date.now() + Math.floor(Math.random() * 1000) + 2,
+        powerUp: 'TUNGSTEN_BLOCK',
+        actorName: active.name,
+        summary: `Block #${blockId + 1} turned into an ultra-heavy 10× Tungsten Block!`,
+        isSuper: true,
+        createdAt: serverNow,
+      };
+    } else if (applyLeadNow) {
       nextActiveTurnLead = false;
       nextBlocks = nextBlocks.map((b) =>
         b.id === blockId ? { ...b, isHeavy: true } : b
@@ -2979,6 +3103,14 @@ class SupabaseRoomController {
       nextStableBlocks = nextStableBlocks.map((b) =>
         b.id === blockId ? { ...b, isHeavy: true } : b
       );
+      nextAbilityNotice = {
+        id: Date.now() + Math.floor(Math.random() * 1000) + 2,
+        powerUp: 'LEAD_BLOCK',
+        actorName: active.name,
+        summary: `Block #${blockId + 1} turned into a 3× heavy Lead Block!`,
+        isSuper: false,
+        createdAt: serverNow,
+      };
     }
 
     if (applyBurnCurseNow) {
@@ -2999,7 +3131,7 @@ class SupabaseRoomController {
       nextBurning = {
         blockId,
         playerId: active.id,
-        startedAt: this.getServerNow(),
+        startedAt: serverNow,
         durationMs: BURN_DURATION_MS,
       };
     }
@@ -3008,11 +3140,14 @@ class SupabaseRoomController {
       ...this.roomState,
       activeBlockId: blockId,
       activeTurnLeadBlock: nextActiveTurnLead,
+      activeTurnTungstenBlock: nextActiveTurnTungsten,
       activeTurnBurningHand: nextActiveTurnBurn,
       players: nextPlayers,
       blocks: nextBlocks,
       lastStableBlocks: nextStableBlocks,
       burningBlock: nextBurning,
+      ...(nextSuperPullNotice ? { superPullNotice: nextSuperPullNotice } : {}),
+      ...(nextAbilityNotice ? { abilityNotice: nextAbilityNotice } : {}),
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
     };
@@ -3020,25 +3155,16 @@ class SupabaseRoomController {
     void this.commitAndBroadcastState(nextState);
 
     if (grantedPowerUp) {
-      soundEngine.playPowerUpCollect(true);
-      const meta = POWER_UP_META[grantedPowerUp];
-      void this.broadcastSystemChat(
-        `${active.name} unlocked ${meta.emoji} ${meta.name} from a Mystery Block!`,
-        meta.emoji
-      );
+      if (isSuperPowerUp(grantedPowerUp)) {
+        soundEngine.playSuperPull(true);
+      } else {
+        soundEngine.playPowerUpCollect(true);
+      }
     }
-    if (applyLeadNow) {
+    if (applyTungstenNow) {
+      soundEngine.playTungstenTransform(true);
+    } else if (applyLeadNow) {
       soundEngine.playLeadTransform(true);
-      void this.broadcastSystemChat(
-        `⚓ ${active.name}'s pulled block turned into a 3× heavy Lead Block!`,
-        '⚓'
-      );
-    }
-    if (startedBurn) {
-      void this.broadcastSystemChat(
-        `🔥 ${active.name}'s pulled block IGNITED! Place it within 10s!`,
-        '🔥'
-      );
     }
   }
 
@@ -3052,10 +3178,6 @@ class SupabaseRoomController {
     }
     if (this.roomState.presetMode === 'GROUP_EFFORT') {
       const me = this.roomState.players.find((p) => p.id === this.clientId);
-      await this.broadcastSystemChat(
-        `👻 IT'S A TRAP! ${me?.name ?? 'A teammate'} grabbed a Mirage Block and yanked the tower skyward!`,
-        '👻'
-      );
       if (!this.isCoordinator() && this.channel) {
         window.setTimeout(() => {
           void this.channel?.send({
@@ -3074,10 +3196,18 @@ class SupabaseRoomController {
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (!active || active.id !== this.clientId) return;
 
-    await this.broadcastSystemChat(
-      `👻 IT'S A TRAP! ${active.name} grabbed a Mirage Block and yanked the tower skyward!`,
-      '👻'
-    );
+    const nextState: RoomState = {
+      ...this.roomState,
+      abilityNotice: {
+        id: Date.now() + Math.floor(Math.random() * 10000),
+        powerUp: 'MIRAGE_BLOCK',
+        actorName: active.name,
+        summary: "IT'S A TRAP! Grabbed a Mirage Block and yanked the tower skyward!",
+        isSuper: false,
+        createdAt: this.getServerNow(),
+      },
+    };
+    await this.commitAndBroadcastState(nextState);
   }
 
   public async clearEasyExtract(): Promise<void> {
@@ -3110,6 +3240,7 @@ class SupabaseRoomController {
     blockId?: number,
     options?: {
       zoneCall?: ZoneCallTarget;
+      rowCall?: number;
       shimWedge?: Omit<ShimWedgeState, 'id'>;
       iceBlockIds?: number[];
       karateSmash?: {
@@ -3161,8 +3292,22 @@ class SupabaseRoomController {
       return;
     }
 
+    const makeNotice = (
+      pw: PowerUpType,
+      actorName: string,
+      summary: string
+    ): AbilityNoticeState => ({
+      id: Date.now() + Math.floor(Math.random() * 10000),
+      powerUp: pw,
+      actorName,
+      summary,
+      isSuper: isSuperPowerUp(pw),
+      createdAt: this.getServerNow(),
+    });
+
     // Any-turn abilities (usable on your own turn OR an opponent's turn!)
-    if (powerUp === 'PIGEON_LANDING') {
+    if (powerUp === 'PIGEON_LANDING' || powerUp === 'EAGLE_LANDING') {
+      const isEagle = powerUp === 'EAGLE_LANDING';
       const nextPlayers = this.roomState.players.map((p, idx) =>
         idx === meIdx ? { ...p, powerUp: null } : p
       );
@@ -3176,14 +3321,18 @@ class SupabaseRoomController {
           spawnedAt: this.getServerNow(),
           ownerId: me.id,
           turnsRemaining: 1,
+          isEagle,
         },
+        abilityNotice: makeNotice(
+          powerUp,
+          me.name,
+          isEagle
+            ? 'A fierce Bald Eagle swoops onto the top row — poops twice & snatches an unpooped block!'
+            : 'Summoned a plump pigeon onto the top of the tower!'
+        ),
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('PIGEON_LANDING', true);
-      await this.broadcastSystemChat(
-        `🕊️ PIGEON LANDING! ${me.name} summoned a plump pigeon onto the top of the tower!`,
-        '🕊️'
-      );
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -3199,14 +3348,15 @@ class SupabaseRoomController {
           durationMs: DISCO_FEVER_DURATION_MS,
           triggeredBy: me.name,
         },
+        abilityNotice: makeNotice(
+          'DISCO_FEVER',
+          me.name,
+          'Dropped the disco ball — groove through the bounce for 10s!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      await this.broadcastSystemChat(
-        `🪩 DISCO FEVER! ${me.name} dropped the disco ball — groove through the bounce for 10s!`,
-        '🪩'
-      );
       return;
     }
 
@@ -3245,22 +3395,24 @@ class SupabaseRoomController {
           turnsRemaining: durationTurns,
           roundsTotal: BABY_OIL_ROUNDS,
         },
+        abilityNotice: makeNotice(
+          'BABY_OIL',
+          me.name,
+          `Coated the top of the tower in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BABY_OIL', true);
-      await this.broadcastSystemChat(
-        `🛢️ BABY OIL! ${me.name} coated the top layer in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds — new top blocks inherit the oil!`,
-        '🛢️'
-      );
       return;
     }
 
-    if (powerUp === 'DIVINE_INTERVENTION') {
+    if (powerUp === 'DIVINE_INTERVENTION' || powerUp === 'DIVINE_PROTECTION') {
+      const isSuper = powerUp === 'DIVINE_PROTECTION';
       if (isMyTurn && this.roomState.activeBlockId !== null) {
         this.callbacks?.onError(
-          'Divine Intervention can only be activated before pulling a block on your turn.'
+          `${POWER_UP_META[powerUp].name} can only be activated before pulling a block on your turn.`
         );
         return;
       }
@@ -3274,22 +3426,27 @@ class SupabaseRoomController {
           armedByPlayerId: me.id,
           armedByName: me.name,
           activatedOnOpponentTurn: !isMyTurn,
+          persistentForTurn: isSuper,
         },
+        abilityNotice: makeNotice(
+          powerUp,
+          me.name,
+          isSuper
+            ? 'Blessed the ENTIRE rest of this turn — tower restores every time it falls!'
+            : isMyTurn
+              ? 'Blessed this turn — any tower fall will be restored to its last stable state!'
+              : `Watching over ${active?.name ?? 'this turn'} from above!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('DIVINE_INTERVENTION', true);
-      await this.broadcastSystemChat(
-        isMyTurn
-          ? `😇 DIVINE INTERVENTION! ${me.name} blessed this turn — any fallen block will ascend to heaven & be replaced!`
-          : `😇 DIVINE INTERVENTION! ${me.name} watches over ${active?.name ?? 'this turn'} from above!`,
-        '😇'
-      );
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
-    if (powerUp === 'SMITE') {
+    if (powerUp === 'SMITE' || powerUp === 'SUPER_SMITE') {
+      const isSuper = powerUp === 'SUPER_SMITE';
       if (typeof blockId !== 'number') return;
       const smiteTarget = this.roomState.blocks.find((b) => b.id === blockId);
       if (!smiteTarget || smiteTarget.isRemoved) return;
@@ -3309,8 +3466,23 @@ class SupabaseRoomController {
       const nextPlayers = this.roomState.players.map((p, idx) =>
         idx === meIdx ? { ...p, powerUp: null } : p
       );
-      const nextBlocks = this.roomState.blocks.map((b) =>
-        b.id === blockId
+
+      // For Super-Smite, lightning jumps to 2 random other non-removed, non-heavenly blocks!
+      const chainedBlocks: BlockState[] = [];
+      if (isSuper) {
+        const eligibleChain = this.roomState.blocks.filter(
+          (b) =>
+            !b.isRemoved &&
+            b.id !== blockId &&
+            (b.heavenlyTurnsRemaining ?? 0) <= 0
+        );
+        const shuffled = [...eligibleChain].sort(() => Math.random() - 0.5);
+        chainedBlocks.push(...shuffled.slice(0, 2));
+      }
+      const destroyedIds = new Set<number>([blockId, ...chainedBlocks.map((b) => b.id)]);
+
+      let nextBlocks = this.roomState.blocks.map((b) =>
+        destroyedIds.has(b.id)
           ? {
               ...b,
               isRemoved: true,
@@ -3320,22 +3492,52 @@ class SupabaseRoomController {
             }
           : b
       );
-      const smitedWasActive = this.roomState.activeBlockId === blockId;
+
+      // Spawn replacement blocks in empty tower spaces for the 2 chained random blocks!
+      const existingMirages = getActiveMirageBlocks(this.roomState);
+      let nextNewId = nextBlocks.reduce((max, b) => Math.max(max, b.id), -1) + 1;
+      for (const chained of chainedBlocks) {
+        const slot = pickDivineReplacementSlot(nextBlocks, chained, existingMirages);
+        const replacement: BlockState = {
+          id: nextNewId++,
+          layer: slot.layer,
+          slot: slot.slot,
+          position: [...slot.position],
+          quaternion: [...slot.quaternion],
+          isRemoved: false,
+          hasMysteryPowerUp: false,
+          effect: null,
+          burnTurnsRemaining: null,
+          isHeavy: false,
+          isTungsten: false,
+          isGlued: false,
+          gluedToBlockIds: [],
+          isBouncy: false,
+          isPooped: false,
+          heavenlyTurnsRemaining: null,
+        };
+        nextBlocks = [...nextBlocks, replacement];
+      }
+
+      const smitedWasActive =
+        this.roomState.activeBlockId !== null && destroyedIds.has(this.roomState.activeBlockId);
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
         blocks: nextBlocks,
         activeBlockId: smitedWasActive ? null : this.roomState.activeBlockId,
         pieceOnHandBlockId:
-          this.roomState.pieceOnHandBlockId === blockId
+          this.roomState.pieceOnHandBlockId !== null &&
+          this.roomState.pieceOnHandBlockId !== undefined &&
+          destroyedIds.has(this.roomState.pieceOnHandBlockId)
             ? null
             : this.roomState.pieceOnHandBlockId ?? null,
         raptureState:
-          this.roomState.raptureState?.blockId === blockId
+          this.roomState.raptureState && destroyedIds.has(this.roomState.raptureState.blockId)
             ? null
             : this.roomState.raptureState ?? null,
         burningBlock:
-          this.roomState.burningBlock?.blockId === blockId
+          this.roomState.burningBlock && destroyedIds.has(this.roomState.burningBlock.blockId)
             ? null
             : this.roomState.burningBlock ?? null,
         smiteEffect: {
@@ -3346,16 +3548,24 @@ class SupabaseRoomController {
           activatedOnOpponentTurn: !isMyTurn,
           protectionExpiresAt: serverNow + SMITE_PROTECTION_DURATION_MS,
           triggeredByName: me.name,
+          isSuper,
+          chainedTargets: chainedBlocks.map((b) => ({
+            blockId: b.id,
+            position: [...b.position],
+          })),
         },
+        abilityNotice: makeNotice(
+          powerUp,
+          me.name,
+          isSuper
+            ? `Vaporized Block #${blockId + 1} & chained to ${chainedBlocks.length} random blocks (replacements spawned in empty gaps)!`
+            : `Called down pinpoint lightning and vaporized Block #${blockId + 1} into ash!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('SMITE', true);
-      await this.broadcastSystemChat(
-        `⚡ SMITE! ${me.name} called down lightning and vaporized Block #${blockId + 1} into ash!`,
-        '⚡'
-      );
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -3442,15 +3652,16 @@ class SupabaseRoomController {
           createdAt: serverNow,
           durationMs: 2800,
         },
+        abilityNotice: makeNotice(
+          'THIS_AINT_MINE',
+          active.name,
+          `Tossed Block #${pulledBlockId + 1} to ${targetPlayer.name} — 7 SECONDS to place it!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('THIS_AINT_MINE', true);
-      await this.broadcastSystemChat(
-        `🥔 THIS AIN'T MINE! ${active.name} tossed Block #${pulledBlockId + 1} to ${targetPlayer.name} — 7 SECONDS to place it!`,
-        '🥔'
-      );
       return;
     }
 
@@ -3463,7 +3674,8 @@ class SupabaseRoomController {
         isBlockSelectable(
           this.roomState!.blocks,
           b.id,
-          this.roomState!.activeTurnZoneCall ?? null
+          this.roomState!.activeTurnZoneCall ?? null,
+          this.roomState!.activeTurnRowCall ?? null
         )
       );
       if (candidates.length === 0) {
@@ -3503,15 +3715,16 @@ class SupabaseRoomController {
           targetHoldPos,
           targetQuat: [...topSlot.quaternion],
         },
+        abilityNotice: makeNotice(
+          'THE_RAPTURE',
+          active.name,
+          `Heavenly light lifted Block #${chosen.id + 1} straight to the top — blessed for ${HEAVENLY_BLOCK_TURNS} turns!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('THE_RAPTURE', true);
-      await this.broadcastSystemChat(
-        `✨ THE RAPTURE! A beam of heavenly light lifted Block #${chosen.id + 1} straight to the top — protected for ${HEAVENLY_BLOCK_TURNS} turns!`,
-        '✨'
-      );
       return;
     }
 
@@ -3523,15 +3736,16 @@ class SupabaseRoomController {
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
+        abilityNotice: makeNotice(
+          'LOOSEST_PING',
+          me.name,
+          'Scanned the tower with sonar for the loosest, safest block!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('LOOSEST_PING', true);
-      await this.broadcastSystemChat(
-        `📡 PING! ${me.name} scanned the tower for the loosest, safest block!`,
-        '📡'
-      );
       return;
     }
 
@@ -3549,15 +3763,43 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         shimWedges: [...existingShims, newWedge],
+        abilityNotice: makeNotice(
+          'SHIM',
+          me.name,
+          `Tucked a stabilizing wooden Shim wedge into Row #${newWedge.layer + 1}!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('SHIM', true);
-      await this.broadcastSystemChat(
-        `🪵 ${me.name} tucked a stabilizing wooden Shim wedge into Row #${newWedge.layer + 1}!`,
-        '🪵'
-      );
+      return;
+    }
+
+    if (powerUp === 'ROW_CALL') {
+      const selectable = getSelectableRowCallLayers(this.roomState.blocks);
+      const chosenRow =
+        typeof options?.rowCall === 'number' && selectable.includes(options.rowCall)
+          ? options.rowCall
+          : selectable[0];
+      if (typeof chosenRow !== 'number') {
+        this.callbacks?.onError('No eligible inner row available for Row Call.');
+        return;
+      }
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        nextTurnRowCall: chosenRow,
+        abilityNotice: makeNotice(
+          'ROW_CALL',
+          me.name,
+          `Locked the next player strictly into Row #${chosenRow + 1}!`
+        ),
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('ROW_CALL', true);
       return;
     }
 
@@ -3568,15 +3810,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnZoneCall: zone,
+        abilityNotice: makeNotice(
+          'ZONE_CALL',
+          me.name,
+          `Locked the next player into the ${zoneLabel} third of the tower!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('ZONE_CALL', true);
-      await this.broadcastSystemChat(
-        `🎯 ZONE CALL! ${me.name} locked the next player into the ${zoneLabel} third of the tower!`,
-        '🎯'
-      );
       return;
     }
 
@@ -3600,6 +3843,7 @@ class SupabaseRoomController {
         effect: null,
         burnTurnsRemaining: null,
         isHeavy: false,
+        isTungsten: false,
         isGlued: false,
         gluedToBlockIds: [],
       };
@@ -3609,15 +3853,16 @@ class SupabaseRoomController {
         activeBlockId: newBlockId,
         pieceOnHandBlockId: newBlockId,
         blocks: [...this.roomState.blocks, newBlock],
+        abilityNotice: makeNotice(
+          'PIECE_ON_HAND',
+          me.name,
+          'Conjured an extra piece straight into mid-air — ready to place!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('PIECE_ON_HAND', true);
-      await this.broadcastSystemChat(
-        `🖐️ PIECE ON HAND! ${me.name} conjured an extra piece straight into mid-air — ready to place!`,
-        '🖐️'
-      );
       return;
     }
 
@@ -3630,15 +3875,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         bouncyCastleArmed: true,
+        abilityNotice: makeNotice(
+          'BOUNCY_CASTLE',
+          me.name,
+          'Next placed block will turn into a bouncy trampoline!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BOUNCY_CASTLE', true);
-      await this.broadcastSystemChat(
-        `🏰 BOUNCY CASTLE! ${me.name}'s placed block will turn into a bouncy trampoline!`,
-        '🏰'
-      );
       return;
     }
 
@@ -3648,15 +3894,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnBurningHand: true,
+        abilityNotice: makeNotice(
+          'BURNING_HAND',
+          active.name,
+          "Next player's pulled block will ignite with a 10s burn timer!"
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BURNING_HAND', true);
-      await this.broadcastSystemChat(
-        `🔥 ${active.name} armed Burning Hand — the next player's pulled block will ignite (10s to place)!`,
-        '🔥'
-      );
       return;
     }
 
@@ -3665,50 +3912,72 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnShotClock: true,
+        abilityNotice: makeNotice(
+          'SHOT_CLOCK',
+          active.name,
+          "Cut the next player's turn timer in half (22.5s)!"
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('SHOT_CLOCK', true);
-      await this.broadcastSystemChat(
-        `⏱️ ${active.name} armed Shot Clock — the next player's turn timer is cut in half (22.5s)!`,
-        '⏱️'
-      );
       return;
     }
 
-    if (powerUp === 'MIRAGE_BLOCK') {
+    if (powerUp === 'MIRAGE_BLOCK' || powerUp === 'MIRAGE_HELL') {
+      const isSuper = powerUp === 'MIRAGE_HELL';
+      const targetCount = isSuper ? 3 : 1;
       const existingMirages = getActiveMirageBlocks(this.roomState);
-      const gap = findEmptyGapSlot(this.roomState.blocks, existingMirages);
-      if (!gap) {
-        this.callbacks?.onError('Mirage Block needs an unoccupied empty gap in the tower first.');
-        return;
-      }
-      const nextMirages = [
-        ...existingMirages,
-        {
-          id: Date.now() * 10 + existingMirages.length + Math.floor(Math.random() * 1000),
+      const nextMirages = [...existingMirages];
+      let spawnedCount = 0;
+      for (let i = 0; i < targetCount; i++) {
+        const gap = findEmptyGapSlot(this.roomState.blocks, nextMirages);
+        if (!gap) break;
+        nextMirages.push({
+          id: Date.now() * 10 + nextMirages.length + Math.floor(Math.random() * 1000) + i * 17,
           layer: gap.layer,
           slot: gap.slot,
           position: gap.position,
           quaternion: gap.quaternion,
           ownerId: active.id,
-        },
-      ];
+        });
+        spawnedCount++;
+      }
+      if (spawnedCount === 0) {
+        this.callbacks?.onError(
+          `${POWER_UP_META[powerUp].name} needs an unoccupied empty gap in the tower first.`
+        );
+        return;
+      }
+      const serverNow = this.getServerNow();
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
         mirageBlock: null,
         mirageBlocks: nextMirages,
+        ...(isSuper
+          ? {
+              mirageHellMist: {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                startedAt: serverNow,
+                durationMs: MIRAGE_HELL_MIST_DURATION_MS,
+                triggeredByName: active.name,
+              },
+            }
+          : {}),
+        abilityNotice: makeNotice(
+          powerUp,
+          active.name,
+          isSuper
+            ? `Shrouded the tower in 3s purple mist & spawned ${spawnedCount} Mirage Blocks into the gaps!`
+            : 'Secretly spawned a Mirage Block somewhere in the tower...'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('MIRAGE_BLOCK', true);
-      await this.broadcastSystemChat(
-        `👻 ${active.name} secretly spawned a Mirage Block somewhere in the tower...`,
-        '👻'
-      );
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -3721,15 +3990,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         blinkPlaceArmed: true,
+        abilityNotice: makeNotice(
+          'BLINK_PLACE',
+          active.name,
+          'Armed Blink Place — extracted block will teleport straight onto the top!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('BLINK_PLACE', true);
-      await this.broadcastSystemChat(
-        `⚡ ${active.name} armed Blink Place — their extracted block will teleport straight onto the top!`,
-        '⚡'
-      );
       return;
     }
 
@@ -3738,15 +4008,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnSmokeScreen: true,
+        abilityNotice: makeNotice(
+          'SMOKE_SCREEN',
+          active.name,
+          'Dense fog will blanket the bottom half on the next turn!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('SMOKE_SCREEN', true);
-      await this.broadcastSystemChat(
-        `🌫️ ${active.name} armed Smoke Screen — dense fog will hide the bottom half on the next turn!`,
-        '🌫️'
-      );
       return;
     }
 
@@ -3775,15 +4046,34 @@ class SupabaseRoomController {
         blocks: cloneBlocks(restored),
         lastStableBlocks: cloneBlocks(restored),
         towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
+        abilityNotice: makeNotice(
+          'RETURN_RECEIPT',
+          active.name,
+          'Returned their locked block cleanly to pick another one!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('RETURN_RECEIPT', true);
-      await this.broadcastSystemChat(
-        `↩️ ${active.name} used Return Receipt to return their locked block and choose a new one!`,
-        '↩️'
-      );
+      return;
+    }
+
+    if (powerUp === 'TUNGSTEN_BLOCK') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        nextTurnTungstenBlock: true,
+        abilityNotice: makeNotice(
+          'TUNGSTEN_BLOCK',
+          active.name,
+          "Next player's pulled block will become a 10× MASS Tungsten Block!"
+        ),
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('TUNGSTEN_BLOCK', true);
       return;
     }
 
@@ -3792,15 +4082,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnLeadBlock: true,
+        abilityNotice: makeNotice(
+          'LEAD_BLOCK',
+          active.name,
+          "Next player's pulled block will have 3× mass!"
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('LEAD_BLOCK', true);
-      await this.broadcastSystemChat(
-        `⚓ ${active.name} armed Lead Block — the next player's pulled block will have 3× mass!`,
-        '⚓'
-      );
       return;
     }
 
@@ -3809,15 +4100,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         superglueArmed: true,
+        abilityNotice: makeNotice(
+          'SUPERGLUE',
+          active.name,
+          'Next placed block will permanently bond to the layer below!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('SUPERGLUE', true);
-      await this.broadcastSystemChat(
-        `🧴 ${active.name} armed Superglue — their next placed block will permanently bond to the layer below!`,
-        '🧴'
-      );
       return;
     }
 
@@ -3826,15 +4118,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         nextTurnDoublePull: true,
+        abilityNotice: makeNotice(
+          'DOUBLE_PULL',
+          active.name,
+          'Next player must extract & stack 2 blocks in one turn!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('DOUBLE_PULL', true);
-      await this.broadcastSystemChat(
-        `✌️ ${active.name} cast Double Pull — the next player must extract & stack 2 blocks!`,
-        '✌️'
-      );
       return;
     }
 
@@ -3847,15 +4140,16 @@ class SupabaseRoomController {
         ...this.roomState,
         players: nextPlayers,
         easyExtractActive: true,
+        abilityNotice: makeNotice(
+          'EASY_EXTRACT',
+          active.name,
+          'Anchored the tower completely still while pulling their block!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('EASY_EXTRACT', true);
-      await this.broadcastSystemChat(
-        `🔒 ${active.name} activated Easy Extract — the tower is anchored until the block is pulled out!`,
-        '🔒'
-      );
       return;
     }
 
@@ -3871,15 +4165,16 @@ class SupabaseRoomController {
         turnDurationMs: SPEEDRUN_WAGER_DURATION_MS,
         activeTurnSpeedrunWager: true,
         nextTurnSpeedrunWager: true,
+        abilityNotice: makeNotice(
+          'SPEEDRUN_WAGER',
+          active.name,
+          '6 SECONDS to stack or bust — finish in time to trap the next player!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('SPEEDRUN_WAGER', true);
-      await this.broadcastSystemChat(
-        `⚡ HIGH-RISK GAMBIT! ${active.name} activated Speedrun Wager — 6 SECONDS to stack or bust!`,
-        '⚡'
-      );
       return;
     }
 
@@ -3901,15 +4196,16 @@ class SupabaseRoomController {
           triggeredByName: active.name,
           moves,
         },
+        abilityNotice: makeNotice(
+          'LAW_AND_ORDER',
+          active.name,
+          'Holographically realigning every block in the tower flush into its layer!'
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('LAW_AND_ORDER', true);
-      await this.broadcastSystemChat(
-        `⚖️ DUN-DUN! ${active.name} activated Law & Order — holographically realigning every block in the tower!`,
-        '⚖️'
-      );
       return;
     }
 
@@ -3959,15 +4255,16 @@ class SupabaseRoomController {
           koDurationMs: KARATE_SMASH_KO_MS,
           triggeredByName: active.name,
         },
+        abilityNotice: makeNotice(
+          'KARATE_FLICK',
+          active.name,
+          `Unleashed a Final Smash Karate Kick on Block #${blockId + 1}!`
+        ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
       soundEngine.playAbility('KARATE_FLICK', true);
-      await this.broadcastSystemChat(
-        `🥋 FINAL SMASH! ${active.name} unleashed a Smash Bros Karate Kick on Block #${blockId + 1}!`,
-        '🥋'
-      );
       return;
     }
 
@@ -4008,22 +4305,23 @@ class SupabaseRoomController {
         : b
     );
 
+    const frozenLabels = validTargetIds.map((id) => `#${id + 1}`).join(', ');
     const nextState: RoomState = {
       ...this.roomState,
       players: nextPlayers,
       blocks: nextBlocks,
       lastStableBlocks: nextStableBlocks,
+      abilityNotice: makeNotice(
+        'ICE_BLOCK',
+        active.name,
+        `Froze ${validTargetIds.length} block${validTargetIds.length > 1 ? 's' : ''} (${frozenLabels}) into slippery ice!`
+      ),
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
     };
 
     await this.commitAndBroadcastState(nextState);
     soundEngine.playAbility('ICE_BLOCK', true);
-    const frozenLabels = validTargetIds.map((id) => `#${id + 1}`).join(', ');
-    await this.broadcastSystemChat(
-      `🧊 ${active.name} froze ${validTargetIds.length} block${validTargetIds.length > 1 ? 's' : ''} (${frozenLabels}) with Ice Block!`,
-      '🧊'
-    );
   }
 
   public syncPhysics(compactBlocks: CompactBlockTuple[]): void {
@@ -4159,10 +4457,6 @@ class SupabaseRoomController {
     await this.commitAndBroadcastState(nextState);
     if (applyGlue) {
       soundEngine.playSuperglueBond(true);
-      await this.broadcastSystemChat(
-        `🧴 ${active.name} Superglued Block #${blockId + 1} rigidly onto Row #${Math.max(1, resolvedLayer)}!`,
-        '🧴'
-      );
     }
   }
 
@@ -4220,10 +4514,6 @@ class SupabaseRoomController {
       blocks: nextBlocks,
     };
     await this.commitAndBroadcastState(nextState);
-    await this.broadcastSystemChat(
-      `🥋 Block #${blockId + 1} blasted out of play by Karate Flick!`,
-      '🥋'
-    );
   }
 
   public async completeLawAndOrder(): Promise<void> {
@@ -4265,6 +4555,7 @@ class SupabaseRoomController {
     );
 
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
+    const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
     const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
     const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
     const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
@@ -4272,6 +4563,10 @@ class SupabaseRoomController {
       !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
     const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
     const applyZoneCallNext = powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null;
+    const applyRowCallNext =
+      powerUpsOn && typeof this.roomState.nextTurnRowCall === 'number'
+        ? this.roomState.nextTurnRowCall
+        : null;
     const prevOil = this.roomState.babyOilPuddle ?? null;
     const nextBabyOil =
       prevOil && prevOil.turnsRemaining > 1
@@ -4294,15 +4589,18 @@ class SupabaseRoomController {
       burningBlock: null,
       pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
       activeTurnLeadBlock: applyLeadNext,
+      activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
       activeTurnShotClock: applyShotClockNext,
       activeTurnSpeedrunWager: applySpeedrunNext,
       activeTurnSmokeScreen: applySmokeNext,
       activeTurnZoneCall: applyZoneCallNext,
+      activeTurnRowCall: applyRowCallNext,
       superglueArmed: false,
       bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
+      mirageHellMist: null,
       pigeonLanding: null,
       babyOilPuddle: nextBabyOil,
       raptureState: null,
@@ -4312,12 +4610,22 @@ class SupabaseRoomController {
       lawAndOrder: null,
       thisAintMine: null,
       nextTurnLeadBlock: false,
+      nextTurnTungstenBlock: false,
       nextTurnBurningHand: false,
       nextTurnDoublePull: false,
       nextTurnShotClock: false,
       nextTurnSpeedrunWager: false,
       nextTurnSmokeScreen: false,
       nextTurnZoneCall: null,
+      nextTurnRowCall: null,
+      abilityNotice: {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        powerUp: 'BLINK_PLACE',
+        actorName: active.name,
+        summary: `Blink Place couldn't fit Block #${blockId + 1} — returned to original spot!`,
+        isSuper: false,
+        createdAt: this.getServerNow(),
+      },
       blocks: cloneBlocks(restored),
       lastStableBlocks: cloneBlocks(restored),
       towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 1) + 1,
@@ -4326,69 +4634,29 @@ class SupabaseRoomController {
     };
 
     await this.commitAndBroadcastState(nextState);
-    await this.broadcastSystemChat(
-      `⚡ Blink Place couldn't fit Block #${blockId + 1} after 5 tries — returned to original spot & skipped to next turn!`,
-      '⚡'
-    );
   }
 
   public async triggerDivineIntervention(
-    fallenBlockId: number,
+    _fallenBlockId: number,
     transform: { position: Vec3; quaternion: Quat }
   ): Promise<void> {
     if (!this.roomState || !this.roomState.divineIntervention) return;
     if (this.roomState.status !== 'PLAYING' && this.roomState.status !== 'SETTLING') return;
+    if (Date.now() - this.lastRestoreOrCollapseAt < 1400) return;
 
     const currentRoom = this.roomState;
     const di = currentRoom.divineIntervention!;
-    // Synchronously disarm locally before awaiting Postgres so concurrent collision events cannot re-enter
-    this.roomState = { ...currentRoom, divineIntervention: null };
+    const stayArmed = Boolean(di.persistentForTurn);
+    // Synchronously disarm (unless persistent Divine Protection) & set cooldown before awaiting Postgres
+    this.roomState = { ...currentRoom, divineIntervention: stayArmed ? di : null };
     this.lastRestoreOrCollapseAt = Date.now();
     const serverNow = this.getServerNow();
 
-    const baseStable = sanitizeStableBlocks(
+    // Restore the ENTIRE tower cleanly to its last stable state so a whole-tower fall is completely saved!
+    const restoredStable =
       currentRoom.lastStableBlocks.length > 0
-        ? currentRoom.lastStableBlocks
-        : currentRoom.blocks,
-      currentRoom.lastStableBlocks
-    );
-    const fallenStable = baseStable.find((b) => b.id === fallenBlockId);
-    const afterAscension = baseStable.map((b) =>
-      b.id === fallenBlockId
-        ? {
-            ...b,
-            isRemoved: true,
-            effect: null,
-            burnTurnsRemaining: null,
-            hasMysteryPowerUp: false,
-          }
-        : b
-    );
-    const spawnSlot = pickDivineReplacementSlot(
-      afterAscension,
-      fallenStable,
-      getActiveMirageBlocks(currentRoom)
-    );
-    const newBlockId =
-      afterAscension.reduce((max, b) => Math.max(max, b.id), -1) + 1;
-    const replacementBlock: BlockState = {
-      id: newBlockId,
-      layer: spawnSlot.layer,
-      slot: spawnSlot.slot,
-      position: [...spawnSlot.position],
-      quaternion: [...spawnSlot.quaternion],
-      isRemoved: false,
-      hasMysteryPowerUp: false,
-      effect: null,
-      burnTurnsRemaining: null,
-      isHeavy: false,
-      isGlued: false,
-      gluedToBlockIds: [],
-      isBouncy: false,
-      isPooped: false,
-      heavenlyTurnsRemaining: null,
-    };
-    const nextBlocks = [...afterAscension, replacementBlock];
+        ? cloneBlocks(currentRoom.lastStableBlocks)
+        : sanitizeStableBlocks(currentRoom.blocks, currentRoom.lastStableBlocks);
 
     // If a block fell during SETTLING, undo the premature +1 score since the player resumes their turn
     const wasSettling = currentRoom.status === 'SETTLING';
@@ -4402,10 +4670,14 @@ class SupabaseRoomController {
 
     const bannerTitle = di.activatedOnOpponentTurn
       ? "Another player didn't let this happen on their watch"
-      : 'Divine Intervention!';
-    const bannerSubtitle = di.activatedOnOpponentTurn
-      ? `${di.armedByName} saved the fallen block — it ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`
-      : `The fallen block ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`;
+      : stayArmed
+        ? 'Divine Protection!'
+        : 'Divine Intervention!';
+    const bannerSubtitle = stayArmed
+      ? `${di.armedByName}'s Divine Protection restored the tower to its last stable state — and stays active for the rest of this turn!`
+      : di.activatedOnOpponentTurn
+        ? `${di.armedByName} saved the falling tower and restored it to its last stable state!`
+        : 'The tower was restored cleanly to its last stable state!';
 
     const nextState: RoomState = {
       ...currentRoom,
@@ -4416,7 +4688,7 @@ class SupabaseRoomController {
       raptureState: null,
       thisAintMine: null,
       burningBlock: null,
-      divineIntervention: null,
+      divineIntervention: stayArmed ? di : null,
       smiteEffect: null,
       players: nextPlayers,
       blocksMovedCount: wasSettling
@@ -4436,21 +4708,15 @@ class SupabaseRoomController {
         createdAt: serverNow,
         durationMs: 3800,
       },
-      blocks: cloneBlocks(nextBlocks),
-      lastStableBlocks: cloneBlocks(nextBlocks),
+      blocks: cloneBlocks(restoredStable),
+      lastStableBlocks: cloneBlocks(restoredStable),
       towerRestoreVersion: (currentRoom.towerRestoreVersion ?? 1) + 1,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
     };
 
     await this.commitAndBroadcastState(nextState);
-    soundEngine.playAbility('DIVINE_INTERVENTION', true);
-    await this.broadcastSystemChat(
-      di.activatedOnOpponentTurn
-        ? `😇 "Another player didn't let this happen on their watch" — ${di.armedByName}'s Divine Intervention ascended the fallen block & spawned a replacement in Row #${spawnSlot.layer + 1}!`
-        : `😇 DIVINE INTERVENTION! The fallen block ascended to heaven and a replacement spawned in Row #${spawnSlot.layer + 1}!`,
-      '😇'
-    );
+    soundEngine.playAbility(stayArmed ? 'DIVINE_PROTECTION' : 'DIVINE_INTERVENTION', true);
   }
 
   public async reportCollapse(
@@ -4540,10 +4806,6 @@ class SupabaseRoomController {
       };
       await this.commitAndBroadcastState(restoredState);
       soundEngine.playHeavenlyDisallow(true);
-      await this.broadcastSystemChat(
-        `⚡ "This shall not happen" — Tower restored after ${smiteBy}'s opponent-turn Smite toppled it!`,
-        '⚡'
-      );
       return;
     }
 

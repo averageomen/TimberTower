@@ -36,6 +36,7 @@ import {
   KarateSmashState,
   LawAndOrderState,
   MirageBlockState,
+  MirageHellMistState,
   PigeonLandingState,
   PlacementSlot,
   PowerUpType,
@@ -54,8 +55,10 @@ import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
 import {
   BabyOilEffect3D,
   DivineAscension3D,
+  EagleLandingMesh,
   KarateSmashEffect3D,
   LawAndOrderEffect3D,
+  MirageHellMist3D,
   PlumpPigeonMesh,
   RaptureBeam3D,
   ShimWedgeMesh,
@@ -82,9 +85,11 @@ interface JengaTowerProps {
   blinkPlaceArmed: boolean;
   smokeScreenActive: boolean;
   activeZoneCall?: ZoneCallTarget | null;
+  activeRowCall?: number | null;
   loosestPingBlockId?: number | null;
   shimWedges?: readonly ShimWedgeState[];
   pigeonLanding?: PigeonLandingState | null;
+  mirageHellMist?: MirageHellMistState | null;
   discoFeverActive?: boolean;
   babyOilPuddle?: BabyOilPuddleState | null;
   raptureState?: RaptureState | null;
@@ -119,6 +124,7 @@ interface JengaTowerProps {
   ) => void;
   onApplyShim?: (blockId: number, wedge: Omit<ShimWedgeState, 'id'>) => void;
   onPigeonPoopBlock?: (blockId: number) => void;
+  onEagleGrabBlock?: (blockId: number) => void;
   onHeavenlyDisallow?: (blockId: number) => void;
   onDivineInterventionTrigger?: (
     blockId: number,
@@ -208,7 +214,7 @@ function getUpwardSurfaceNormalAndHalfThick(
 
 function getBlockSoundMaterial(block?: BlockState): BlockSoundMaterial {
   if (!block) return 'WOOD';
-  if (block.isHeavy) return 'METAL';
+  if (block.isTungsten || block.isHeavy) return 'METAL';
   if (block.isGlued) return 'GLUE';
   if (block.effect === 'ICE') return 'ICE';
   return 'WOOD';
@@ -610,9 +616,11 @@ function TowerPhysicsContent({
   blinkPlaceArmed,
   smokeScreenActive,
   activeZoneCall = null,
+  activeRowCall = null,
   loosestPingBlockId = null,
   shimWedges = [],
   pigeonLanding = null,
+  mirageHellMist = null,
   discoFeverActive = false,
   babyOilPuddle = null,
   raptureState = null,
@@ -637,6 +645,7 @@ function TowerPhysicsContent({
   onApplyPowerUp,
   onApplyShim,
   onPigeonPoopBlock,
+  onEagleGrabBlock,
   onHeavenlyDisallow,
   onDivineInterventionTrigger,
   onFloatingBlockChange,
@@ -715,6 +724,10 @@ function TowerPhysicsContent({
     completed: boolean;
   } | null>(null);
   const karateFlickRemovedIdsRef = useRef<Set<number>>(new Set());
+  const eaglePoopedIdsRef = useRef<{ eagleId: number; ids: Set<number> }>({
+    eagleId: -1,
+    ids: new Set(),
+  });
   const lawAndOrderAnimRef = useRef<{
     id: number;
     startedPerf: number;
@@ -1296,9 +1309,17 @@ function TowerPhysicsContent({
       if (pendingPlacementRef.current !== null) return false;
       if (groupEffortLockedByOthers.has(blockId)) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
-      return isBlockSelectable(blocks, blockId, activeZoneCall);
+      return isBlockSelectable(blocks, blockId, activeZoneCall, activeRowCall);
     },
-    [canActLocally, lawAndOrder, groupEffortLockedByOthers, activeBlockId, blocks, activeZoneCall]
+    [
+      canActLocally,
+      lawAndOrder,
+      groupEffortLockedByOthers,
+      activeBlockId,
+      blocks,
+      activeZoneCall,
+      activeRowCall,
+    ]
   );
 
   const triggerCollapseOnce = useCallback(() => {
@@ -2085,7 +2106,9 @@ function TowerPhysicsContent({
   const handlePointerOver = useCallback(
     (blockId: number, _e: ThreeEvent<PointerEvent>) => {
       if (dragSessionRef.current) return;
-      const isOffTurnSmite = powerUpTargeting === 'SMITE' && status === 'PLAYING';
+      const isOffTurnSmite =
+        (powerUpTargeting === 'SMITE' || powerUpTargeting === 'SUPER_SMITE') &&
+        status === 'PLAYING';
       if ((!isMyTurn && !isOffTurnSmite) || status !== 'PLAYING') return;
 
       setHoveredBlockId(blockId);
@@ -2137,7 +2160,9 @@ function TowerPhysicsContent({
     (blockId: number, e: ThreeEvent<PointerEvent>) => {
       if (e.button !== 0) return;
       if (lawAndOrder) return;
-      const isOffTurnSmite = powerUpTargeting === 'SMITE' && status === 'PLAYING';
+      const isOffTurnSmite =
+        (powerUpTargeting === 'SMITE' || powerUpTargeting === 'SUPER_SMITE') &&
+        status === 'PLAYING';
       if (!canActLocally && !isOffTurnSmite) return;
 
       const clickedBlock = blocks.find((b) => b.id === blockId);
@@ -2152,7 +2177,7 @@ function TowerPhysicsContent({
           onHeavenlyDisallow?.(blockId);
           return;
         }
-        if (powerUpTargeting === 'SMITE') {
+        if (powerUpTargeting === 'SMITE' || powerUpTargeting === 'SUPER_SMITE') {
           if (!clickedBlock || clickedBlock.isRemoved) return;
           soundEngine.unlock();
           gl.domElement.style.cursor = 'auto';
@@ -2237,7 +2262,7 @@ function TowerPhysicsContent({
         if (powerUpTargeting === 'KARATE_FLICK') {
           if (
             activeBlockId !== null ||
-            !isBlockSelectable(blocks, blockId, activeZoneCall)
+            !isBlockSelectable(blocks, blockId, activeZoneCall, activeRowCall)
           ) {
             soundEngine.playHover(false, clickedMaterial);
             return;
@@ -2383,6 +2408,7 @@ function TowerPhysicsContent({
       validTopSlots,
       activeBlockId,
       activeZoneCall,
+      activeRowCall,
       raptureState?.blockId,
       world,
       camera,
@@ -4216,38 +4242,144 @@ function TowerPhysicsContent({
       ))}
 
       {!wheelSpinActive && pigeonLanding && (status === 'PLAYING' || status === 'SETTLING') && (
-        <PlumpPigeonMesh
-          key={`${matchResetVersion}-pigeon-${pigeonLanding.id}`}
-          pigeon={pigeonLanding}
-          towerTopY={towerTopY}
-          isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
-          onPigeonPoop={(px, pz) => {
-            if (!onPigeonPoopBlock) return;
-            const { highestLayer } = getHighestOccupiedLayer(blocks);
-            const topCandidates = blocks.filter(
-              (b) =>
-                !b.isRemoved &&
-                b.layer >= Math.max(0, highestLayer - 1) &&
-                !b.isPooped &&
-                !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
-            );
-            let bestId: number | null = null;
-            let bestDist = Infinity;
-            for (const b of topCandidates) {
-              const body = getLiveBody(b.id);
-              const bx = body ? body.translation().x : b.position[0];
-              const bz = body ? body.translation().z : b.position[2];
-              const layerBias = b.layer === highestLayer ? 0 : 1.5;
-              const d = Math.hypot(bx - px, bz - pz) + layerBias;
-              if (d < bestDist) {
-                bestDist = d;
-                bestId = b.id;
+        pigeonLanding.isEagle ? (
+          <EagleLandingMesh
+            key={`${matchResetVersion}-eagle-${pigeonLanding.id}`}
+            eagle={pigeonLanding}
+            towerTopY={towerTopY}
+            isLocalSimulator={isLocalSimulator}
+            onEaglePoop={(px, pz) => {
+              if (!onPigeonPoopBlock) return;
+              if (eaglePoopedIdsRef.current.eagleId !== pigeonLanding.id) {
+                eaglePoopedIdsRef.current = { eagleId: pigeonLanding.id, ids: new Set() };
               }
-            }
-            if (bestId !== null) {
-              onPigeonPoopBlock(bestId);
-            }
-          }}
+              const { highestLayer } = getHighestOccupiedLayer(blocks);
+              const topCandidates = blocks.filter(
+                (b) =>
+                  !b.isRemoved &&
+                  b.layer >= Math.max(0, highestLayer - 1) &&
+                  !b.isPooped &&
+                  !eaglePoopedIdsRef.current.ids.has(b.id) &&
+                  !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
+              );
+              let bestId: number | null = null;
+              let bestDist = Infinity;
+              for (const b of topCandidates) {
+                const body = getLiveBody(b.id);
+                const bx = body ? body.translation().x : b.position[0];
+                const bz = body ? body.translation().z : b.position[2];
+                const layerBias = b.layer === highestLayer ? 0 : 1.5;
+                const d = Math.hypot(bx - px, bz - pz) + layerBias;
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestId = b.id;
+                }
+              }
+              if (bestId !== null) {
+                eaglePoopedIdsRef.current.ids.add(bestId);
+                onPigeonPoopBlock(bestId);
+              }
+            }}
+            onEagleGrabTopBlock={() => {
+              if (!onEagleGrabBlock) return false;
+              if (eaglePoopedIdsRef.current.eagleId !== pigeonLanding.id) {
+                eaglePoopedIdsRef.current = { eagleId: pigeonLanding.id, ids: new Set() };
+              }
+              const { highestLayer } = getHighestOccupiedLayer(blocks);
+              const unpoopedTop = blocks.filter(
+                (b) =>
+                  !b.isRemoved &&
+                  b.layer === highestLayer &&
+                  !b.isPooped &&
+                  !eaglePoopedIdsRef.current.ids.has(b.id) &&
+                  !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
+              );
+              const pool =
+                unpoopedTop.length > 0
+                  ? unpoopedTop
+                  : blocks.filter(
+                      (b) =>
+                        !b.isRemoved &&
+                        b.layer === Math.max(0, highestLayer - 1) &&
+                        !b.isPooped &&
+                        !eaglePoopedIdsRef.current.ids.has(b.id) &&
+                        !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
+                    );
+              if (pool.length === 0) return false;
+              const target = pool[Math.floor(Math.random() * pool.length)];
+              // Cleanly disable Rapier body/colliders & glue joints before removing
+              for (const [key, joint] of glueJointsRef.current.entries()) {
+                const [aStr, bStr] = key.split('-');
+                if (Number(aStr) === target.id || Number(bStr) === target.id) {
+                  try {
+                    world.removeImpulseJoint(joint, true);
+                  } catch {
+                    // Ignore
+                  }
+                  glueJointsRef.current.delete(key);
+                }
+              }
+              const body = getLiveBody(target.id);
+              if (body) {
+                try {
+                  const nCols = body.numColliders();
+                  for (let ci = 0; ci < nCols; ci++) {
+                    const col = body.collider(ci);
+                    col.setSensor(true);
+                    col.setEnabled(false);
+                  }
+                  body.setEnabled(false);
+                } catch {
+                  // Ignore
+                }
+              }
+              bodyRefs.current.delete(target.id);
+              onEagleGrabBlock(target.id);
+              return true;
+            }}
+          />
+        ) : (
+          <PlumpPigeonMesh
+            key={`${matchResetVersion}-pigeon-${pigeonLanding.id}`}
+            pigeon={pigeonLanding}
+            towerTopY={towerTopY}
+            isDynamic={isLocalSimulator && !isEasyExtractAnchoring}
+            onPigeonPoop={(px, pz) => {
+              if (!onPigeonPoopBlock) return;
+              const { highestLayer } = getHighestOccupiedLayer(blocks);
+              const topCandidates = blocks.filter(
+                (b) =>
+                  !b.isRemoved &&
+                  b.layer >= Math.max(0, highestLayer - 1) &&
+                  !b.isPooped &&
+                  !(b.heavenlyTurnsRemaining && b.heavenlyTurnsRemaining > 0)
+              );
+              let bestId: number | null = null;
+              let bestDist = Infinity;
+              for (const b of topCandidates) {
+                const body = getLiveBody(b.id);
+                const bx = body ? body.translation().x : b.position[0];
+                const bz = body ? body.translation().z : b.position[2];
+                const layerBias = b.layer === highestLayer ? 0 : 1.5;
+                const d = Math.hypot(bx - px, bz - pz) + layerBias;
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestId = b.id;
+                }
+              }
+              if (bestId !== null) {
+                onPigeonPoopBlock(bestId);
+              }
+            }}
+          />
+        )
+      )}
+
+      {mirageHellMist && (status === 'PLAYING' || status === 'SETTLING') && (
+        <MirageHellMist3D
+          key={`mirage-hell-mist-${mirageHellMist.id}`}
+          mist={mirageHellMist}
+          towerTopY={towerTopY}
         />
       )}
 
@@ -4333,14 +4465,29 @@ function TowerPhysicsContent({
         const isTargeting = Boolean(
           powerUpTargeting &&
             status === 'PLAYING' &&
-            (isMyTurn || powerUpTargeting === 'SMITE')
+            (isMyTurn ||
+              powerUpTargeting === 'SMITE' ||
+              powerUpTargeting === 'SUPER_SMITE')
         );
         const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
         const maxLegalLayer =
           countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
-        const zoneRange = activeZoneCall
-          ? getZoneCallLayerRange(blocks, activeZoneCall)
-          : null;
+        const hasSelectableInRowCall = Boolean(
+          typeof activeRowCall === 'number' &&
+            activeRowCall >= 1 &&
+            activeRowCall < highestLayer &&
+            blocks.some(
+              (b) =>
+                !b.isRemoved &&
+                !b.isGlued &&
+                (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+                b.layer === activeRowCall
+            )
+        );
+        const zoneRange =
+          !hasSelectableInRowCall && activeZoneCall
+            ? getZoneCallLayerRange(blocks, activeZoneCall)
+            : null;
         const hasSelectableInZone = Boolean(
           zoneRange &&
             blocks.some(
@@ -4403,7 +4550,9 @@ function TowerPhysicsContent({
           }
           const isHovered =
             status === 'PLAYING' &&
-            (isMyTurn || powerUpTargeting === 'SMITE') &&
+            (isMyTurn ||
+              powerUpTargeting === 'SMITE' ||
+              powerUpTargeting === 'SUPER_SMITE') &&
             hoveredBlockId === block.id;
           const isIllegalHover =
             !isTargeting &&
@@ -4418,17 +4567,27 @@ function TowerPhysicsContent({
             block.id !== activeBlockId &&
             !groupEffortLockedByOthers.has(block.id);
 
-          const isLockedByZone =
-            Boolean(zoneRange) &&
-            hasSelectableInZone &&
+          const isLockedByRowCall =
+            hasSelectableInRowCall &&
             status === 'PLAYING' &&
-            (block.layer < zoneRange!.minLayer || block.layer > zoneRange!.maxLayer) &&
+            block.layer !== activeRowCall &&
             block.id !== activeBlockId &&
             block.id !== dragBlockId &&
             block.id !== stashedBlockId;
 
-          const lockedOutTooltip =
-            isLockedByZone && zoneLabel
+          const isLockedByZone =
+            isLockedByRowCall ||
+            (Boolean(zoneRange) &&
+              hasSelectableInZone &&
+              status === 'PLAYING' &&
+              (block.layer < zoneRange!.minLayer || block.layer > zoneRange!.maxLayer) &&
+              block.id !== activeBlockId &&
+              block.id !== dragBlockId &&
+              block.id !== stashedBlockId);
+
+          const lockedOutTooltip = isLockedByRowCall
+            ? `🎯 Row Call: Pull from Row #${(activeRowCall ?? 0) + 1} only`
+            : isLockedByZone && zoneLabel
               ? `🎯 Zone Call: Pull from ${zoneLabel} third only`
               : null;
 

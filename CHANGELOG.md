@@ -1,5 +1,23 @@
 # Timber Stack Changelog
 
+## v1.0.39
+### Super Power-Ups, "Super Stack" Mode, Prominent UI Ability Notices & Divine Intervention Fix
+- **★ Super Power-Ups (1:10 Upgrade Chance)**:
+  - Whenever a Mystery `?` Block rolls a base power-up with a Super version, there is a **1:10 chance** it upgrades into a royal-purple **Super Power-Up** (inheriting the base ability's activation rules) with custom purple 3D icons, a glowing shimmer-framed power-up bar slot (`★ SUPER`), and a cosmic purple pull reveal animation & sound effect:
+    - **⚡ Super-Smite** *(Smite)*: Vaporizes the targeted block, chains purple lightning to **2 more random blocks** (destroying them too), and spawns **2 replacement blocks** in empty tower spaces.
+    - **🦅 Eagle Landing** *(Pigeon Landing)*: An eagle swoops onto the top row, poops **twice** on distinct top blocks, then grabs **1 unpooped top-row block** in its talons and flies away with it.
+    - **🔮 Mirage Hell** *(Mirage Block)*: Shrouds the entire tower in dense opaque purple mist for **3 seconds** and spawns **3 Mirage Blocks** into empty tower spaces.
+    - **🪨 Tungsten Block** *(Lead Block)*: Turns the next player's pulled block into a **10× mass** dark metallic-purple block (`🪨 10×`) with a **Minecraft Anvil** sound effect on pickup.
+    - **🎯 Row Call** *(Zone Call)*: Opens a purple row picker allowing selection of any row except the top and bottommost rows, forcing the next player to pull only from that exact row.
+    - **🛡️ Divine Protection** *(Divine Intervention)*: Stays active for the **entire rest of the current player's turn** even after triggering a tower save.
+- **⚡ New Game Mode — Super Stack & Super Power-Up Toggles**:
+  - Added **⚡ Super Stack** (available as a top-level mode and Elimination Tower submode) where only abilities with Super versions can spawn (base abilities remain active with the same 1:10 Super chance).
+  - Added host-controlled **★ Super Power-Ups ON/OFF** toggles in **Standard**, **Elimination → Standard**, and **Custom** modes (with `★` indicators on Super-capable abilities in the Custom menu).
+- **📣 Prominent UI Ability Notices (No Ability Chat Spam)**:
+  - Removed ability activation announcements from chat and replaced them with a bold animated top-center UI notification banner showing the ability icon, player name, and effect summary.
+- **😇 Divine Intervention Whole-Tower Collapse Fix**:
+  - Restores the **entire tower** cleanly to its `lastStableBlocks` when triggered during a full collapse, preventing newly created gaps from causing an immediate second collapse.
+
 ## v1.0.38
 ### Karate Flick Zero-Collision Launch Fix
 - **🥋 Clean Collision-Free Final Smash Launch**: Fixed a physics bug where the Final Smashed block swept downward through the tower on launch before React flipped `sensor={true}`. Colliders and the rigid body are now disabled synchronously inside Rapier WASM at the exact moment of launch (`col.setSensor(true)`, `col.setEnabled(false)`, `body.setEnabled(false)`) and unmounted cleanly, so the block launches out with **zero collision** and never scrambles the tower.

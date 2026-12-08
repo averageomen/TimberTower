@@ -23,7 +23,9 @@ export type GlobalSoundEvent =
   | { type: 'BOUNCY_BOUNCE' }
   | { type: 'PIGEON_POOP' }
   | { type: 'HEAVENLY_DISALLOW' }
-  | { type: 'SMASH_KO' };
+  | { type: 'SMASH_KO' }
+  | { type: 'TUNGSTEN_TRANSFORM' }
+  | { type: 'SUPER_PULL' };
 
 type SoundKey =
   | 'wood_tap'
@@ -69,6 +71,10 @@ type SoundKey =
   | 'meme_smite'
   | 'meme_this_aint_mine'
   | 'meme_law_and_order'
+  | 'meme_tungsten_block'
+  | 'meme_eagle_landing'
+  | 'meme_mirage_hell'
+  | 'meme_super_pull'
   | 'meme_pigeon_poop'
   | 'emote_fire'
   | 'emote_clap'
@@ -250,6 +256,22 @@ const SOUND_SOURCES: Record<SoundKey, { local: string; remote: string }> = {
     local: './sounds/meme_law_and_order.mp3',
     remote: 'https://www.myinstants.com/media/sounds/dun_dun_1.mp3',
   },
+  meme_tungsten_block: {
+    local: './sounds/meme_tungsten_block.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/minecraft-anvil-landing.mp3',
+  },
+  meme_eagle_landing: {
+    local: './sounds/meme_eagle_landing.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/eagle-screech.mp3',
+  },
+  meme_mirage_hell: {
+    local: './sounds/meme_mirage_hell.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/among-us-impostor-sound-effect-0-5x-speed.mp3',
+  },
+  meme_super_pull: {
+    local: './sounds/meme_super_pull.mp3',
+    remote: 'https://www.myinstants.com/media/sounds/01-power-up-mario.mp3',
+  },
   meme_pigeon_poop: {
     local: './sounds/meme_pigeon_poop.mp3',
     remote: 'https://www.myinstants.com/media/sounds/fart-with-reverb.mp3',
@@ -307,6 +329,12 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   SMITE: { key: 'meme_smite', volume: 0.78, maxDur: 2.6 },
   THIS_AINT_MINE: { key: 'meme_this_aint_mine', volume: 0.78, maxDur: 2.4 },
   LAW_AND_ORDER: { key: 'meme_law_and_order', volume: 0.85, maxDur: 2.6 },
+  SUPER_SMITE: { key: 'meme_smite', volume: 0.92, maxDur: 3.0 },
+  EAGLE_LANDING: { key: 'meme_eagle_landing', volume: 0.82, maxDur: 3.0 },
+  MIRAGE_HELL: { key: 'meme_mirage_hell', volume: 0.8, maxDur: 3.2 },
+  TUNGSTEN_BLOCK: { key: 'meme_tungsten_block', volume: 0.88, maxDur: 2.2 },
+  ROW_CALL: { key: 'meme_zone_call', volume: 0.68, maxDur: 2.6 },
+  DIVINE_PROTECTION: { key: 'meme_divine_intervention', volume: 0.84, maxDur: 3.4 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -440,6 +468,12 @@ class SoundEngine {
         break;
       case 'SMASH_KO':
         this.playSmashKo(false);
+        break;
+      case 'TUNGSTEN_TRANSFORM':
+        this.playTungstenTransform(false);
+        break;
+      case 'SUPER_PULL':
+        this.playSuperPull(false);
         break;
     }
   }
@@ -1215,6 +1249,23 @@ class SoundEngine {
     }
     if (this.muted) return;
     this.playBuffer('meme_smash_ko', 0.88, 1.0, 0, 2.8);
+  }
+
+  public playTungstenTransform(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'TUNGSTEN_TRANSFORM' });
+    }
+    if (this.muted) return;
+    // Minecraft anvil landing clang when opponent's block turns into a 10x mass Tungsten Block!
+    this.playBuffer('meme_tungsten_block', 0.88, 0.92, 0, 2.2);
+  }
+
+  public playSuperPull(broadcast = true): void {
+    if (broadcast && this.broadcaster) {
+      this.broadcaster({ type: 'SUPER_PULL' });
+    }
+    if (this.muted) return;
+    this.playBuffer('meme_super_pull', 0.72, 1.05, 0, 2.2);
   }
 
   public playAbility(ability: PowerUpType, broadcast = true): void {

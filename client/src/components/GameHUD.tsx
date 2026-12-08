@@ -19,6 +19,7 @@ import { supabaseMultiplayer } from '../network/supabaseClient';
 import { DebuffWheelModal } from './DebuffWheelModal';
 import { copyToClipboard } from './Lobby';
 import {
+  AbilityNoticeState,
   ChatMessage,
   DramaticBannerState,
   findEmptyGapSlot,
@@ -26,11 +27,13 @@ import {
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
+  getSelectableRowCallLayers,
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   POWER_UP_META,
   PowerUpType,
   RoomState,
+  SuperPullNoticeState,
   ZoneCallTarget,
 } from '../types';
 
@@ -54,6 +57,7 @@ interface GameHUDProps {
   dramaticBanner?: DramaticBannerState | null;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
+  onSelectRowCall: (layer: number) => void;
   onToggleMute: () => void;
   onToggleEmoteMute: () => void;
   onResetCamera: () => void;
@@ -79,6 +83,7 @@ export function GameHUD({
   dramaticBanner = null,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
+  onSelectRowCall,
   onToggleMute,
   onToggleEmoteMute,
   onResetCamera,
@@ -94,8 +99,13 @@ export function GameHUD({
   const [chatInput, setChatInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
+  const [rowPickerOpen, setRowPickerOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
   const [smashOverlayPhase, setSmashOverlayPhase] = useState<'IMPACT' | 'KO' | null>(null);
+  const [visibleAbilityNotice, setVisibleAbilityNotice] = useState<AbilityNoticeState | null>(null);
+  const [visibleSuperPull, setVisibleSuperPull] = useState<SuperPullNoticeState | null>(null);
+  const lastAbilityNoticeIdRef = useRef<number | null>(null);
+  const lastSuperPullIdRef = useRef<number | null>(null);
   const lastTickSecondRef = useRef<number | null>(null);
   const lastBurnTickSecondRef = useRef<number | null>(null);
   const lastElimShownRef = useRef<string | null>(null);
@@ -171,6 +181,36 @@ export function GameHUD({
       window.clearTimeout(tEndKo);
     };
   }, [roomState.karateSmash?.id, isGameOverStatus]);
+
+  useEffect(() => {
+    const notice = roomState.abilityNotice;
+    if (!notice || isGameOverStatus) {
+      if (isGameOverStatus) setVisibleAbilityNotice(null);
+      return;
+    }
+    if (notice.id === lastAbilityNoticeIdRef.current) return;
+    lastAbilityNoticeIdRef.current = notice.id;
+    setVisibleAbilityNotice(notice);
+    const timer = window.setTimeout(() => {
+      setVisibleAbilityNotice((cur) => (cur?.id === notice.id ? null : cur));
+    }, 3450);
+    return () => window.clearTimeout(timer);
+  }, [roomState.abilityNotice?.id, isGameOverStatus]);
+
+  useEffect(() => {
+    const pull = roomState.superPullNotice;
+    if (!pull || isGameOverStatus) {
+      if (isGameOverStatus) setVisibleSuperPull(null);
+      return;
+    }
+    if (pull.id === lastSuperPullIdRef.current) return;
+    lastSuperPullIdRef.current = pull.id;
+    setVisibleSuperPull(pull);
+    const timer = window.setTimeout(() => {
+      setVisibleSuperPull((cur) => (cur?.id === pull.id ? null : cur));
+    }, 2850);
+    return () => window.clearTimeout(timer);
+  }, [roomState.superPullNotice?.id, isGameOverStatus]);
 
   useEffect(() => {
     setNowMs(mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now());
@@ -371,6 +411,12 @@ export function GameHUD({
               <div className="flex items-center gap-1.5 rounded-xl border border-orange-500/40 bg-orange-950/75 px-3 py-1.5 text-xs font-semibold text-orange-200 backdrop-blur-md">
                 <Flame className="h-3.5 w-3.5 text-orange-400" />
                 Elimination Tower
+              </div>
+            )}
+
+            {roomState.presetMode === 'SUPER_STACK' && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-purple-400/60 bg-purple-950/85 px-3 py-1.5 text-xs font-semibold text-purple-100 shadow-sm shadow-purple-500/20 backdrop-blur-md">
+                ⚡ Super Stack
               </div>
             )}
 
@@ -586,9 +632,11 @@ export function GameHUD({
                 roomState.activeTurnSpeedrunWager ||
                 roomState.activeTurnShotClock ||
                 roomState.activeTurnLeadBlock ||
+                roomState.activeTurnTungstenBlock ||
                 roomState.activeTurnBurningHand ||
                 roomState.activeTurnSmokeScreen ||
                 roomState.activeTurnZoneCall ||
+                typeof roomState.activeTurnRowCall === 'number' ||
                 roomState.pieceOnHandBlockId !== null && roomState.pieceOnHandBlockId !== undefined ||
                 roomState.superglueArmed ||
                 roomState.bouncyCastleArmed ||
@@ -600,12 +648,14 @@ export function GameHUD({
                 roomState.easyExtractActive ||
                 roomState.blinkPlaceArmed ||
                 roomState.nextTurnLeadBlock ||
+                roomState.nextTurnTungstenBlock ||
                 roomState.nextTurnBurningHand ||
                 roomState.nextTurnDoublePull ||
                 roomState.nextTurnSpeedrunWager ||
                 roomState.nextTurnShotClock ||
                 roomState.nextTurnSmokeScreen ||
-                roomState.nextTurnZoneCall) && (
+                roomState.nextTurnZoneCall ||
+                typeof roomState.nextTurnRowCall === 'number') && (
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   {roomState.pieceOnHandBlockId !== null &&
                     roomState.pieceOnHandBlockId !== undefined && (
@@ -619,8 +669,16 @@ export function GameHUD({
                     </span>
                   )}
                   {roomState.divineIntervention && (
-                    <span className="animate-pulse rounded-lg border border-sky-300/90 bg-sky-950/90 px-2 py-0.5 text-[10px] font-bold text-amber-100 shadow shadow-sky-400/30">
-                      😇 Divine Intervention Armed
+                    <span
+                      className={`animate-pulse rounded-lg border px-2 py-0.5 text-[10px] font-bold shadow ${
+                        roomState.divineIntervention.persistentForTurn
+                          ? 'border-purple-400/90 bg-purple-950/90 text-purple-100 shadow-purple-500/40'
+                          : 'border-sky-300/90 bg-sky-950/90 text-amber-100 shadow-sky-400/30'
+                      }`}
+                    >
+                      {roomState.divineIntervention.persistentForTurn
+                        ? '🛡️ Divine Protection (Whole Turn!)'
+                        : '😇 Divine Intervention Armed'}
                     </span>
                   )}
                   {roomState.thisAintMine && (
@@ -648,6 +706,11 @@ export function GameHUD({
                       🔥 Burning Hand (Next Pull Ignites)
                     </span>
                   )}
+                  {roomState.activeTurnTungstenBlock && (
+                    <span className="rounded-lg border border-purple-400/80 bg-purple-950/90 px-2 py-0.5 text-[10px] font-bold text-purple-100 shadow shadow-purple-500/30">
+                      🪨 Tungsten Block (10× Mass!)
+                    </span>
+                  )}
                   {roomState.activeTurnLeadBlock && (
                     <span className="rounded-lg border border-slate-400/60 bg-slate-900/90 px-2 py-0.5 text-[10px] font-bold text-slate-200">
                       ⚓ Lead Block (3× Mass)
@@ -658,7 +721,12 @@ export function GameHUD({
                       🌫️ Smoke Screen
                     </span>
                   )}
-                  {roomState.activeTurnZoneCall && (
+                  {typeof roomState.activeTurnRowCall === 'number' && (
+                    <span className="rounded-lg border border-purple-400/85 bg-purple-950/90 px-2 py-0.5 text-[10px] font-bold text-purple-100 shadow shadow-purple-500/30">
+                      🎯 Row Call: Row #{roomState.activeTurnRowCall + 1} Only!
+                    </span>
+                  )}
+                  {roomState.activeTurnZoneCall && typeof roomState.activeTurnRowCall !== 'number' && (
                     <span className="rounded-lg border border-rose-400/75 bg-rose-950/85 px-2 py-0.5 text-[10px] font-bold text-rose-200">
                       🎯 Zone Call: {roomState.activeTurnZoneCall} Third Only!
                     </span>
@@ -669,8 +737,16 @@ export function GameHUD({
                     </span>
                   )}
                   {roomState.pigeonLanding && (
-                    <span className="rounded-lg border border-sky-400/70 bg-sky-950/85 px-2 py-0.5 text-[10px] font-bold text-sky-200">
-                      🕊️ Plump Pigeon on Top!
+                    <span
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
+                        roomState.pigeonLanding.isEagle
+                          ? 'border-purple-400/80 bg-purple-950/90 text-purple-100'
+                          : 'border-sky-400/70 bg-sky-950/85 text-sky-200'
+                      }`}
+                    >
+                      {roomState.pigeonLanding.isEagle
+                        ? '🦅 Bald Eagle on Top!'
+                        : '🕊️ Plump Pigeon on Top!'}
                     </span>
                   )}
                   {roomState.babyOilPuddle && (() => {
@@ -692,6 +768,11 @@ export function GameHUD({
                       </span>
                     );
                   })()}
+                  {typeof roomState.nextTurnRowCall === 'number' && (
+                    <span className="rounded-lg border border-purple-400/75 bg-purple-950/85 px-2 py-0.5 text-[10px] font-bold text-purple-100">
+                      🎯 Next Turn: Row #{roomState.nextTurnRowCall + 1} Only
+                    </span>
+                  )}
                   {roomState.nextTurnZoneCall && (
                     <span className="rounded-lg border border-rose-400/50 bg-rose-950/70 px-2 py-0.5 text-[10px] font-bold text-rose-200">
                       🎯 Next Turn: {roomState.nextTurnZoneCall} Third
@@ -710,6 +791,11 @@ export function GameHUD({
                   {roomState.blinkPlaceArmed && (
                     <span className="rounded-lg border border-cyan-400/70 bg-cyan-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
                       ⚡ Blink Place Ready
+                    </span>
+                  )}
+                  {roomState.nextTurnTungstenBlock && (
+                    <span className="rounded-lg border border-purple-400/75 bg-purple-950/85 px-2 py-0.5 text-[10px] font-bold text-purple-100">
+                      Next: 🪨 Tungsten 10×
                     </span>
                   )}
                   {roomState.nextTurnLeadBlock && (
@@ -808,6 +894,97 @@ export function GameHUD({
           </div>
         </div>
       )}
+
+      {/* Prominent UI Ability Activation Notice Banner (replaces chat spam) */}
+      {visibleAbilityNotice && roomState.status !== 'GAME_OVER' && (() => {
+        const noticeMeta = POWER_UP_META[visibleAbilityNotice.powerUp];
+        const isSuper = visibleAbilityNotice.isSuper;
+        return (
+          <div
+            key={`ability-notice-${visibleAbilityNotice.id}`}
+            className="pointer-events-none fixed inset-x-0 top-28 z-30 flex justify-center px-4"
+          >
+            <div
+              className={`animate-ability-notice relative flex max-w-xl items-center gap-3.5 overflow-hidden rounded-2xl border-2 px-4 py-2.5 shadow-2xl backdrop-blur-md ${
+                isSuper
+                  ? 'border-purple-400/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/95 to-indigo-950/95 shadow-purple-500/45'
+                  : 'border-amber-400/80 bg-gradient-to-r from-stone-950/95 via-amber-950/90 to-stone-950/95 shadow-amber-500/25'
+              }`}
+            >
+              {isSuper && (
+                <div className="animate-super-shimmer pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-purple-300/25 to-transparent" />
+              )}
+              <img
+                src={noticeMeta.iconPath}
+                alt={noticeMeta.name}
+                className={`h-12 w-12 shrink-0 rounded-xl border-2 object-cover shadow-lg ${
+                  isSuper
+                    ? 'border-purple-300 shadow-purple-500/50'
+                    : 'border-amber-300/70'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isSuper && (
+                    <span className="rounded-md bg-gradient-to-r from-purple-500 to-fuchsia-500 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white shadow">
+                      ★ SUPER
+                    </span>
+                  )}
+                  <span
+                    className={`text-sm font-black tracking-tight ${
+                      isSuper ? 'text-purple-100' : 'text-amber-100'
+                    }`}
+                  >
+                    {noticeMeta.name}
+                  </span>
+                  <span className="text-xs font-semibold text-stone-300">
+                    • {visibleAbilityNotice.actorName}
+                  </span>
+                </div>
+                <div
+                  className={`mt-0.5 text-xs font-medium leading-snug ${
+                    isSuper ? 'text-purple-200/95' : 'text-amber-100/85'
+                  }`}
+                >
+                  {visibleAbilityNotice.summary}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Special Cosmic Purple Reveal Animation When a Super Power-Up Is Pulled! */}
+      {visibleSuperPull && roomState.status !== 'GAME_OVER' && (() => {
+        const pullMeta = POWER_UP_META[visibleSuperPull.powerUp];
+        return (
+          <div
+            key={`super-pull-${visibleSuperPull.id}`}
+            className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center px-4"
+          >
+            <div className="animate-super-pull-burst relative flex max-w-md flex-col items-center overflow-hidden rounded-3xl border-2 border-purple-300 bg-gradient-to-b from-purple-900/95 via-fuchsia-950/95 to-indigo-950/95 px-8 py-6 text-center shadow-[0_0_70px_rgba(168,85,247,0.85)] backdrop-blur-md">
+              <div className="animate-super-shimmer pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent" />
+              <div className="rounded-full border border-purple-300/80 bg-gradient-to-r from-purple-500 via-fuchsia-500 to-purple-500 px-3 py-0.5 text-[11px] font-black uppercase tracking-[0.26em] text-white shadow-lg">
+                ★ Super Power-Up Pulled! ★
+              </div>
+              <div className="relative mt-4">
+                <div className="absolute -inset-2.5 animate-ping rounded-2xl bg-purple-400/35" />
+                <img
+                  src={pullMeta.iconPath}
+                  alt={pullMeta.name}
+                  className="relative h-20 w-20 rounded-2xl border-2 border-purple-200 object-cover shadow-2xl shadow-purple-400/60"
+                />
+              </div>
+              <div className="mt-3 text-2xl font-black tracking-tight text-white drop-shadow-[0_2px_14px_rgba(216,180,254,0.85)]">
+                {pullMeta.name}
+              </div>
+              <div className="mt-1 text-xs font-semibold text-purple-200">
+                {visibleSuperPull.playerName} hit the 1-in-10 Super upgrade!
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Center Overlay: Law & Order Holographic Realignment */}
       {roomState.status === 'PLAYING' && roomState.lawAndOrder && (
@@ -1073,20 +1250,28 @@ export function GameHUD({
                   myPowerUp === 'PIECE_ON_HAND' ||
                   myPowerUp === 'THE_RAPTURE' ||
                   myPowerUp === 'LAW_AND_ORDER' ||
-                  (myPowerUp === 'DIVINE_INTERVENTION' && isMyTurn)) &&
+                  ((myPowerUp === 'DIVINE_INTERVENTION' || myPowerUp === 'DIVINE_PROTECTION') &&
+                    isMyTurn)) &&
                 myActiveBlockId !== null;
               const needsEmptyGap =
-                myPowerUp === 'MIRAGE_BLOCK' &&
+                (myPowerUp === 'MIRAGE_BLOCK' || myPowerUp === 'MIRAGE_HELL') &&
                 findEmptyGapSlot(roomState.blocks, getActiveMirageBlocks(roomState)) === null;
+              const selectableRows =
+                myPowerUp === 'ROW_CALL' ? getSelectableRowCallLayers(roomState.blocks) : [];
+              const needsSelectableRow =
+                myPowerUp === 'ROW_CALL' && selectableRows.length === 0;
               const activeBlockingAbility =
                 getActiveBlockingAbilityLabel(roomState, nowMs) ??
                 (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
               const isOpponentTurnOnly = myPowerUp === 'BABY_OIL';
               const isAnyTurnAbility =
                 myPowerUp === 'PIGEON_LANDING' ||
+                myPowerUp === 'EAGLE_LANDING' ||
                 myPowerUp === 'DISCO_FEVER' ||
                 myPowerUp === 'DIVINE_INTERVENTION' ||
-                myPowerUp === 'SMITE';
+                myPowerUp === 'DIVINE_PROTECTION' ||
+                myPowerUp === 'SMITE' ||
+                myPowerUp === 'SUPER_SMITE';
               const canActivateNow =
                 roomState.status === 'PLAYING' &&
                 (isOpponentTurnOnly
@@ -1101,8 +1286,10 @@ export function GameHUD({
                 requiresPulledOutBlock ||
                 needsAnotherPlayer ||
                 requiresUnpulledBlock ||
-                needsEmptyGap;
+                needsEmptyGap ||
+                needsSelectableRow;
               const isHighRisk = Boolean(meta.highRiskWarning);
+              const isSuper = Boolean(meta.isSuper);
               const iceTargetGoal = Math.min(
                 ICE_BLOCK_MAX_TARGETS,
                 Math.max(
@@ -1140,6 +1327,28 @@ export function GameHUD({
                       ))}
                     </div>
                   )}
+                  {myPowerUp === 'ROW_CALL' && rowPickerOpen && isMyTurn && roomState.status === 'PLAYING' && (
+                    <div className="max-w-md rounded-2xl border border-purple-400/85 bg-purple-950/95 px-3 py-2.5 shadow-2xl shadow-purple-500/35 backdrop-blur-md">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-purple-100">
+                        <span>🎯 Pick Exact Row (any except bottom &amp; top):</span>
+                      </div>
+                      <div className="flex max-h-32 flex-wrap gap-1 overflow-y-auto">
+                        {selectableRows.map((layerIdx) => (
+                          <button
+                            key={layerIdx}
+                            type="button"
+                            onClick={() => {
+                              setRowPickerOpen(false);
+                              onSelectRowCall(layerIdx);
+                            }}
+                            className="rounded-lg border border-purple-300/60 bg-purple-600/80 px-2 py-1 text-[11px] font-extrabold text-white transition hover:bg-fuchsia-500"
+                          >
+                            Row {layerIdx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {isHighRisk && (
                     <div className="max-w-sm rounded-xl border border-red-500/70 bg-red-950/90 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md">
                       <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
@@ -1149,29 +1358,47 @@ export function GameHUD({
                     </div>
                   )}
                   <div
-                    className={`flex items-center gap-3 rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                      powerUpTargeting || zonePickerOpen
-                        ? 'border-violet-400/80 bg-violet-950/85 shadow-violet-500/20'
-                        : isHighRisk
-                          ? 'border-red-500/75 bg-stone-900/95 shadow-red-950/40'
-                          : 'border-amber-500/40 bg-stone-900/90'
+                    className={`relative flex items-center gap-3 overflow-hidden rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
+                      powerUpTargeting || zonePickerOpen || rowPickerOpen
+                        ? 'border-violet-400/90 bg-violet-950/90 shadow-violet-500/35'
+                        : isSuper
+                          ? 'border-purple-400/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/90 to-indigo-950/95 shadow-[0_0_26px_rgba(168,85,247,0.55)]'
+                          : isHighRisk
+                            ? 'border-red-500/75 bg-stone-900/95 shadow-red-950/40'
+                            : 'border-amber-500/40 bg-stone-900/90'
                     }`}
                   >
+                    {isSuper && (
+                      <div className="animate-super-shimmer pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-purple-300/20 to-transparent" />
+                    )}
                     <img
                       src={meta.iconPath}
                       alt={meta.name}
-                      className="h-11 w-11 rounded-xl border border-stone-700/80 object-cover shadow"
+                      className={`relative h-11 w-11 rounded-xl border object-cover shadow ${
+                        isSuper
+                          ? 'border-purple-300/90 ring-2 ring-purple-400/60 shadow-purple-500/50'
+                          : 'border-stone-700/80'
+                      }`}
                     />
-                    <div className="min-w-[155px] max-w-[225px]">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-100">
+                    <div className="relative min-w-[155px] max-w-[235px]">
+                      <div
+                        className={`flex items-center gap-1.5 text-xs font-bold ${
+                          isSuper ? 'text-purple-100' : 'text-amber-100'
+                        }`}
+                      >
                         <span>{meta.name}</span>
+                        {isSuper && (
+                          <span className="rounded bg-gradient-to-r from-purple-500 to-fuchsia-500 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow">
+                            ★ SUPER
+                          </span>
+                        )}
                         {isHighRisk && (
                           <span className="rounded bg-red-600/85 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white">
                             High Risk
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-stone-300">
+                      <div className={`text-[11px] ${isSuper ? 'text-purple-200/90' : 'text-stone-300'}`}>
                         {powerUpTargeting === 'ICE_BLOCK'
                           ? `Select ${iceTargetGoal} blocks to freeze (${selectedIceBlockIds.length}/${iceTargetGoal} selected)`
                           : powerUpTargeting
@@ -1192,7 +1419,9 @@ export function GameHUD({
                                           ? 'Use before pulling a block'
                                           : needsEmptyGap
                                             ? 'Wait for an empty gap in the tower'
-                                            : meta.description}
+                                            : needsSelectableRow
+                                              ? 'No valid inner rows available'
+                                              : meta.description}
                       </div>
                     </div>
                     {canActivateNow ? (
@@ -1204,28 +1433,34 @@ export function GameHUD({
                             setZonePickerOpen((prev) => !prev);
                             return;
                           }
+                          if (myPowerUp === 'ROW_CALL') {
+                            setRowPickerOpen((prev) => !prev);
+                            return;
+                          }
                           onTogglePowerUpTargeting();
                         }}
                         title={
                           activeBlockingAbility
                             ? `Unavailable while ${activeBlockingAbility} is active`
                             : needsLockedBlock
-                            ? 'Lock a block in your hand first'
-                            : requiresUnpulledBlock
-                              ? 'Can only be used before pulling a block'
-                              : needsEmptyGap
-                                ? 'Requires at least one empty gap in the tower'
-                                : meta.highRiskWarning || `Use ${meta.name}`
+                              ? 'Lock a block in your hand first'
+                              : requiresUnpulledBlock
+                                ? 'Can only be used before pulling a block'
+                                : needsEmptyGap
+                                  ? 'Requires at least one empty gap in the tower'
+                                  : meta.highRiskWarning || `Use ${meta.name}`
                         }
-                        className={`rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                          powerUpTargeting || zonePickerOpen
+                        className={`relative rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                          powerUpTargeting || zonePickerOpen || rowPickerOpen
                             ? 'bg-red-500/80 text-white hover:bg-red-500'
-                            : isHighRisk
-                              ? 'bg-gradient-to-r from-red-500 to-amber-500 text-stone-950 hover:brightness-110'
-                              : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
+                            : isSuper
+                              ? 'bg-gradient-to-r from-purple-500 via-fuchsia-500 to-violet-500 text-white shadow-lg shadow-purple-500/40 hover:brightness-110'
+                              : isHighRisk
+                                ? 'bg-gradient-to-r from-red-500 to-amber-500 text-stone-950 hover:brightness-110'
+                                : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
                         }`}
                       >
-                        {powerUpTargeting || zonePickerOpen
+                        {powerUpTargeting || zonePickerOpen || rowPickerOpen
                           ? 'Cancel'
                           : isHighRisk
                             ? 'Gamble'

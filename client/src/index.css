@@ -127,3 +127,73 @@ body,
 .animate-smash-ko-flash {
   animation: smash-ko-edge-flash 380ms ease-out forwards;
 }
+
+@keyframes super-pull-burst {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-6deg);
+    filter: brightness(2.2);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.12) rotate(2deg);
+    filter: brightness(1.35);
+  }
+  32% {
+    opacity: 1;
+    transform: scale(0.98) rotate(0deg);
+    filter: brightness(1.05);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08) translateY(-16px);
+  }
+}
+
+@keyframes super-shimmer-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+@keyframes ability-notice-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.88);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0px) scale(1.03);
+  }
+  24% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+  86% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+}
+
+.animate-super-pull-burst {
+  animation: super-pull-burst 2.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-super-shimmer {
+  animation: super-shimmer-sweep 2.1s ease-in-out infinite;
+}
+
+.animate-ability-notice {
+  animation: ability-notice-in 3.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

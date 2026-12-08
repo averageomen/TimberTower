@@ -11,6 +11,7 @@ import {
   DivineAscensionEffect,
   KarateSmashState,
   LawAndOrderState,
+  MirageHellMistState,
   PigeonLandingState,
   Quat,
   RaptureState,
@@ -722,21 +723,23 @@ export function SmiteLightning3D({
     }
   }, [smite.id]);
 
-  // Pre-build jagged lightning segments from sky down to impact point
-  const boltSegments = useMemo(() => {
-    const startY = Math.max(towerTopY + 14, smite.position[1] + 16);
-    const steps = 10;
+  const isSuperSmite = Boolean(smite.isSuper);
+  const chainedTargets = smite.chainedTargets ?? [];
+
+  // Build jagged lightning segments between two 3D points
+  const buildBolt = (from: THREE.Vector3, to: THREE.Vector3, steps: number, seed: number, jitterAmp: number) => {
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i <= steps; i++) {
       const f = i / steps;
-      const jitter = i === 0 || i === steps ? 0 : (1 - Math.abs(f - 0.5)) * 0.95;
-      const jx = i === 0 || i === steps ? 0 : Math.sin(i * 4.3 + smite.id) * jitter;
-      const jz = i === 0 || i === steps ? 0 : Math.cos(i * 5.7 + smite.id) * jitter;
+      const jitter = i === 0 || i === steps ? 0 : (1 - Math.abs(f - 0.5)) * jitterAmp;
+      const jx = i === 0 || i === steps ? 0 : Math.sin(i * 4.3 + seed) * jitter;
+      const jy = i === 0 || i === steps ? 0 : Math.cos(i * 6.1 + seed) * (jitter * 0.45);
+      const jz = i === 0 || i === steps ? 0 : Math.cos(i * 5.7 + seed) * jitter;
       pts.push(
         new THREE.Vector3(
-          smite.position[0] + jx,
-          THREE.MathUtils.lerp(startY, smite.position[1], f),
-          smite.position[2] + jz
+          THREE.MathUtils.lerp(from.x, to.x, f) + jx,
+          THREE.MathUtils.lerp(from.y, to.y, f) + jy,
+          THREE.MathUtils.lerp(from.z, to.z, f) + jz
         )
       );
     }
@@ -748,6 +751,7 @@ export function SmiteLightning3D({
       const mid = a.clone().add(b).multiplyScalar(0.5);
       const dir = b.clone().sub(a);
       const len = dir.length();
+      if (len < 1e-4) continue;
       const q = new THREE.Quaternion().setFromUnitVectors(up, dir.normalize());
       segs.push({
         pos: [mid.x, mid.y, mid.z],
@@ -756,46 +760,79 @@ export function SmiteLightning3D({
       });
     }
     return segs;
-  }, [smite.id, smite.position, towerTopY]);
+  };
+
+  // Pre-build main sky-to-target bolt plus Super-Smite chain arcs jumping to the 2 random chained blocks
+  const boltSegments = useMemo(() => {
+    const startY = Math.max(towerTopY + 14, smite.position[1] + 16);
+    const mainTarget = new THREE.Vector3(...smite.position);
+    const segs = buildBolt(
+      new THREE.Vector3(smite.position[0], startY, smite.position[2]),
+      mainTarget,
+      10,
+      smite.id,
+      0.95
+    );
+    chainedTargets.forEach((ct, cIdx) => {
+      const chainSegs = buildBolt(
+        mainTarget,
+        new THREE.Vector3(...ct.position),
+        7,
+        smite.id + (cIdx + 1) * 31,
+        0.85
+      );
+      segs.push(...chainSegs);
+    });
+    return segs;
+  }, [smite.id, smite.position, chainedTargets, towerTopY]);
+
+  const ashOrigins = useMemo<Vec3[]>(
+    () => [smite.position, ...chainedTargets.map((ct) => ct.position)],
+    [smite.position, chainedTargets]
+  );
 
   const ashPuffs = useMemo(
     () =>
-      Array.from({ length: 16 }, (_, i) => {
-        const angle = (i / 16) * Math.PI * 2;
-        const speed = 0.65 + (i % 4) * 0.35;
-        return {
-          vx: Math.cos(angle) * speed,
-          vy: 0.35 + (i % 3) * 0.32,
-          vz: Math.sin(angle) * speed,
-          size: 0.24 + (i % 4) * 0.1,
-          isEmber: i % 4 === 0,
-        };
-      }),
-    []
+      ashOrigins.flatMap((origin, oIdx) =>
+        Array.from({ length: oIdx === 0 ? 14 : 10 }, (_, i) => {
+          const count = oIdx === 0 ? 14 : 10;
+          const angle = (i / count) * Math.PI * 2 + oIdx * 0.7;
+          const speed = 0.65 + (i % 4) * 0.35;
+          return {
+            origin,
+            vx: Math.cos(angle) * speed,
+            vy: 0.35 + (i % 3) * 0.32,
+            vz: Math.sin(angle) * speed,
+            size: 0.24 + (i % 4) * 0.1,
+            isEmber: i % 3 === 0,
+          };
+        })
+      ),
+    [ashOrigins]
   );
 
   useFrame(({ clock }) => {
     const ageSec = (performance.now() - spawnedPerfRef.current) / 1000;
-    // Pinpoint lightning flashes for 0.55s
-    const showBolt = ageSec < 0.55;
+    const boltDur = isSuperSmite ? 0.85 : 0.55;
+    const showBolt = ageSec < boltDur;
     if (boltGroupRef.current) {
       boltGroupRef.current.visible = showBolt && Math.sin(clock.elapsedTime * 80) > -0.35;
     }
     if (lightRef.current) {
-      lightRef.current.intensity = showBolt ? 42 * (1 - ageSec / 0.55) : 0;
+      lightRef.current.intensity = showBolt ? (isSuperSmite ? 62 : 42) * (1 - ageSec / boltDur) : 0;
     }
-    // Expanding puff of ash + embers drifts out over 1.85s
+    // Expanding puff of ash + embers drifts out over 1.95s
     if (ashGroupRef.current) {
-      const ashFrac = Math.min(1, ageSec / 1.85);
+      const ashFrac = Math.min(1, ageSec / 1.95);
       ashGroupRef.current.visible = ashFrac < 1;
       ashGroupRef.current.children.forEach((child, idx) => {
         const p = ashPuffs[idx];
         if (!p) return;
         const spread = 1 - Math.pow(1 - ashFrac, 2);
         child.position.set(
-          smite.position[0] + p.vx * spread * 2.1,
-          smite.position[1] + p.vy * spread * 1.9,
-          smite.position[2] + p.vz * spread * 2.1
+          p.origin[0] + p.vx * spread * 2.1,
+          p.origin[1] + p.vy * spread * 1.9,
+          p.origin[2] + p.vz * spread * 2.1
         );
         const s = p.size * (0.65 + spread * 1.45) * Math.max(0.01, 1 - ashFrac * 0.75);
         child.scale.set(s, s, s);
@@ -808,20 +845,25 @@ export function SmiteLightning3D({
       <pointLight
         ref={lightRef}
         position={smite.position}
-        color="#7dd3fc"
-        intensity={42}
-        distance={14}
+        color={isSuperSmite ? '#c084fc' : '#7dd3fc'}
+        intensity={isSuperSmite ? 62 : 42}
+        distance={isSuperSmite ? 22 : 14}
       />
       <group ref={boltGroupRef}>
         {boltSegments.map((seg, idx) => (
           <group key={idx} position={seg.pos} quaternion={seg.quat}>
             <mesh raycast={() => null}>
-              <cylinderGeometry args={[0.075, 0.075, seg.len + 0.08, 8]} />
+              <cylinderGeometry args={[isSuperSmite ? 0.095 : 0.075, isSuperSmite ? 0.095 : 0.075, seg.len + 0.08, 8]} />
               <meshBasicMaterial color="#ffffff" />
             </mesh>
             <mesh raycast={() => null}>
-              <cylinderGeometry args={[0.2, 0.2, seg.len + 0.08, 8]} />
-              <meshBasicMaterial color="#38bdf8" transparent opacity={0.48} depthWrite={false} />
+              <cylinderGeometry args={[isSuperSmite ? 0.27 : 0.2, isSuperSmite ? 0.27 : 0.2, seg.len + 0.08, 8]} />
+              <meshBasicMaterial
+                color={isSuperSmite ? '#a855f7' : '#38bdf8'}
+                transparent
+                opacity={isSuperSmite ? 0.62 : 0.48}
+                depthWrite={false}
+              />
             </mesh>
           </group>
         ))}
@@ -831,12 +873,12 @@ export function SmiteLightning3D({
           <mesh key={idx} raycast={() => null}>
             <sphereGeometry args={[1, 10, 8]} />
             <meshStandardMaterial
-              color={p.isEmber ? '#fb923c' : '#57534e'}
-              emissive={p.isEmber ? '#f97316' : '#292524'}
-              emissiveIntensity={p.isEmber ? 1.2 : 0.15}
+              color={p.isEmber ? (isSuperSmite ? '#e879f9' : '#fb923c') : '#57534e'}
+              emissive={p.isEmber ? (isSuperSmite ? '#a855f7' : '#f97316') : '#292524'}
+              emissiveIntensity={p.isEmber ? 1.35 : 0.15}
               roughness={0.95}
               transparent
-              opacity={p.isEmber ? 0.9 : 0.62}
+              opacity={p.isEmber ? 0.92 : 0.62}
               depthWrite={false}
             />
           </mesh>
@@ -1461,6 +1503,386 @@ export function LawAndOrderEffect3D({
         size={3.0}
         speed={1.35}
         color="#67e8f9"
+      />
+    </group>
+  );
+}
+
+/**
+ * Eagle Landing (SUPER version of Pigeon Landing):
+ * A fierce Bald Eagle swoops onto the top row, poops twice on different top blocks,
+ * then snatches an unpooped top-row block in its golden talons and flies away into the sky!
+ */
+export function EagleLandingMesh({
+  eagle,
+  towerTopY,
+  isLocalSimulator,
+  onEaglePoop,
+  onEagleGrabTopBlock,
+}: {
+  eagle: PigeonLandingState;
+  towerTopY: number;
+  isLocalSimulator: boolean;
+  onEaglePoop?: (worldX: number, worldZ: number) => void;
+  onEagleGrabTopBlock?: () => boolean;
+}) {
+  const rootRef = useRef<THREE.Group>(null);
+  const leftWingRef = useRef<THREE.Mesh>(null);
+  const rightWingRef = useRef<THREE.Mesh>(null);
+  const carriedBlockRef = useRef<THREE.Mesh>(null);
+
+  const startedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(eagle.id);
+  const poop1DoneRef = useRef(false);
+  const poop2DoneRef = useRef(false);
+  const grabDoneRef = useRef(false);
+  const carryingBlockRef = useRef(false);
+
+  const corners: Array<[number, number]> = [
+    [-1.25, -1.25],
+    [1.25, -1.25],
+    [1.25, 1.25],
+    [-1.25, 1.25],
+  ];
+  const cornerA = corners[eagle.cornerIndex % 4];
+  const cornerB = corners[(eagle.cornerIndex + 2) % 4];
+  const grabSpot: [number, number] = [0, 0];
+
+  useFrame(({ clock }) => {
+    if (prevIdRef.current !== eagle.id) {
+      prevIdRef.current = eagle.id;
+      startedPerfRef.current = performance.now();
+      poop1DoneRef.current = false;
+      poop2DoneRef.current = false;
+      grabDoneRef.current = false;
+      carryingBlockRef.current = false;
+    }
+
+    const ageSec = (performance.now() - startedPerfRef.current) / 1000;
+    const t = clock.elapsedTime;
+    const root = rootRef.current;
+    if (!root) return;
+
+    // Hide cleanly after flying far away
+    if (ageSec > 5.6) {
+      root.visible = false;
+      return;
+    }
+    root.visible = true;
+
+    const startX = cornerA[0] * 7.5;
+    const startY = towerTopY + 12.5;
+    const startZ = cornerA[1] * 7.5;
+    const perchY = towerTopY + 0.56;
+
+    let px = cornerA[0];
+    let py = perchY;
+    let pz = cornerA[1];
+    let flapSpeed = 3.5;
+    let flapAmp = 0.14;
+    let yaw = Math.atan2(-cornerA[0], -cornerA[1]);
+
+    if (ageSec < 1.0) {
+      // Phase 1: Swoop in & land on Corner A
+      const u = ageSec / 1.0;
+      const ease = 1 - Math.pow(1 - u, 2.4);
+      px = THREE.MathUtils.lerp(startX, cornerA[0], ease);
+      py = THREE.MathUtils.lerp(startY, perchY, ease);
+      pz = THREE.MathUtils.lerp(startZ, cornerA[1], ease);
+      flapSpeed = 16;
+      flapAmp = 0.65;
+      yaw = Math.atan2(cornerA[0] - startX, cornerA[1] - startZ);
+    } else if (ageSec < 1.55) {
+      // Phase 2: Perch & Poop #1
+      px = cornerA[0];
+      py = perchY;
+      pz = cornerA[1];
+      if (isLocalSimulator && !poop1DoneRef.current && ageSec >= 1.2) {
+        poop1DoneRef.current = true;
+        onEaglePoop?.(cornerA[0], cornerA[1]);
+      }
+    } else if (ageSec < 2.2) {
+      // Phase 3: Hop/glide across top row to Corner B
+      const u = (ageSec - 1.55) / 0.65;
+      px = THREE.MathUtils.lerp(cornerA[0], cornerB[0], u);
+      py = perchY + Math.sin(u * Math.PI) * 1.15;
+      pz = THREE.MathUtils.lerp(cornerA[1], cornerB[1], u);
+      flapSpeed = 14;
+      flapAmp = 0.5;
+      yaw = Math.atan2(cornerB[0] - cornerA[0], cornerB[1] - cornerA[1]);
+    } else if (ageSec < 2.75) {
+      // Phase 4: Perch & Poop #2
+      px = cornerB[0];
+      py = perchY;
+      pz = cornerB[1];
+      if (isLocalSimulator && !poop2DoneRef.current && ageSec >= 2.38) {
+        poop2DoneRef.current = true;
+        onEaglePoop?.(cornerB[0], cornerB[1]);
+      }
+    } else if (ageSec < 3.2) {
+      // Phase 5: Swoop to unpooped top-row block & grab it!
+      const u = (ageSec - 2.75) / 0.45;
+      px = THREE.MathUtils.lerp(cornerB[0], grabSpot[0], u);
+      py = perchY + Math.sin(u * Math.PI) * 0.65;
+      pz = THREE.MathUtils.lerp(cornerB[1], grabSpot[1], u);
+      flapSpeed = 17;
+      flapAmp = 0.6;
+      yaw = Math.atan2(grabSpot[0] - cornerB[0], grabSpot[1] - cornerB[1]);
+    } else {
+      // Phase 6: Clutch unpooped top block in talons & soar skyward!
+      if (!grabDoneRef.current) {
+        grabDoneRef.current = true;
+        if (isLocalSimulator) {
+          carryingBlockRef.current = Boolean(onEagleGrabTopBlock?.());
+        } else {
+          carryingBlockRef.current = true;
+        }
+      }
+      const u = Math.min(1, (ageSec - 3.2) / 2.2);
+      const ease = u * u;
+      const exitX = -cornerA[0] * 14;
+      const exitZ = -cornerA[1] * 14;
+      px = THREE.MathUtils.lerp(grabSpot[0], exitX, ease);
+      py = perchY + ease * 24 + u * 2.5;
+      pz = THREE.MathUtils.lerp(grabSpot[1], exitZ, ease);
+      flapSpeed = 19;
+      flapAmp = 0.72;
+      yaw = Math.atan2(exitX, exitZ);
+    }
+
+    root.position.set(px, py, pz);
+    root.rotation.set(0, yaw, 0);
+
+    const flap = Math.sin(t * flapSpeed) * flapAmp;
+    if (leftWingRef.current) leftWingRef.current.rotation.z = 0.25 + flap;
+    if (rightWingRef.current) rightWingRef.current.rotation.z = -0.25 - flap;
+    if (carriedBlockRef.current) {
+      carriedBlockRef.current.visible = carryingBlockRef.current;
+    }
+  });
+
+  return (
+    <group ref={rootRef} position={[cornerA[0] * 7.5, towerTopY + 12.5, cornerA[1] * 7.5]}>
+      {/* Dark Brown Majestic Eagle Body */}
+      <mesh position={[0, 0.55, 0]} scale={[1.1, 0.95, 1.55]} castShadow raycast={() => null}>
+        <sphereGeometry args={[0.52, 18, 14]} />
+        <meshStandardMaterial color="#451a03" roughness={0.72} />
+      </mesh>
+      {/* Crisp White Bald Eagle Head */}
+      <group position={[0, 1.02, 0.55]}>
+        <mesh castShadow raycast={() => null}>
+          <sphereGeometry args={[0.3, 16, 14]} />
+          <meshStandardMaterial color="#f8fafc" roughness={0.6} />
+        </mesh>
+        {/* Hooked Golden Beak */}
+        <mesh position={[0, -0.05, 0.34]} rotation={[Math.PI * 0.56, 0, 0]} castShadow raycast={() => null}>
+          <coneGeometry args={[0.11, 0.34, 10]} />
+          <meshStandardMaterial color="#f59e0b" roughness={0.35} metalness={0.2} />
+        </mesh>
+        {/* Fierce Glowing Eyes */}
+        <mesh position={[0.2, 0.06, 0.14]} raycast={() => null}>
+          <sphereGeometry args={[0.055, 10, 10]} />
+          <meshBasicMaterial color="#fde047" />
+        </mesh>
+        <mesh position={[-0.2, 0.06, 0.14]} raycast={() => null}>
+          <sphereGeometry args={[0.055, 10, 10]} />
+          <meshBasicMaterial color="#fde047" />
+        </mesh>
+      </group>
+      {/* Wide Sweeping Dark-Brown Wings */}
+      <mesh ref={leftWingRef} position={[0.92, 0.68, -0.05]} castShadow raycast={() => null}>
+        <boxGeometry args={[1.55, 0.11, 0.82]} />
+        <meshStandardMaterial color="#291002" roughness={0.78} />
+      </mesh>
+      <mesh ref={rightWingRef} position={[-0.92, 0.68, -0.05]} castShadow raycast={() => null}>
+        <boxGeometry args={[1.55, 0.11, 0.82]} />
+        <meshStandardMaterial color="#291002" roughness={0.78} />
+      </mesh>
+      {/* White Fan Tail */}
+      <mesh position={[0, 0.5, -0.92]} rotation={[0.25, 0, 0]} castShadow raycast={() => null}>
+        <boxGeometry args={[0.72, 0.08, 0.68]} />
+        <meshStandardMaterial color="#f1f5f9" roughness={0.68} />
+      </mesh>
+      {/* Golden Talons */}
+      <mesh position={[0.22, 0.12, 0.1]} raycast={() => null}>
+        <cylinderGeometry args={[0.06, 0.08, 0.36, 8]} />
+        <meshStandardMaterial color="#f59e0b" roughness={0.4} />
+      </mesh>
+      <mesh position={[-0.22, 0.12, 0.1]} raycast={() => null}>
+        <cylinderGeometry args={[0.06, 0.08, 0.36, 8]} />
+        <meshStandardMaterial color="#f59e0b" roughness={0.4} />
+      </mesh>
+      {/* Stolen Top-Row Wood Block Clutched in Talons */}
+      <RoundedBox
+        ref={carriedBlockRef}
+        visible={false}
+        position={[0, -0.26, 0.1]}
+        rotation={[0, Math.PI / 2, 0]}
+        args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
+        radius={0.04}
+        smoothness={2}
+        raycast={() => null}
+      >
+        <meshStandardMaterial color="#d4a373" roughness={0.62} emissive="#a855f7" emissiveIntensity={0.22} />
+      </RoundedBox>
+      <Sparkles count={18} scale={[3.4, 2.2, 3.4]} position={[0, 0.7, 0]} size={2.8} speed={1.1} color="#c084fc" />
+    </group>
+  );
+}
+
+/**
+ * Mirage Hell 3D Opaque Purple Mist:
+ * Completely engulfs the entire Jenga tower in dense swirling purple fog for 3.0s so players
+ * cannot see where the 3 new Mirage Blocks spawned!
+ */
+export function MirageHellMist3D({
+  mist,
+  towerTopY,
+}: {
+  mist: MirageHellMistState;
+  towerTopY: number;
+}) {
+  const startedPerfRef = useRef<number>(performance.now());
+  const prevIdRef = useRef<number>(mist.id);
+  const groupRef = useRef<THREE.Group>(null);
+  const coreShellRef = useRef<THREE.Mesh>(null);
+  const outerShellRef = useRef<THREE.Mesh>(null);
+  const puffsGroupRef = useRef<THREE.Group>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
+
+  const mistHeight = Math.max(12, towerTopY + 4.5);
+
+  const puffs = useMemo(
+    () =>
+      Array.from({ length: 30 }, (_, i) => {
+        const angle = (i / 30) * Math.PI * 2 * 3;
+        const heightFrac = (i + 0.5) / 30;
+        const radius = 2.6 + (i % 4) * 0.95;
+        return {
+          angle,
+          heightFrac,
+          radius,
+          size: 2.35 + (i % 4) * 0.65,
+          spin: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 3) * 0.22),
+          color: i % 3 === 0 ? '#581c87' : i % 3 === 1 ? '#7e22ce' : '#4c1d95',
+        };
+      }),
+    []
+  );
+
+  useFrame(({ clock }) => {
+    if (prevIdRef.current !== mist.id) {
+      prevIdRef.current = mist.id;
+      startedPerfRef.current = performance.now();
+    }
+    const elapsedMs = performance.now() - startedPerfRef.current;
+    const durationMs = mist.durationMs || 3000;
+    const u = elapsedMs / Math.max(1, durationMs);
+    const group = groupRef.current;
+    if (!group) return;
+    if (u >= 1) {
+      group.visible = false;
+      return;
+    }
+    group.visible = true;
+
+    // Fast opaque swell-in (0..0.18), 100% opaque hold (0.18..0.82), smooth eerie dissolve (0.82..1.0)
+    const opacityEnv =
+      u < 0.18 ? u / 0.18 : u > 0.82 ? Math.max(0, (1 - u) / 0.18) : 1;
+    const t = clock.elapsedTime;
+
+    if (coreShellRef.current) {
+      coreShellRef.current.rotation.y = t * 0.7;
+      (coreShellRef.current.material as THREE.MeshStandardMaterial).opacity = Math.min(
+        1,
+        0.99 * opacityEnv
+      );
+    }
+    if (outerShellRef.current) {
+      outerShellRef.current.rotation.y = -t * 0.45;
+      (outerShellRef.current.material as THREE.MeshStandardMaterial).opacity = Math.min(
+        1,
+        0.92 * opacityEnv
+      );
+    }
+    if (puffsGroupRef.current) {
+      puffsGroupRef.current.children.forEach((child, idx) => {
+        const p = puffs[idx];
+        const a = p.angle + t * p.spin;
+        const r = p.radius * (0.85 + 0.18 * Math.sin(t * 2.2 + idx));
+        child.position.set(
+          Math.cos(a) * r,
+          0.6 + p.heightFrac * mistHeight + Math.sin(t * 2.5 + idx) * 0.4,
+          Math.sin(a) * r
+        );
+        const s = p.size * (0.7 + 0.35 * opacityEnv);
+        child.scale.set(s, s * 0.78, s);
+        ((child as THREE.Mesh).material as THREE.MeshStandardMaterial).opacity = 0.94 * opacityEnv;
+      });
+    }
+    if (lightRef.current) {
+      lightRef.current.intensity = 38 * opacityEnv;
+    }
+  });
+
+  return (
+    <group ref={groupRef}>
+      <pointLight
+        ref={lightRef}
+        position={[0, mistHeight * 0.55, 0]}
+        color="#c084fc"
+        intensity={38}
+        distance={26}
+      />
+      {/* Completely opaque inner purple cylinder shroud hiding the entire tower */}
+      <mesh ref={coreShellRef} position={[0, mistHeight / 2, 0]} raycast={() => null}>
+        <cylinderGeometry args={[4.4, 4.7, mistHeight + 1.2, 24]} />
+        <meshStandardMaterial
+          color="#3b0764"
+          emissive="#7e22ce"
+          emissiveIntensity={0.42}
+          roughness={1}
+          transparent
+          opacity={0.99}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      {/* Swirling outer mystic purple veil */}
+      <mesh ref={outerShellRef} position={[0, mistHeight / 2, 0]} raycast={() => null}>
+        <cylinderGeometry args={[5.5, 5.8, mistHeight + 1.8, 24]} />
+        <meshStandardMaterial
+          color="#6b21a8"
+          emissive="#a855f7"
+          emissiveIntensity={0.35}
+          roughness={1}
+          transparent
+          opacity={0.92}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      {/* Dense billowing purple fog puffs */}
+      <group ref={puffsGroupRef}>
+        {puffs.map((p, idx) => (
+          <mesh key={idx} raycast={() => null}>
+            <dodecahedronGeometry args={[1, 1]} />
+            <meshStandardMaterial
+              color={p.color}
+              emissive="#9333ea"
+              emissiveIntensity={0.28}
+              roughness={1}
+              transparent
+              opacity={0.94}
+            />
+          </mesh>
+        ))}
+      </group>
+      <Sparkles
+        count={65}
+        scale={[10.5, mistHeight + 2, 10.5]}
+        position={[0, mistHeight * 0.5, 0]}
+        size={4.4}
+        speed={1.3}
+        color="#e879f9"
       />
     </group>
   );

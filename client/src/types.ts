@@ -13,6 +13,7 @@ export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 export type GamePresetMode =
   | 'CLASSIC'
   | 'STANDARD'
+  | 'SUPER_STACK'
   | 'HOT_TOWER'
   | 'BOUNCE_HOUSE'
   | 'GROUP_EFFORT'
@@ -98,6 +99,7 @@ export interface CoopPlaceRequestPayload {
 export interface CustomGameConfig {
   enabledPowerUps: PowerUpType[];
   spawnRate: number; // 0.0 to 1.0 chance per turn
+  superPowerUpsEnabled?: boolean; // default true
 }
 
 export type ZoneCallTarget = 'BOTTOM' | 'MIDDLE' | 'TOP';
@@ -116,6 +118,14 @@ export interface PigeonLandingState {
   spawnedAt: number;
   ownerId: string;
   turnsRemaining: number;
+  isEagle?: boolean;
+}
+
+export interface MirageHellMistState {
+  id: number;
+  startedAt: number;
+  durationMs: number;
+  triggeredByName: string;
 }
 
 export interface DiscoFeverState {
@@ -146,6 +156,7 @@ export interface DivineInterventionState {
   armedByPlayerId: string;
   armedByName: string;
   activatedOnOpponentTurn: boolean;
+  persistentForTurn?: boolean;
 }
 
 export interface DivineAscensionEffect {
@@ -163,6 +174,8 @@ export interface SmiteEffectState {
   activatedOnOpponentTurn: boolean;
   protectionExpiresAt: number;
   triggeredByName: string;
+  isSuper?: boolean;
+  chainedTargets?: Array<{ blockId: number; position: Vec3 }>;
 }
 
 export interface KarateSmashState {
@@ -217,6 +230,23 @@ export interface DramaticBannerState {
   durationMs: number;
 }
 
+export interface AbilityNoticeState {
+  id: number;
+  powerUp: PowerUpType;
+  actorName: string;
+  summary: string;
+  isSuper: boolean;
+  createdAt: number;
+}
+
+export interface SuperPullNoticeState {
+  id: number;
+  powerUp: PowerUpType;
+  playerId: string;
+  playerName: string;
+  createdAt: number;
+}
+
 export type PowerUpType =
   | 'ICE_BLOCK'
   | 'BURNING_HAND'
@@ -243,7 +273,13 @@ export type PowerUpType =
   | 'DIVINE_INTERVENTION'
   | 'SMITE'
   | 'THIS_AINT_MINE'
-  | 'LAW_AND_ORDER';
+  | 'LAW_AND_ORDER'
+  | 'SUPER_SMITE'
+  | 'EAGLE_LANDING'
+  | 'MIRAGE_HELL'
+  | 'TUNGSTEN_BLOCK'
+  | 'ROW_CALL'
+  | 'DIVINE_PROTECTION';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -276,23 +312,60 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
+export const SUPER_UPGRADE_CHANCE = 0.1; // 1:10 chance to upgrade a base power-up into its Super version
+
+export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
+  SMITE: 'SUPER_SMITE',
+  PIGEON_LANDING: 'EAGLE_LANDING',
+  MIRAGE_BLOCK: 'MIRAGE_HELL',
+  LEAD_BLOCK: 'TUNGSTEN_BLOCK',
+  ZONE_CALL: 'ROW_CALL',
+  DIVINE_INTERVENTION: 'DIVINE_PROTECTION',
+};
+
+export const SUPER_STACK_POWER_UPS: readonly PowerUpType[] = Object.keys(
+  SUPER_UPGRADE_MAP
+) as PowerUpType[];
 
 export function createDefaultCustomConfig(): CustomGameConfig {
   return {
     enabledPowerUps: [...ALL_POWER_UPS],
     spawnRate: DEFAULT_POWER_UP_SPAWN_RATE,
+    superPowerUpsEnabled: true,
   };
 }
 
+export function isSuperPowerUpsEnabledInRoom(state: RoomState): boolean {
+  const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
+  if (preset === 'SUPER_STACK') return true;
+  if (preset === 'CUSTOM') {
+    return state.customConfig?.superPowerUpsEnabled !== false;
+  }
+  if (preset === 'STANDARD' || preset === 'GROUP_EFFORT') {
+    return state.superPowerUpsEnabled !== false;
+  }
+  return false;
+}
+
 export function pickRandomPowerUp(
-  enabledPool?: readonly PowerUpType[]
+  enabledPool?: readonly PowerUpType[],
+  allowSuper: boolean = true
 ): PowerUpType | null {
   const pool =
     enabledPool && enabledPool.length > 0
       ? enabledPool.filter((p) => ALL_POWER_UPS.includes(p))
       : ALL_POWER_UPS;
   if (pool.length === 0) return null;
-  return pool[Math.floor(Math.random() * pool.length)];
+  const baseChoice = pool[Math.floor(Math.random() * pool.length)];
+  const superChoice = allowSuper ? SUPER_UPGRADE_MAP[baseChoice] : undefined;
+  if (superChoice && Math.random() < SUPER_UPGRADE_CHANCE) {
+    return superChoice;
+  }
+  return baseChoice;
+}
+
+export function isSuperPowerUp(powerUp?: PowerUpType | null): boolean {
+  return Boolean(powerUp && POWER_UP_META[powerUp]?.isSuper);
 }
 
 export interface PowerUpMeta {
@@ -303,6 +376,8 @@ export interface PowerUpMeta {
   targetPrompt?: string;
   requiresTarget: boolean;
   highRiskWarning?: string;
+  isSuper?: boolean;
+  baseAbility?: PowerUpType;
 }
 
 export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
@@ -496,6 +571,67 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
       'Holographically realigns every block in the tower cleanly into its layer so nothing sticks out (pre-pull only)',
     requiresTarget: false,
   },
+  SUPER_SMITE: {
+    name: 'Super-Smite',
+    emoji: '⚡',
+    iconPath: './icons/super_smite.png',
+    description:
+      'SUPER: Vaporizes your target AND chains lightning to 2 random blocks (spawning replacements in empty tower gaps!)',
+    targetPrompt: 'SUPER-SMITE: Click any block to unleash triple chain lightning!',
+    requiresTarget: true,
+    isSuper: true,
+    baseAbility: 'SMITE',
+  },
+  EAGLE_LANDING: {
+    name: 'Eagle Landing',
+    emoji: '🦅',
+    iconPath: './icons/eagle_landing.png',
+    description:
+      'SUPER: A fierce eagle lands on top, poops twice, then snatches an unpooped top-row block and flies off with it!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'PIGEON_LANDING',
+  },
+  MIRAGE_HELL: {
+    name: 'Mirage Hell',
+    emoji: '🔮',
+    iconPath: './icons/mirage_hell.png',
+    description:
+      'SUPER: Shrouds the entire tower in opaque purple mist for 3s and spawns 3 Mirage Blocks into empty gaps!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'MIRAGE_BLOCK',
+  },
+  TUNGSTEN_BLOCK: {
+    name: 'Tungsten Block',
+    emoji: '🪨',
+    iconPath: './icons/tungsten_block.png',
+    description:
+      'SUPER: Next player’s pulled block becomes an ultra-dense 10× mass Tungsten Block with an anvil drop!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'LEAD_BLOCK',
+  },
+  ROW_CALL: {
+    name: 'Row Call',
+    emoji: '🎯',
+    iconPath: './icons/row_call.png',
+    description:
+      'SUPER: Pick one exact row (any except top & bottom) that the next player MUST pull their block from!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'ZONE_CALL',
+  },
+  DIVINE_PROTECTION: {
+    name: 'Divine Protection',
+    emoji: '🛡️',
+    iconPath: './icons/divine_protection.png',
+    description:
+      'SUPER: Keeps Divine Intervention active for the ENTIRE rest of the current player’s turn — even after triggering!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'DIVINE_INTERVENTION',
+  },
 };
 
 export interface MirageBlockState {
@@ -550,6 +686,7 @@ export interface BlockState {
   effect?: BlockEffectType | null;
   burnTurnsRemaining?: number | null;
   isHeavy?: boolean;
+  isTungsten?: boolean;
   isGlued?: boolean;
   gluedToBlockIds?: number[];
   isBouncy?: boolean;
@@ -567,6 +704,7 @@ export interface RoomState {
   presetMode?: GamePresetMode;
   customConfig?: CustomGameConfig;
   powerUpsEnabled?: boolean;
+  superPowerUpsEnabled?: boolean;
   players: Player[];
   currentTurnIndex: number;
   startingPlayerIndex: number;
@@ -584,11 +722,13 @@ export interface RoomState {
   burningBlock?: BurningBlockState | null;
   pullsRemainingThisTurn?: number;
   activeTurnLeadBlock?: boolean;
+  activeTurnTungstenBlock?: boolean;
   activeTurnBurningHand?: boolean;
   activeTurnShotClock?: boolean;
   activeTurnSpeedrunWager?: boolean;
   activeTurnSmokeScreen?: boolean;
   activeTurnZoneCall?: ZoneCallTarget | null;
+  activeTurnRowCall?: number | null;
   pieceOnHandBlockId?: number | null;
   superglueArmed?: boolean;
   bouncyCastleArmed?: boolean;
@@ -596,6 +736,7 @@ export interface RoomState {
   blinkPlaceArmed?: boolean;
   mirageBlock?: MirageBlockState | null;
   mirageBlocks?: readonly MirageBlockState[];
+  mirageHellMist?: MirageHellMistState | null;
   shimWedges?: readonly ShimWedgeState[];
   pigeonLanding?: PigeonLandingState | null;
   discoFever?: DiscoFeverState | null;
@@ -609,13 +750,17 @@ export interface RoomState {
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   dramaticBanner?: DramaticBannerState | null;
+  abilityNotice?: AbilityNoticeState | null;
+  superPullNotice?: SuperPullNoticeState | null;
   nextTurnLeadBlock?: boolean;
+  nextTurnTungstenBlock?: boolean;
   nextTurnBurningHand?: boolean;
   nextTurnDoublePull?: boolean;
   nextTurnShotClock?: boolean;
   nextTurnSpeedrunWager?: boolean;
   nextTurnSmokeScreen?: boolean;
   nextTurnZoneCall?: ZoneCallTarget | null;
+  nextTurnRowCall?: number | null;
   groupEffort?: GroupEffortState | null;
   winnerId: string | null;
   loserId: string | null;
@@ -669,6 +814,7 @@ export const KARATE_SMASH_IMPACT_MS = 1_500;
 export const KARATE_SMASH_FLIGHT_MS = 650;
 export const KARATE_SMASH_KO_MS = 1_550;
 export const LAW_AND_ORDER_DURATION_MS = 2_200;
+export const MIRAGE_HELL_MIST_DURATION_MS = 3_000;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -694,8 +840,16 @@ export function getActiveBlockingAbilityLabel(
   if (state.activeTurnSpeedrunWager) return POWER_UP_META.SPEEDRUN_WAGER.name;
   if (state.activeTurnShotClock) return POWER_UP_META.SHOT_CLOCK.name;
   if (state.activeTurnLeadBlock) return POWER_UP_META.LEAD_BLOCK.name;
+  if (state.activeTurnTungstenBlock) return POWER_UP_META.TUNGSTEN_BLOCK.name;
   if (state.activeTurnSmokeScreen) return POWER_UP_META.SMOKE_SCREEN.name;
   if (state.activeTurnZoneCall) return POWER_UP_META.ZONE_CALL.name;
+  if (typeof state.activeTurnRowCall === 'number') return POWER_UP_META.ROW_CALL.name;
+  if (
+    state.mirageHellMist &&
+    nowMs < state.mirageHellMist.startedAt + state.mirageHellMist.durationMs
+  ) {
+    return POWER_UP_META.MIRAGE_HELL.name;
+  }
   if ((state.pullsRemainingThisTurn ?? 1) > 1) return POWER_UP_META.DOUBLE_PULL.name;
   if (state.pieceOnHandBlockId !== null && state.pieceOnHandBlockId !== undefined) {
     return POWER_UP_META.PIECE_ON_HAND.name;
@@ -706,11 +860,13 @@ export function getActiveBlockingAbilityLabel(
   if (state.blinkPlaceArmed) return POWER_UP_META.BLINK_PLACE.name;
   if (state.nextTurnBurningHand) return POWER_UP_META.BURNING_HAND.name;
   if (state.nextTurnLeadBlock) return POWER_UP_META.LEAD_BLOCK.name;
+  if (state.nextTurnTungstenBlock) return POWER_UP_META.TUNGSTEN_BLOCK.name;
   if (state.nextTurnDoublePull) return POWER_UP_META.DOUBLE_PULL.name;
   if (state.nextTurnShotClock) return POWER_UP_META.SHOT_CLOCK.name;
   if (state.nextTurnSpeedrunWager) return POWER_UP_META.SPEEDRUN_WAGER.name;
   if (state.nextTurnSmokeScreen) return POWER_UP_META.SMOKE_SCREEN.name;
   if (state.nextTurnZoneCall) return POWER_UP_META.ZONE_CALL.name;
+  if (typeof state.nextTurnRowCall === 'number') return POWER_UP_META.ROW_CALL.name;
   return null;
 }
 
@@ -1161,6 +1317,7 @@ export function clearAllPowerUpsOnBlocks(blocks: BlockState[]): BlockState[] {
     babyOilTurnsRemaining: null,
     babyOilZones: null,
     isHeavy: false,
+    isTungsten: false,
     isGlued: false,
     gluedToBlockIds: [],
     isBouncy: false,
@@ -1184,6 +1341,7 @@ export function createInitialBlocks(_spawnPowerUps = true): BlockState[] {
         effect: null,
         burnTurnsRemaining: null,
         isHeavy: false,
+        isTungsten: false,
         isGlued: false,
         gluedToBlockIds: [],
       });
@@ -1202,6 +1360,7 @@ export function cloneBlocks(blocks: BlockState[]): BlockState[] {
     burnTurnsRemaining:
       typeof b.burnTurnsRemaining === 'number' ? b.burnTurnsRemaining : null,
     isHeavy: Boolean(b.isHeavy),
+    isTungsten: Boolean(b.isTungsten),
     isGlued: Boolean(b.isGlued),
     gluedToBlockIds: Array.isArray(b.gluedToBlockIds) ? [...b.gluedToBlockIds] : [],
   }));
@@ -1339,10 +1498,31 @@ export function getZoneCallLayerRange(
   return { minLayer: midStart, maxLayer: midEnd };
 }
 
+/** Returns all 0-based layer indices selectable for Row Call (every row except bottom row 0 and top row). */
+export function getSelectableRowCallLayers(blocks: BlockState[]): number[] {
+  const { highestLayer } = getHighestOccupiedLayer(blocks);
+  if (highestLayer <= 1) return [];
+  const layers: number[] = [];
+  for (let layer = 1; layer <= highestLayer - 1; layer++) {
+    const hasPullable = blocks.some(
+      (b) =>
+        !b.isRemoved &&
+        !b.isGlued &&
+        (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+        b.layer === layer
+    );
+    if (hasPullable) {
+      layers.push(layer);
+    }
+  }
+  return layers;
+}
+
 export function isBlockSelectable(
   blocks: BlockState[],
   blockId: number,
-  zoneCall: ZoneCallTarget | null = null
+  zoneCall: ZoneCallTarget | null = null,
+  rowCall: number | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
   if (!target || target.isRemoved || target.isGlued || (target.heavenlyTurnsRemaining ?? 0) > 0) {
@@ -1352,6 +1532,20 @@ export function isBlockSelectable(
   const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
   const maxLegalLayer =
     countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
+
+  if (typeof rowCall === 'number' && rowCall >= 1 && rowCall < highestLayer) {
+    const hasSelectableInRow = blocks.some(
+      (b) =>
+        !b.isRemoved &&
+        !b.isGlued &&
+        (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
+        b.layer === rowCall
+    );
+    if (hasSelectableInRow) {
+      return target.layer === rowCall;
+    }
+  }
+
   if (target.layer > maxLegalLayer) {
     return false;
   }
@@ -1377,7 +1571,8 @@ export function isBlockSelectable(
 export function findLoosestSafestBlock(
   blocks: BlockState[],
   zoneCall: ZoneCallTarget | null = null,
-  excludeIds?: ReadonlySet<number>
+  excludeIds?: ReadonlySet<number>,
+  rowCall: number | null = null
 ): BlockState | null {
   const layerCounts = new Map<number, number>();
   const layerHasCenter = new Map<number, boolean>();
@@ -1392,7 +1587,7 @@ export function findLoosestSafestBlock(
 
   for (const b of blocks) {
     if (excludeIds?.has(b.id)) continue;
-    if (!isBlockSelectable(blocks, b.id, zoneCall)) continue;
+    if (!isBlockSelectable(blocks, b.id, zoneCall, rowCall)) continue;
     const count = layerCounts.get(b.layer) ?? 1;
     let score = 0;
 

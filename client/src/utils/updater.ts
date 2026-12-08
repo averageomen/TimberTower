@@ -38,7 +38,7 @@ export const GITHUB_RELEASES_PAGE =
   'https://github.com/averageomen/TimberTower/releases';
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.38';
+  typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.39';
 
 export function compareSemver(a: string, b: string): number {
   const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);

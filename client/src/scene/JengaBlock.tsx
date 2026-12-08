@@ -89,6 +89,7 @@ export function JengaBlock({
   const isBurnBlock = block.effect === 'BURN' || isBurningActive;
   const isMystery = Boolean(block.hasMysteryPowerUp);
   const isHeavy = Boolean(block.isHeavy);
+  const isTungsten = Boolean(block.isTungsten);
   const isGlued = Boolean(block.isGlued);
   const isBouncy = Boolean(block.isBouncy);
   const isPooped = Boolean(block.isPooped);
@@ -168,11 +169,11 @@ export function JengaBlock({
     if (!body || block.isRemoved) return;
     try {
       if (typeof body.isValid === 'function' && !body.isValid()) return;
-      body.setAdditionalMass(isHeavy ? 2 : 0, true);
+      body.setAdditionalMass(isTungsten ? 9 : isHeavy ? 2 : 0, true);
     } catch {
       // Ignore if body is being disposed
     }
-  }, [isHeavy, block.isRemoved]);
+  }, [isTungsten, isHeavy, block.isRemoved]);
 
   let tintColor = baseTint;
   let emissive = '#000000';
@@ -222,6 +223,10 @@ export function JengaBlock({
     tintColor = '#fb923c';
     emissive = '#ea580c';
     emissiveIntensity = 0.55;
+  } else if (isTungsten) {
+    tintColor = '#312e4a';
+    emissive = '#9333ea';
+    emissiveIntensity = 0.36;
   } else if (isHeavy) {
     tintColor = '#64748b';
     emissive = '#4338ca';
@@ -393,13 +398,15 @@ export function JengaBlock({
               ? 0.88
               : isIceBlock
                 ? 0.08
-                : isHeavy
-                  ? 0.28
+                : isTungsten
+                  ? 0.2
+                  : isHeavy
+                    ? 0.28
                   : isGlued
                     ? 0.22
                     : 0.62
           }
-          metalness={isIceBlock ? 0.35 : isHeavy ? 0.78 : 0.03}
+          metalness={isIceBlock ? 0.35 : isTungsten ? 0.92 : isHeavy ? 0.78 : 0.03}
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -443,7 +450,15 @@ export function JengaBlock({
         />
       )}
 
-      {isHeavy && (
+      {isTungsten && !isBeingDragged && (
+        <Html position={[0, 0.44, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
+          <div className="pointer-events-none whitespace-nowrap rounded-full border border-purple-400/90 bg-purple-950/95 px-2 py-0.5 text-[10px] font-black text-purple-100 shadow-lg shadow-purple-500/40">
+            🪨 10×
+          </div>
+        </Html>
+      )}
+
+      {isHeavy && !isTungsten && (
         <>
           <Sparkles
             count={10}
