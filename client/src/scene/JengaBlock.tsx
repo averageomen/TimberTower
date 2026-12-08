@@ -288,11 +288,11 @@ export function JengaBlock({
       colliders={false}
       mass={1}
       friction={
-        isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.54 : isGlued ? 1.4 : 0.65
+        isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.22 : isGlued ? 1.4 : 0.65
       }
       restitution={isBouncy ? 0.92 : 0.05}
-      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : useLowerOilFriction ? 0.4 : 0.45}
-      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : useLowerOilFriction ? 0.58 : 0.65}
+      linearDamping={isIceBlock ? 0.16 : isPooped ? 0.28 : useLowerOilFriction ? 0.22 : 0.45}
+      angularDamping={isIceBlock ? 0.25 : isPooped ? 0.4 : useLowerOilFriction ? 0.42 : 0.65}
       canSleep={!isIceBlock && !isRaptureRising}
       ccd={true}
       onCollisionEnter={(payload) => onBlockCollision(block.id, payload)}
@@ -301,7 +301,7 @@ export function JengaBlock({
         args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]}
         sensor={isRaptureRising}
         friction={
-          isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.54 : isGlued ? 1.4 : 0.65
+          isIceBlock ? 0.09 : isPooped ? 0.2 : useLowerOilFriction ? 0.22 : isGlued ? 1.4 : 0.65
         }
         restitution={isBouncy ? 0.92 : 0.05}
       />

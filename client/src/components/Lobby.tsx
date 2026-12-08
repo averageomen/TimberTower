@@ -242,6 +242,7 @@ type TopGameModeId =
   | 'CLASSIC'
   | 'STANDARD'
   | 'HOT_TOWER'
+  | 'BOUNCE_HOUSE'
   | 'CUSTOM'
   | 'ELIMINATION'
   | 'GROUP_EFFORT';
@@ -251,6 +252,7 @@ const GAME_MODE_CARDS: Array<{
   title: string;
   subtitle: string;
   accent: string;
+  fullWidth?: boolean;
 }> = [
   {
     id: 'CLASSIC',
@@ -271,6 +273,12 @@ const GAME_MODE_CARDS: Array<{
     accent: 'border-red-400/80 bg-red-500/20 text-red-100',
   },
   {
+    id: 'BOUNCE_HOUSE',
+    title: '🏰 Bounce House',
+    subtitle: 'Every dropped block turns bouncy',
+    accent: 'border-fuchsia-400/80 bg-fuchsia-500/20 text-fuchsia-100',
+  },
+  {
     id: 'CUSTOM',
     title: '⚙️ Custom',
     subtitle: 'Pick abilities & spawn rate',
@@ -287,6 +295,7 @@ const GAME_MODE_CARDS: Array<{
     title: '🤝 Group Effort',
     subtitle: 'Co-op turns • Debuff wheel',
     accent: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100',
+    fullWidth: true,
   },
 ];
 
@@ -383,6 +392,8 @@ function GameModePanel({
               disabled={!editable}
               onClick={() => handleTopModeClick(card.id)}
               className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
+                card.fullWidth ? 'col-span-2 ' : ''
+              }${
                 active
                   ? card.accent
                   : 'border-stone-800 bg-stone-900/70 text-stone-400 hover:text-stone-200'

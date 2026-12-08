@@ -101,7 +101,7 @@ const CLEAR_TURN_ABILITIES = {
 
 function getEffectiveSpawnRate(state: RoomState): number {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return 0;
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return 0;
   if (preset === 'CUSTOM') {
     const enabled = state.customConfig?.enabledPowerUps ?? [];
     if (enabled.length === 0) return 0;
@@ -122,7 +122,7 @@ function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | und
 
 function isPowerUpsActiveInRoom(state: RoomState): boolean {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return false;
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return false;
   if (preset === 'GROUP_EFFORT') return true;
   if (preset === 'CUSTOM') {
     return (state.customConfig?.enabledPowerUps?.length ?? 0) > 0;
@@ -2070,7 +2070,11 @@ class SupabaseRoomController {
     if (!me?.isHost) return;
     const customConfig = this.roomState.customConfig ?? createDefaultCustomConfig();
     const effectiveRulesMode: GameRulesMode =
-      presetMode === 'GROUP_EFFORT' || presetMode === 'HOT_TOWER' ? 'CLASSIC' : rulesMode;
+      presetMode === 'GROUP_EFFORT' ||
+      presetMode === 'HOT_TOWER' ||
+      presetMode === 'BOUNCE_HOUSE'
+        ? 'CLASSIC'
+        : rulesMode;
     const powerUpsOn =
       presetMode === 'STANDARD' ||
       presetMode === 'GROUP_EFFORT' ||
@@ -2234,10 +2238,16 @@ class SupabaseRoomController {
 
     await this.commitAndBroadcastState(nextState);
     await this.broadcastSystemChat(
-      nextState.rulesMode === 'ELIMINATION'
-        ? 'Elimination Tower started! Last builder standing wins!'
-        : 'Match started! Pull any block below the top layer.',
-      nextState.rulesMode === 'ELIMINATION' ? '💥' : '🎯'
+      nextState.presetMode === 'BOUNCE_HOUSE'
+        ? 'Bounce House started! Every dropped block turns into a bouncy block!'
+        : nextState.rulesMode === 'ELIMINATION'
+          ? 'Elimination Tower started! Last builder standing wins!'
+          : 'Match started! Pull any block below the top layer.',
+      nextState.presetMode === 'BOUNCE_HOUSE'
+        ? '🏰'
+        : nextState.rulesMode === 'ELIMINATION'
+          ? '💥'
+          : '🎯'
     );
   }
 
@@ -4004,7 +4014,8 @@ class SupabaseRoomController {
     const applyGlue =
       this.roomState.powerUpsEnabled !== false && Boolean(this.roomState.superglueArmed);
     const applyBouncy =
-      this.roomState.powerUpsEnabled !== false && Boolean(this.roomState.bouncyCastleArmed);
+      this.roomState.presetMode === 'BOUNCE_HOUSE' ||
+      (this.roomState.powerUpsEnabled !== false && Boolean(this.roomState.bouncyCastleArmed));
 
     const resolvedSupportIds = applyGlue
       ? supportBlockIds.length > 0

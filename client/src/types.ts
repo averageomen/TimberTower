@@ -10,7 +10,13 @@ export type GameMode = 'ONLINE' | 'LOCAL';
 
 export type GameRulesMode = 'CLASSIC' | 'ELIMINATION';
 
-export type GamePresetMode = 'CLASSIC' | 'STANDARD' | 'HOT_TOWER' | 'GROUP_EFFORT' | 'CUSTOM';
+export type GamePresetMode =
+  | 'CLASSIC'
+  | 'STANDARD'
+  | 'HOT_TOWER'
+  | 'BOUNCE_HOUSE'
+  | 'GROUP_EFFORT'
+  | 'CUSTOM';
 
 export type GroupEffortDebuff =
   | 'ICE_BLOCK'

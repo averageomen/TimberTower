@@ -156,6 +156,36 @@ interface DragSession {
 const _rotMatrix = new THREE.Matrix4();
 const _oilInvQuat = new THREE.Quaternion();
 const _oilContactLocal = new THREE.Vector3();
+const _oilAxisX = new THREE.Vector3();
+const _oilAxisY = new THREE.Vector3();
+const _oilAxisZ = new THREE.Vector3();
+const _oilNormalA = new THREE.Vector3();
+const _oilNormalB = new THREE.Vector3();
+
+function getUpwardSurfaceNormalAndHalfThick(
+  quat: THREE.Quaternion,
+  outNormal: THREE.Vector3
+): number {
+  _oilAxisX.set(1, 0, 0).applyQuaternion(quat);
+  _oilAxisY.set(0, 1, 0).applyQuaternion(quat);
+  _oilAxisZ.set(0, 0, 1).applyQuaternion(quat);
+  const ay = Math.abs(_oilAxisY.y);
+  const ax = Math.abs(_oilAxisX.y);
+  const az = Math.abs(_oilAxisZ.y);
+  if (ay >= ax && ay >= az) {
+    outNormal.copy(_oilAxisY);
+    if (outNormal.y < 0) outNormal.negate();
+    return BLOCK_HEIGHT / 2;
+  }
+  if (ax >= az) {
+    outNormal.copy(_oilAxisX);
+    if (outNormal.y < 0) outNormal.negate();
+    return BLOCK_WIDTH / 2;
+  }
+  outNormal.copy(_oilAxisZ);
+  if (outNormal.y < 0) outNormal.negate();
+  return BLOCK_LENGTH / 2;
+}
 
 function getBlockSoundMaterial(block?: BlockState): BlockSoundMaterial {
   if (!block) return 'WOOD';
@@ -3377,6 +3407,21 @@ function TowerPhysicsContent({
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
     if (isLocalSimulator && performance.now() > spawnProtectionUntilRef.current) {
       // Amplify horizontal slip for blocks resting on an Ice Block, Baby-Oiled block, or Pigeon Poop splat
+      const oilContactsByOther = new Map<
+        number,
+        {
+          body: RapierRigidBody;
+          otherX: number;
+          otherZ: number;
+          count: number;
+          sumNx: number;
+          sumNz: number;
+          sumSupX: number;
+          sumSupZ: number;
+          hasPartialZone: boolean;
+        }
+      >();
+
       for (const iceBlock of blocks) {
         const isBabyOiledSurface = (iceBlock.babyOilTurnsRemaining ?? 0) > 0;
         const isPoopSurface = Boolean(iceBlock.isPooped);
@@ -3399,6 +3444,7 @@ function TowerPhysicsContent({
         }
         tempQuatA.set(iceR.x, iceR.y, iceR.z, iceR.w);
         const iceExt = getWorldHalfExtents(tempQuatA);
+        const iceHalfThick = getUpwardSurfaceNormalAndHalfThick(tempQuatA, _oilNormalA);
 
         for (const other of blocks) {
           if (
@@ -3420,18 +3466,26 @@ function TowerPhysicsContent({
             const otherR = otherBody.rotation();
             tempQuatB.set(otherR.x, otherR.y, otherR.z, otherR.w);
             const otherExt = getWorldHalfExtents(tempQuatB);
+            const otherHalfThick = getUpwardSurfaceNormalAndHalfThick(tempQuatB, _oilNormalB);
 
-            if (Math.abs(otherT.y - (iceT.y + iceExt.hy + otherExt.hy)) >= 0.28) {
+            // Measure resting contact along the support block's true upward surface normal so tilted
+            // blocks (whose world AABB `hy` inflates significantly) are still detected accurately.
+            const normalDist =
+              (otherT.x - iceT.x) * _oilNormalA.x +
+              (otherT.y - iceT.y) * _oilNormalA.y +
+              (otherT.z - iceT.z) * _oilNormalA.z;
+            if (
+              otherT.y <= iceT.y + 0.14 ||
+              Math.abs(normalDist - (iceHalfThick + otherHalfThick)) >= 0.28
+            ) {
               continue;
             }
             const ox = iceExt.hx + otherExt.hx - Math.abs(otherT.x - iceT.x);
             const oz = iceExt.hz + otherExt.hz - Math.abs(otherT.z - iceT.z);
             if (ox > 0 && oz > 0) {
-              const ov = otherBody.linvel();
-              const speed = Math.hypot(ov.x, ov.z);
               if (isBabyOiledSurface) {
                 // Wide central Baby Oil zone (3.6 x 3.6) leaving a ~0.45u dry wood safety rim on the outer edges
-                // so a single Baby Oil won't slide a well-placed block completely off the tower.
+                // so a single Baby Oil won't slide a well-placed flat block completely off the tower.
                 let insideTowerOiledZone =
                   Math.abs(otherT.x) < BABY_OIL_TOWER_INNER_HALF &&
                   Math.abs(otherT.z) < BABY_OIL_TOWER_INNER_HALF;
@@ -3464,20 +3518,43 @@ function TowerPhysicsContent({
                 }
 
                 if (insideTowerOiledZone) {
-                  const glideBoost = hasPartialZones ? 1.006 : 1.004;
-                  if (speed > 0.16 && speed < 0.68) {
+                  const existing = oilContactsByOther.get(other.id);
+                  if (existing) {
+                    existing.count += 1;
+                    existing.sumNx += _oilNormalA.x;
+                    existing.sumNz += _oilNormalA.z;
+                    existing.sumSupX += iceT.x;
+                    existing.sumSupZ += iceT.z;
+                    if (hasPartialZones) existing.hasPartialZone = true;
+                  } else {
+                    oilContactsByOther.set(other.id, {
+                      body: otherBody,
+                      otherX: otherT.x,
+                      otherZ: otherT.z,
+                      count: 1,
+                      sumNx: _oilNormalA.x,
+                      sumNz: _oilNormalA.z,
+                      sumSupX: iceT.x,
+                      sumSupZ: iceT.z,
+                      hasPartialZone: hasPartialZones,
+                    });
+                  }
+                }
+              } else {
+                const ov = otherBody.linvel();
+                const speed = Math.hypot(ov.x, ov.z);
+                if (isPoopSurface) {
+                  // Mildly slippery pigeon poop splat: blocks placed sloppily or far off-center glide gently
+                  if (speed > 0.2 && speed < 0.68) {
                     otherBody.wakeUp();
-                    otherBody.setLinvel(
-                      { x: ov.x * glideBoost, y: ov.y, z: ov.z * glideBoost },
-                      true
-                    );
+                    otherBody.setLinvel({ x: ov.x * 1.003, y: ov.y, z: ov.z * 1.003 }, true);
                   } else if (speed <= 0.12) {
                     const dx = otherT.x - iceT.x;
                     const dz = otherT.z - iceT.z;
                     const offsetDist = Math.hypot(dx, dz);
-                    if (offsetDist > 0.6) {
+                    if (offsetDist > 0.72) {
                       otherBody.wakeUp();
-                      const push = hasPartialZones ? 0.006 : 0.005;
+                      const push = 0.005;
                       otherBody.setLinvel(
                         {
                           x: ov.x + (dx / offsetDist) * push,
@@ -3488,37 +3565,80 @@ function TowerPhysicsContent({
                       );
                     }
                   }
-                }
-              } else if (isPoopSurface) {
-                // Mildly slippery pigeon poop splat: blocks placed sloppily or far off-center glide gently
-                if (speed > 0.2 && speed < 0.68) {
+                } else if (speed > 0.14 && speed < 1.1) {
+                  // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
                   otherBody.wakeUp();
-                  otherBody.setLinvel({ x: ov.x * 1.003, y: ov.y, z: ov.z * 1.003 }, true);
-                } else if (speed <= 0.12) {
-                  const dx = otherT.x - iceT.x;
-                  const dz = otherT.z - iceT.z;
-                  const offsetDist = Math.hypot(dx, dz);
-                  if (offsetDist > 0.72) {
-                    otherBody.wakeUp();
-                    const push = 0.005;
-                    otherBody.setLinvel(
-                      {
-                        x: ov.x + (dx / offsetDist) * push,
-                        y: ov.y,
-                        z: ov.z + (dz / offsetDist) * push,
-                      },
-                      true
-                    );
-                  }
+                  otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
                 }
-              } else if (speed > 0.14 && speed < 1.1) {
-                // Gentle low-friction icy glide assist (capped so slight tilts stay slippery without flinging blocks)
-                otherBody.wakeUp();
-                otherBody.setLinvel({ x: ov.x * 1.008, y: ov.y, z: ov.z * 1.008 }, true);
               }
             }
           } catch {
             bodyRefs.current.delete(other.id);
+          }
+        }
+      }
+
+      // Apply aggregated per-block Baby Oil slip: real downhill sliding on tilted oiled blocks,
+      // smooth kinetic oil glide when dropped with momentum, and gentle off-center creep.
+      if (oilContactsByOther.size > 0) {
+        const oilDt = Math.min(delta, 1 / 30);
+        for (const [otherId, contact] of oilContactsByOther) {
+          try {
+            const ov = contact.body.linvel();
+            let nvx = ov.x;
+            let nvz = ov.z;
+            const speed = Math.hypot(ov.x, ov.z);
+            const avgNx = contact.sumNx / contact.count;
+            const avgNz = contact.sumNz / contact.count;
+            const slopeMag = Math.hypot(avgNx, avgNz);
+            // Combined wood-on-oil Rapier friction that must be counteracted for true slippery sliding
+            const muRapier = contact.hasPartialZone ? 0.65 : 0.435;
+            let changed = false;
+
+            // 1. Real downhill gravity slide whenever the oiled surface underneath is tilted (> ~1°)
+            if (slopeMag > 0.018) {
+              const dirX = avgNx / slopeMag;
+              const dirZ = avgNz / slopeMag;
+              const ramp = THREE.MathUtils.clamp((slopeMag - 0.018) / 0.014, 0, 1);
+              const downhillDv =
+                (muRapier * 9.81 * 0.96 * ramp + 9.81 * slopeMag * 1.35) * oilDt;
+              nvx += dirX * downhillDv;
+              nvz += dirZ * downhillDv;
+              changed = true;
+            }
+
+            // 2. Kinetic oil glide: counteract ~82% of wood-on-oil friction while sliding so blocks glide smoothly
+            if (speed > 0.08 && speed < 2.2) {
+              const glideDv = Math.min(speed * 0.45, muRapier * 9.81 * 0.82 * oilDt);
+              nvx += (ov.x / speed) * glideDv;
+              nvz += (ov.z / speed) * glideDv;
+              changed = true;
+            } else if (slopeMag <= 0.018 && speed <= 0.08) {
+              // 3. Very off-center placement on a flat oiled block gently slips outward toward the dry rim
+              const dx = contact.otherX - contact.sumSupX / contact.count;
+              const dz = contact.otherZ - contact.sumSupZ / contact.count;
+              const offsetDist = Math.hypot(dx, dz);
+              if (offsetDist > 0.85) {
+                const driftDv = (muRapier * 9.81 * 0.92 + 0.45) * oilDt;
+                nvx += (dx / offsetDist) * driftDv;
+                nvz += (dz / offsetDist) * driftDv;
+                changed = true;
+              }
+            }
+
+            if (changed) {
+              const newSpeed = Math.hypot(nvx, nvz);
+              const maxOilSpeed = 2.4;
+              if (newSpeed > maxOilSpeed) {
+                const scale = maxOilSpeed / newSpeed;
+                nvx *= scale;
+                nvz *= scale;
+              }
+              contact.body.wakeUp();
+              contact.body.setLinvel({ x: nvx, y: ov.y, z: nvz }, true);
+            }
+          } catch {
+            bodyRefs.current.delete(otherId);
           }
         }
       }

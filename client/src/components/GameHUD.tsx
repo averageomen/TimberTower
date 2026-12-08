@@ -352,6 +352,12 @@ export function GameHUD({
               </div>
             )}
 
+            {roomState.presetMode === 'BOUNCE_HOUSE' && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-fuchsia-500/50 bg-fuchsia-950/80 px-3 py-1.5 text-xs font-semibold text-fuchsia-200 backdrop-blur-md">
+                🏰 Bounce House
+              </div>
+            )}
+
             {roomState.presetMode === 'CUSTOM' && (
               <div className="flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-950/75 px-3 py-1.5 text-xs font-semibold text-cyan-200 backdrop-blur-md">
                 ⚙️ Custom

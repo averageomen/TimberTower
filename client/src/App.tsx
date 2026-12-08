@@ -103,7 +103,7 @@ const CLEAR_LOCAL_ABILITIES = {
 
 function getLocalSpawnRate(state: RoomState): number {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'CLASSIC' || preset === 'HOT_TOWER') return 0;
+  if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return 0;
   if (preset === 'CUSTOM') {
     const enabled = state.customConfig?.enabledPowerUps ?? [];
     if (enabled.length === 0) return 0;
@@ -858,11 +858,13 @@ export default function App() {
         ? '🤝 Group Effort'
         : presetMode === 'HOT_TOWER'
           ? '🔥 Hot Tower'
-          : presetMode === 'CUSTOM'
-            ? '⚙️ Custom Mode'
-            : presetMode === 'CLASSIC'
-              ? '🪵 Classic Mode'
-              : '✨ Standard Mode';
+          : presetMode === 'BOUNCE_HOUSE'
+            ? '🏰 Bounce House'
+            : presetMode === 'CUSTOM'
+              ? '⚙️ Custom Mode'
+              : presetMode === 'CLASSIC'
+                ? '🪵 Classic Mode'
+                : '✨ Standard Mode';
     setChatMessages([
       {
         id: `local-start-${Date.now()}`,
@@ -871,17 +873,21 @@ export default function App() {
         message:
           presetMode === 'GROUP_EFFORT'
             ? `🤝 Group Effort started with ${playerNames.join(', ')}! Work together & survive the debuff wheel!`
-            : rulesMode === 'ELIMINATION'
-              ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
-              : `${modeLabel} started with ${playerNames.join(', ')}!`,
+            : presetMode === 'BOUNCE_HOUSE'
+              ? `🏰 Bounce House started with ${playerNames.join(', ')}! Every dropped block turns into a bouncy block!`
+              : rulesMode === 'ELIMINATION'
+                ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
+                : `${modeLabel} started with ${playerNames.join(', ')}!`,
         emoji:
           presetMode === 'GROUP_EFFORT'
             ? '🤝'
             : presetMode === 'HOT_TOWER'
               ? '🔥'
-              : rulesMode === 'ELIMINATION'
-                ? '💥'
-                : '🪵',
+              : presetMode === 'BOUNCE_HOUSE'
+                ? '🏰'
+                : rulesMode === 'ELIMINATION'
+                  ? '💥'
+                  : '🪵',
         system: true,
         timestamp: Date.now(),
       },
@@ -2464,7 +2470,8 @@ export default function App() {
             idx === prev.currentTurnIndex ? { ...p, score: p.score + 1 } : p
           );
           const applySuperglue = Boolean(prev.superglueArmed);
-          const applyBouncy = Boolean(prev.bouncyCastleArmed);
+          const applyBouncy =
+            Boolean(prev.bouncyCastleArmed) || prev.presetMode === 'BOUNCE_HOUSE';
           const inheritedOilTurns = getInheritedBabyOilTurns(
             prev.blocks,
             blockId,

@@ -1,5 +1,10 @@
 # Timber Stack Changelog
 
+## v1.0.36
+### New Game Mode ("Bounce House") & Slippery Tilted Baby Oil Fix
+- **🏰 New Game Mode — Bounce House**: Available in both Online and Local modes! Every block dropped onto the tower automatically turns into a **Bouncy Block** (with 7-hop trampoline bounces) with **no other power-up blocks**.
+- **🛢️ Truly Slippery Baby Oil on Tilted Blocks**: Fixed tilted oiled blocks being missed by the AABB height check by switching to true surface-normal contact detection, lowered top-layer Baby Oil friction (`0.54` → `0.22`) & damping (`0.40` → `0.22`), and added real downhill tilt-slope sliding plus smooth kinetic oil glide inside the `3.6 × 3.6` inner oiled zone while keeping the dry outer safety rim intact.
+
 ## v1.0.35
 ### Baby Oil Underlayer Spill & Settling/Game-Over Race Fix
 - **🛢️ Baby Oil Exposed Underlayer Coverage**: When the top layer is incomplete (1 or 2 blocks), **Baby Oil** now also coats the exposed sticking-out sections of the layer immediately below within the `3.6 × 3.6` inner top zone (preserving the dry outer rim and never slipping blocks that were already sitting on the top layer). Newly placed blocks automatically cover the underlayer sheen cleanly and inherit Baby Oil on top.
