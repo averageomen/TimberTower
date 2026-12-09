@@ -1,5 +1,22 @@
 # Timber Stack Changelog
 
+## v1.0.47
+### New Game Mode "GunJenga", Full-Tower Standoff Collision, Through-Walls X-Ray & Rebalanced 1v1 Punishment
+- **🔫 New Game Mode — GunJenga (`GUN_JENGA`)**:
+  - No mystery power-up blocks spawn on the tower — power-ups are earned exclusively by winning Standoffs.
+  - Every **5 turns**, **all active players** drop onto the tower at once in an all-out **Free-For-All 6-Shot Revolver Standoff** (each fighter spawns via their own Fortnite Rift in a distinct team color).
+  - **Early Elimination Spectating**: Players eliminated early immediately transition into free-orbit Spectator Mode and see **ALL fighters' live 150 HP bars & revolver ammo** (plus `💀 OUT` badges) until only 1 survivor remains.
+  - **Winner Power-Up Picker & Super Upgrade**: The last survivor gets a full searchable menu to equip **any power-up** — and if they already hold a Super-capable power-up, they also get a highlighted purple **⚡ Super Upgrade** option to upgrade their held ability straight to its Super form.
+  - **Losers' Spinning Punishment Wheel**: Every losing player spins a 12-wedge Punishment Wheel containing all punishing power-ups (`Burning Hand`, `Lead Block`, `Double Pull`, `Shot Clock`, `Smoke Screen`, `Zone Call`, `Speedrun Wager`, `Pigeon Landing`, `Disco Fever`, `Baby Oil`, `Ice Block`, `Mirage Block`), automatically applied on their next turn.
+- **🧱 Full-Tower Standoff Block Collision & Complete Fall-Off Detection**:
+  - Every non-removed block across **all layers** of the tower now has exact live 3D OBB floor, wall, ceiling, and bullet-cover collision (including crouch-height clearance for crawling inside 1-layer tower gaps).
+  - Players only lose by falling off if they miss the tower completely and hit the table (`Y <= 0.06`), allowing dramatic drops and saves onto lower ledges.
+- **👁️ Opponent Visible Through Walls (X-Ray Silhouette)**:
+  - Added a stencil-masked glowing silhouette on enemy soldiers so opponents behind Jenga blocks (partially or fully) are cleanly visible through walls without bleeding over visible body parts or your 1st-person revolver.
+- **🚫 Disabled Block Hover Highlights During Standoff & Fairer 1v1 Punishment**:
+  - Disabled block red hover highlights and `"Cannot pull from top"` tooltips while aiming during Standoffs.
+  - Rebalanced classic 1v1 Standoff power-up punishment: loser keeps their held power-up and must pull **2 blocks (`Double Pull`) under a `22.5s` Shot Clock** instead of 5 blocks + power-up deletion.
+
 ## v1.0.46
 ### Standoff Turn Timer Pause Fix, Skip-to-Loser Turn & Customizable Mouse Sensitivity
 - **⏱️ Fixed Standoff Turn Timer Pause & Post-Fight Reset**:

@@ -3,6 +3,7 @@ import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { soundEngine } from './audio/soundEngine';
 import { GameHUD } from './components/GameHUD';
+import { GunJengaPostStandoffModal } from './components/GunJengaPostStandoffModal';
 import { Lobby } from './components/Lobby';
 import { StandoffHUD } from './components/StandoffHUD';
 import {
@@ -14,6 +15,7 @@ import {
   AbilityNoticeState,
   advanceBurningBlocksOnTurn,
   ALL_POWER_UPS,
+  applyGunJengaPunishmentToTurn,
   applyLawAndOrderMovesToBlocks,
   BlockState,
   BURN_DURATION_MS,
@@ -25,6 +27,7 @@ import {
   computeLawAndOrderAlignment,
   computePerfectAlignment,
   computeStandoffArenaSpawns,
+  computeStandoffFfaSpawns,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -48,6 +51,8 @@ import {
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
   GROUP_EFFORT_WHEEL_DURATION_MS,
+  GUN_JENGA_STANDOFF_INTERVAL,
+  GUN_JENGA_WHEEL_DURATION_MS,
   HEAVENLY_BLOCK_TURNS,
   ICE_BLOCK_MAX_TARGETS,
   INFERNO_BLOCK_TURNS,
@@ -68,6 +73,7 @@ import {
   Quat,
   RemoteCoopDragPayload,
   rollGroupEffortRound,
+  rollGunJengaPunishments,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
@@ -76,6 +82,7 @@ import {
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
   STANDOFF_PENALTY_PULLS,
+  StandoffElimPayload,
   StandoffHitPayload,
   StandoffHudSnapshot,
   StandoffPosePayload,
@@ -123,6 +130,7 @@ const CLEAR_LOCAL_ABILITIES = {
   thisAintMine: null,
   standoff: null,
   standoffEndedAt: null,
+  gunJengaReward: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -140,7 +148,14 @@ const CLEAR_LOCAL_ABILITIES = {
 
 function getLocalSpawnRate(state: RoomState): number {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return 0;
+  if (
+    preset === 'CLASSIC' ||
+    preset === 'HOT_TOWER' ||
+    preset === 'BOUNCE_HOUSE' ||
+    preset === 'GUN_JENGA'
+  ) {
+    return 0;
+  }
   if (preset === 'CUSTOM') {
     const enabled = state.customConfig?.enabledPowerUps ?? [];
     if (enabled.length === 0) return 0;
@@ -161,12 +176,14 @@ function createLocalRoomState(
     enabledPowerUps: customConfig.enabledPowerUps.filter((p) => p !== 'BABY_OIL'),
   };
   const isGroupEffort = presetMode === 'GROUP_EFFORT';
+  const isGunJenga = presetMode === 'GUN_JENGA';
   const powerUpsEnabled =
     presetMode === 'STANDARD' ||
     presetMode === 'SUPER_STACK' ||
     isGroupEffort ||
+    isGunJenga ||
     (presetMode === 'CUSTOM' && localCustomConfig.enabledPowerUps.length > 0);
-  const initialBlocks = createInitialBlocks(powerUpsEnabled);
+  const initialBlocks = createInitialBlocks(powerUpsEnabled && !isGunJenga);
   const players = playerNames.map((name, idx) => ({
     id: `local-${idx}`,
     name,
@@ -252,6 +269,8 @@ function createLocalRoomState(
     burningBlock: null,
     ...CLEAR_LOCAL_ABILITIES,
     groupEffort: null,
+    gunJengaTurnsSinceStandoff: 0,
+    gunJengaReward: null,
     winnerId: null,
     loserId: null,
     gameOverReason: null,
@@ -339,6 +358,7 @@ export default function App() {
   const standoffPosesRef = useRef<Map<string, StandoffPosePayload>>(new Map());
   const standoffShotsRef = useRef<StandoffShotPayload[]>([]);
   const standoffHitsRef = useRef<StandoffHitPayload[]>([]);
+  const standoffElimsRef = useRef<StandoffElimPayload[]>([]);
   const [standoffHud, setStandoffHud] = useState<StandoffHudSnapshot | null>(null);
   const [standoffSensitivity, setStandoffSensitivity] = useState<number>(() => {
     try {
@@ -477,6 +497,9 @@ export default function App() {
       },
       onStandoffHit: (payload) => {
         standoffHitsRef.current.push(payload);
+      },
+      onStandoffElim: (payload) => {
+        standoffElimsRef.current.push(payload);
       },
       onSoundEvent: (event) => {
         soundEngine.playRemoteEvent(event);
@@ -682,16 +705,17 @@ export default function App() {
 
       if (prev.rulesMode === 'ELIMINATION' && alivePlayers.length >= 2) {
         const powerUpsOn = prev.powerUpsEnabled !== false;
+        const allowSpawn = powerUpsOn && getLocalSpawnRate(prev) > 0;
         const sanitizedRestore = sanitizeStableBlocks(
           prev.lastStableBlocks.length > 0
             ? prev.lastStableBlocks
-            : createInitialBlocks(powerUpsOn),
-          createInitialBlocks(powerUpsOn)
+            : createInitialBlocks(allowSpawn),
+          createInitialBlocks(allowSpawn)
         );
         const burnStep = powerUpsOn
           ? advanceBurningBlocksOnTurn(sanitizedRestore)
           : { blocks: sanitizedRestore, extinguishedCount: 0 };
-        const restored = powerUpsOn
+        const restored = allowSpawn
           ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
           : burnStep.blocks;
         const nextTurn = findNextAliveLocalIndex(updatedPlayers, prev.currentTurnIndex);
@@ -749,7 +773,7 @@ export default function App() {
       return;
     }
 
-    if (localRoomState.status === 'PLAYING' && !localRoomState.standoff) {
+    if (localRoomState.status === 'PLAYING' && !localRoomState.standoff && !localRoomState.gunJengaReward) {
       if (localTurnTimeoutRef.current !== null) {
         window.clearTimeout(localTurnTimeoutRef.current);
       }
@@ -796,6 +820,7 @@ export default function App() {
     localRoomState?.standoffEndedAt,
     localRoomState?.turnDurationMs,
     localRoomState?.standoff?.id,
+    localRoomState?.gunJengaReward?.id,
     clearLocalTimers,
     applyLocalElimination,
   ]);
@@ -942,8 +967,10 @@ export default function App() {
     const modeLabel =
       presetMode === 'GROUP_EFFORT'
         ? '🤝 Group Effort'
-        : presetMode === 'SUPER_STACK'
-          ? '⚡ Super Stack'
+        : presetMode === 'GUN_JENGA'
+          ? '🔫 GunJenga'
+          : presetMode === 'SUPER_STACK'
+            ? '⚡ Super Stack'
           : presetMode === 'HOT_TOWER'
             ? '🔥 Hot Tower'
             : presetMode === 'BOUNCE_HOUSE'
@@ -2704,9 +2731,11 @@ export default function App() {
           powerUpsOn || prev.presetMode === 'HOT_TOWER'
             ? advanceBurningBlocksOnTurn(sanitized)
             : { blocks: sanitized, extinguishedCount: 0 };
-        const settledBlocks = powerUpsOn
-          ? maybeSpawnMysteryBlock(burnStep.blocks, getLocalSpawnRate(prev))
-          : burnStep.blocks;
+        const spawnRate = getLocalSpawnRate(prev);
+        let settledBlocks =
+          powerUpsOn && spawnRate > 0
+            ? maybeSpawnMysteryBlock(burnStep.blocks, spawnRate)
+            : burnStep.blocks;
 
         if (prev.presetMode === 'GROUP_EFFORT' && prev.groupEffort) {
           const now = Date.now();
@@ -2761,18 +2790,101 @@ export default function App() {
           ? 0
           : nextLocalPlayer?.standoffPenaltyPulls ?? 0;
         const applyStandoffPenaltyNext = !continueSamePlayer && nextPenaltyPulls > 0;
-        const nextLocalPlayers = applyStandoffPenaltyNext
-          ? prev.players.map((p, idx) =>
-              idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
-            )
-          : prev.players;
+
+        const isGunJenga = prev.presetMode === 'GUN_JENGA';
+        const nextGunJengaTurns =
+          !continueSamePlayer && isGunJenga
+            ? (prev.gunJengaTurnsSinceStandoff ?? 0) + 1
+            : prev.gunJengaTurnsSinceStandoff ?? 0;
+        const activeGunJengaPlayers = isGunJenga
+          ? prev.players.filter((p) => p.connected && !p.eliminated)
+          : [];
+        const triggerGunJengaStandoff =
+          !continueSamePlayer &&
+          isGunJenga &&
+          nextGunJengaTurns >= GUN_JENGA_STANDOFF_INTERVAL &&
+          activeGunJengaPlayers.length >= 2;
+        const pendingPunishment =
+          !continueSamePlayer && !triggerGunJengaStandoff && isGunJenga
+            ? nextLocalPlayer?.pendingGunJengaPunishment ?? null
+            : null;
+
+        const nextLocalPlayers = prev.players.map((p, idx) => {
+          if (idx !== nextTurnIndex) return p;
+          let changed = false;
+          const copy = { ...p };
+          if (applyStandoffPenaltyNext) {
+            copy.standoffPenaltyPulls = 0;
+            changed = true;
+          }
+          if (pendingPunishment) {
+            copy.pendingGunJengaPunishment = null;
+            changed = true;
+          }
+          return changed ? copy : p;
+        });
+
+        const now = Date.now();
+        let nextMirages = getActiveMirageBlocks(prev);
+        const punishmentApplied =
+          pendingPunishment && nextLocalPlayer
+            ? applyGunJengaPunishmentToTurn({
+                punishment: pendingPunishment,
+                victimId: nextLocalPlayer.id,
+                victimName: nextLocalPlayer.name,
+                blocks: settledBlocks,
+                mirageBlocks: nextMirages,
+                nowMs: now,
+              })
+            : null;
+        if (punishmentApplied) {
+          settledBlocks = punishmentApplied.blocks;
+          nextMirages = punishmentApplied.mirageBlocks;
+        }
+
+        let gunJengaStandoffState = null;
+        if (triggerGunJengaStandoff) {
+          const { towerTopY, fighters } = computeStandoffFfaSpawns(
+            settledBlocks,
+            activeGunJengaPlayers
+          );
+          const f0 = fighters[0];
+          const f1 = fighters[1];
+          gunJengaStandoffState = {
+            id: now + Math.floor(Math.random() * 10000),
+            challengerId: f0.playerId,
+            challengerName: f0.playerName,
+            opponentId: f1.playerId,
+            opponentName: f1.playerName,
+            startedAt: now,
+            towerTopY,
+            challengerSpawn: f0.spawn,
+            opponentSpawn: f1.spawn,
+            isFreeForAll: true,
+            fighters,
+            phase: 'INTRO' as const,
+            winnerId: null,
+            winnerName: null,
+            loserId: null,
+            loserName: null,
+            reason: null,
+            endedAt: null,
+          };
+          soundEngine.playAbility('STANDOFF', true);
+        }
 
         const applySpeedrunNext =
-          !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
+          !continueSamePlayer &&
+          (Boolean(prev.nextTurnSpeedrunWager) || Boolean(punishmentApplied?.activeTurnSpeedrunWager));
         const applyShotClockNext =
-          !continueSamePlayer && !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
+          !continueSamePlayer &&
+          !applySpeedrunNext &&
+          (Boolean(prev.nextTurnShotClock) || Boolean(punishmentApplied?.activeTurnShotClock));
+        const applyDoublePullNext =
+          !continueSamePlayer &&
+          (Boolean(prev.nextTurnDoublePull) ||
+            (punishmentApplied?.pullsRemainingThisTurn ?? 1) > 1);
         const curName = prev.players[prev.currentTurnIndex]?.name ?? 'Player';
-        const now = Date.now();
         return {
           ...prev,
           players: nextLocalPlayers,
@@ -2780,6 +2892,8 @@ export default function App() {
           settlingStartedAt: null,
           turnStartedAt: now,
           standoffEndedAt: null,
+          gunJengaTurnsSinceStandoff: triggerGunJengaStandoff ? 0 : nextGunJengaTurns,
+          standoff: gunJengaStandoffState,
           turnDurationMs: continueSamePlayer
             ? prev.turnDurationMs
             : applySpeedrunNext
@@ -2790,19 +2904,17 @@ export default function App() {
           currentTurnIndex: nextTurnIndex,
           pullsRemainingThisTurn: continueSamePlayer
             ? remainingPulls - 1
-            : Math.max(prev.nextTurnDoublePull ? 2 : 1, nextPenaltyPulls),
-          activeTurnNoPowerUpPickup: continueSamePlayer
-            ? Boolean(prev.activeTurnNoPowerUpPickup)
-            : applyStandoffPenaltyNext,
+            : Math.max(applyDoublePullNext ? 2 : 1, nextPenaltyPulls),
+          activeTurnNoPowerUpPickup: false,
           activeTurnLeadBlock: continueSamePlayer
             ? Boolean(prev.activeTurnLeadBlock)
-            : Boolean(prev.nextTurnLeadBlock),
+            : Boolean(prev.nextTurnLeadBlock) || Boolean(punishmentApplied?.activeTurnLeadBlock),
           activeTurnTungstenBlock: continueSamePlayer
             ? Boolean(prev.activeTurnTungstenBlock)
             : Boolean(prev.nextTurnTungstenBlock),
           activeTurnBurningHand: continueSamePlayer
             ? Boolean(prev.activeTurnBurningHand)
-            : Boolean(prev.nextTurnBurningHand),
+            : Boolean(prev.nextTurnBurningHand) || Boolean(punishmentApplied?.activeTurnBurningHand),
           activeTurnInferno: continueSamePlayer
             ? Boolean(prev.activeTurnInferno)
             : Boolean(prev.nextTurnInferno),
@@ -2814,10 +2926,10 @@ export default function App() {
             : applySpeedrunNext,
           activeTurnSmokeScreen: continueSamePlayer
             ? Boolean(prev.activeTurnSmokeScreen)
-            : Boolean(prev.nextTurnSmokeScreen),
+            : Boolean(prev.nextTurnSmokeScreen) || Boolean(punishmentApplied?.activeTurnSmokeScreen),
           activeTurnZoneCall: continueSamePlayer
             ? prev.activeTurnZoneCall ?? null
-            : prev.nextTurnZoneCall ?? null,
+            : (prev.nextTurnZoneCall ?? null) ?? punishmentApplied?.activeTurnZoneCall ?? null,
           activeTurnRowCall: continueSamePlayer
             ? prev.activeTurnRowCall ?? null
             : prev.nextTurnRowCall ?? null,
@@ -2838,7 +2950,13 @@ export default function App() {
           nextTurnRowCall: continueSamePlayer ? prev.nextTurnRowCall ?? null : null,
           superglueArmed: false,
           bouncyCastleArmed: false,
-          pigeonLanding: continueSamePlayer ? prev.pigeonLanding ?? null : null,
+          mirageBlock: nextMirages[0] ?? null,
+          mirageBlocks: nextMirages,
+          pigeonLanding: continueSamePlayer
+            ? prev.pigeonLanding ?? null
+            : punishmentApplied?.pigeonLanding ?? null,
+          discoFever: punishmentApplied?.discoFever ?? prev.discoFever ?? null,
+          babyOilPuddle: punishmentApplied?.babyOilPuddle ?? prev.babyOilPuddle ?? null,
           mirageHellMist: null,
           raptureState: null,
           divineIntervention: continueSamePlayer ? prev.divineIntervention ?? null : null,
@@ -2861,7 +2979,18 @@ export default function App() {
                   createdAt: now,
                 },
               }
-            : {}),
+            : punishmentApplied && pendingPunishment && nextLocalPlayer
+              ? {
+                  abilityNotice: {
+                    id: now + Math.floor(Math.random() * 1000),
+                    powerUp: pendingPunishment,
+                    actorName: nextLocalPlayer.name,
+                    summary: punishmentApplied.summary,
+                    isSuper: false,
+                    createdAt: now,
+                  },
+                }
+              : {}),
           blocks: cloneBlocks(settledBlocks),
           lastStableBlocks: cloneBlocks(settledBlocks),
         };
@@ -3733,9 +3862,13 @@ export default function App() {
           }
           const st = prev.standoff;
           const winnerName =
-            winnerId === st.challengerId ? st.challengerName : st.opponentName;
+            st.fighters?.find((f) => f.playerId === winnerId)?.playerName ??
+            prev.players.find((p) => p.id === winnerId)?.name ??
+            (winnerId === st.challengerId ? st.challengerName : st.opponentName);
           const loserName =
-            loserId === st.challengerId ? st.challengerName : st.opponentName;
+            st.fighters?.find((f) => f.playerId === loserId)?.playerName ??
+            prev.players.find((p) => p.id === loserId)?.name ??
+            (loserId === st.challengerId ? st.challengerName : st.opponentName);
           return {
             ...prev,
             standoff: {
@@ -3757,49 +3890,210 @@ export default function App() {
     [mode]
   );
 
+  const finalizeLocalGunJengaReward = useCallback(
+    (prev: RoomState, chosenPowerUp: PowerUpType): RoomState => {
+      const rw = prev.gunJengaReward;
+      if (!rw) return prev;
+      const now = Date.now();
+      let nextPlayers = prev.players.map((p) =>
+        p.id === rw.winnerId ? { ...p, powerUp: chosenPowerUp } : p
+      );
+      const activeIdx = prev.currentTurnIndex;
+      const activePlayer = nextPlayers[activeIdx];
+      const pendingPunishment = activePlayer?.pendingGunJengaPunishment ?? null;
+
+      let nextBlocks = prev.blocks;
+      let nextMirages = getActiveMirageBlocks(prev);
+      let applied: ReturnType<typeof applyGunJengaPunishmentToTurn> | null = null;
+
+      if (pendingPunishment && activePlayer) {
+        nextPlayers = nextPlayers.map((p, idx) =>
+          idx === activeIdx ? { ...p, pendingGunJengaPunishment: null } : p
+        );
+        applied = applyGunJengaPunishmentToTurn({
+          punishment: pendingPunishment,
+          victimId: activePlayer.id,
+          victimName: activePlayer.name,
+          blocks: nextBlocks,
+          mirageBlocks: nextMirages,
+          nowMs: now,
+        });
+        nextBlocks = applied.blocks;
+        nextMirages = applied.mirageBlocks;
+      }
+
+      const chosenMeta = POWER_UP_META[chosenPowerUp];
+      return {
+        ...prev,
+        players: nextPlayers,
+        gunJengaReward: null,
+        turnStartedAt: now,
+        standoffEndedAt: now,
+        turnDurationMs: applied?.turnDurationMs ?? TURN_DURATION_MS,
+        pullsRemainingThisTurn: applied?.pullsRemainingThisTurn ?? 1,
+        activeTurnBurningHand: Boolean(applied?.activeTurnBurningHand),
+        activeTurnLeadBlock: Boolean(applied?.activeTurnLeadBlock),
+        activeTurnShotClock: Boolean(applied?.activeTurnShotClock),
+        activeTurnSpeedrunWager: Boolean(applied?.activeTurnSpeedrunWager),
+        activeTurnSmokeScreen: Boolean(applied?.activeTurnSmokeScreen),
+        activeTurnZoneCall: applied?.activeTurnZoneCall ?? null,
+        pigeonLanding: applied?.pigeonLanding ?? prev.pigeonLanding ?? null,
+        discoFever: applied?.discoFever ?? prev.discoFever ?? null,
+        babyOilPuddle: applied?.babyOilPuddle ?? prev.babyOilPuddle ?? null,
+        mirageBlock: nextMirages[0] ?? null,
+        mirageBlocks: nextMirages,
+        blocks: cloneBlocks(nextBlocks),
+        lastStableBlocks: cloneBlocks(nextBlocks),
+        abilityNotice:
+          applied && pendingPunishment && activePlayer
+            ? {
+                id: now + Math.floor(Math.random() * 10000),
+                powerUp: pendingPunishment,
+                actorName: activePlayer.name,
+                summary: applied.summary,
+                isSuper: false,
+                createdAt: now,
+              }
+            : {
+                id: now + Math.floor(Math.random() * 10000),
+                powerUp: chosenPowerUp,
+                actorName: rw.winnerName,
+                summary: `Won GunJenga Standoff & equipped ${chosenMeta.emoji} ${chosenMeta.name}!`,
+                isSuper: Boolean(chosenMeta.isSuper),
+                createdAt: now,
+              },
+      };
+    },
+    []
+  );
+
+  const handleSelectGunJengaReward = useCallback(
+    (powerUp: PowerUpType) => {
+      if (mode === 'LOCAL') {
+        setLocalRoomState((prev) => {
+          if (!prev || prev.status !== 'PLAYING' || !prev.gunJengaReward) return prev;
+          return finalizeLocalGunJengaReward(prev, powerUp);
+        });
+        return;
+      }
+      void supabaseMultiplayer.selectGunJengaReward(powerUp);
+    },
+    [mode, finalizeLocalGunJengaReward]
+  );
+
+  // In Local Mode GunJenga, if an AI bot won the FFA Standoff, auto-pick its reward once the human's Punishment Wheel finishes spinning
+  useEffect(() => {
+    if (
+      mode !== 'LOCAL' ||
+      !localRoomState ||
+      localRoomState.status !== 'PLAYING' ||
+      !localRoomState.gunJengaReward
+    ) {
+      return;
+    }
+    const rw = localRoomState.gunJengaReward;
+    const humanId = localRoomState.players[localRoomState.currentTurnIndex]?.id ?? null;
+    if (rw.winnerId === humanId) return;
+
+    const remaining = Math.max(0, rw.startedAt + rw.wheelDurationMs + 950 - Date.now());
+    const tId = window.setTimeout(() => {
+      const botPick =
+        ALL_POWER_UPS[Math.floor(Math.random() * ALL_POWER_UPS.length)] ?? 'EASY_EXTRACT';
+      setLocalRoomState((prev) => {
+        if (!prev || !prev.gunJengaReward || prev.gunJengaReward.id !== rw.id) return prev;
+        return finalizeLocalGunJengaReward(prev, botPick);
+      });
+    }, remaining);
+    return () => window.clearTimeout(tId);
+  }, [
+    mode,
+    localRoomState?.status,
+    localRoomState?.gunJengaReward?.id,
+    localRoomState?.currentTurnIndex,
+    finalizeLocalGunJengaReward,
+  ]);
+
   const handleStandoffOutroDone = useCallback(() => {
     setStandoffHud(null);
     standoffPosesRef.current.clear();
     standoffShotsRef.current.length = 0;
     standoffHitsRef.current.length = 0;
+    standoffElimsRef.current.length = 0;
     if (mode === 'LOCAL') {
       setLocalRoomState((prev) => {
         if (!prev || prev.status !== 'PLAYING' || !prev.standoff) return prev;
         const st = prev.standoff;
+        const now = Date.now();
+
+        // GunJenga FFA Standoff -> open Winner Power-Up Picker + Losers' Punishment Wheel!
+        if (st.isFreeForAll) {
+          const winnerId = st.winnerId ?? st.challengerId;
+          const winnerPlayer = prev.players.find((p) => p.id === winnerId);
+          const winnerName = st.winnerName ?? winnerPlayer?.name ?? 'Winner';
+          const fighters =
+            st.fighters && st.fighters.length >= 2
+              ? st.fighters
+              : [{ playerId: st.challengerId }, { playerId: st.opponentId }];
+          const loserPunishments = rollGunJengaPunishments(
+            fighters,
+            winnerId,
+            prev.blocks,
+            getActiveMirageBlocks(prev)
+          );
+          const nextPlayers = prev.players.map((p) =>
+            loserPunishments[p.id]
+              ? { ...p, pendingGunJengaPunishment: loserPunishments[p.id] }
+              : p
+          );
+          return {
+            ...prev,
+            players: nextPlayers,
+            standoff: null,
+            standoffEndedAt: now,
+            turnStartedAt: now,
+            gunJengaReward: {
+              id: now + Math.floor(Math.random() * 10000),
+              winnerId,
+              winnerName,
+              winnerCurrentPowerUp: winnerPlayer?.powerUp ?? null,
+              winnerChosenPowerUp: null,
+              loserPunishments,
+              startedAt: now,
+              wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS,
+              wheelSpinNonce: now,
+            },
+          };
+        }
+
+        // Classic 1v1 Standoff -> skip straight to loser's turn with 2 blocks + 22.5s Shot Clock (keeps held power-up!)
         const loserId = st.loserId ?? st.opponentId;
         const foundLoserIdx = prev.players.findIndex((p) => p.id === loserId);
         const targetTurnIndex = foundLoserIdx >= 0 ? foundLoserIdx : prev.currentTurnIndex;
         const skippedActivatorTurn = targetTurnIndex !== prev.currentTurnIndex;
         const winnerName = st.winnerName ?? 'Winner';
         const loserName = st.loserName ?? 'Loser';
-        const now = Date.now();
         return {
           ...prev,
-          players: prev.players.map((p) => {
-            if (p.id !== loserId) return p;
-            return {
-              ...p,
-              powerUp: null,
-              standoffPenaltyPulls: 0,
-            };
-          }),
+          players: prev.players.map((p) =>
+            p.id === loserId ? { ...p, standoffPenaltyPulls: 0 } : p
+          ),
           currentTurnIndex: targetTurnIndex,
           activeBlockId: null,
           pieceOnHandBlockId: null,
           burningBlock: null,
           standoff: null,
-          turnDurationMs: TURN_DURATION_MS,
+          turnDurationMs: SHOT_CLOCK_TURN_DURATION_MS,
           turnStartedAt: now,
           standoffEndedAt: now,
           pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
-          activeTurnNoPowerUpPickup: true,
+          activeTurnNoPowerUpPickup: false,
+          activeTurnShotClock: true,
           ...(skippedActivatorTurn
             ? {
                 activeTurnLeadBlock: false,
                 activeTurnTungstenBlock: false,
                 activeTurnBurningHand: false,
                 activeTurnInferno: false,
-                activeTurnShotClock: false,
                 activeTurnSpeedrunWager: false,
                 activeTurnSmokeScreen: false,
                 activeTurnZoneCall: null,
@@ -3818,8 +4112,8 @@ export default function App() {
             actorName: winnerName,
             summary:
               st.reason === 'FELL_OFF'
-                ? `${loserName} fell off! Turn skips to ${loserName} — lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
-                : `Won the Standoff! Turn skips to ${loserName} — loses power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+                ? `${loserName} fell off! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`
+                : `Won the Standoff! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`,
             isSuper: false,
             createdAt: now,
           },
@@ -4005,6 +4299,7 @@ export default function App() {
       <Canvas
         shadows
         dpr={[1, 2]}
+        gl={{ stencil: true }}
         camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 320 }}
         onPointerDown={() => soundEngine.unlock()}
       >
@@ -4052,9 +4347,11 @@ export default function App() {
             standoffPosesRef={standoffPosesRef}
             standoffShotsRef={standoffShotsRef}
             standoffHitsRef={standoffHitsRef}
+            standoffElimsRef={standoffElimsRef}
             onSendStandoffPose={(pose) => supabaseMultiplayer.sendStandoffPose(pose)}
             onSendStandoffShot={(shot) => supabaseMultiplayer.sendStandoffShot(shot)}
             onSendStandoffHit={(hit) => supabaseMultiplayer.sendStandoffHit(hit)}
+            onSendStandoffElim={(elim) => supabaseMultiplayer.sendStandoffElim(elim)}
             onStandoffHudUpdate={setStandoffHud}
             onStandoffResolve={handleStandoffResolve}
             onStandoffOutroDone={handleStandoffOutroDone}
@@ -4127,6 +4424,17 @@ export default function App() {
             isLocalMode={mode === 'LOCAL'}
             mouseSensitivity={standoffSensitivity}
             onChangeMouseSensitivity={handleChangeStandoffSensitivity}
+          />
+        )}
+
+      {activeRoomState?.gunJengaReward &&
+        activeRoomState.status === 'PLAYING' && (
+          <GunJengaPostStandoffModal
+            reward={activeRoomState.gunJengaReward}
+            players={activeRoomState.players}
+            myPlayerId={myPlayerId}
+            nowMs={mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now()}
+            onSelectPowerUp={handleSelectGunJengaReward}
           />
         )}
 

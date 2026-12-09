@@ -29,6 +29,7 @@ import {
   getActiveMirageBlocks,
   getHighestOccupiedLayer,
   getSelectableRowCallLayers,
+  GUN_JENGA_STANDOFF_INTERVAL,
   ICE_BLOCK_MAX_TARGETS,
   INITIAL_LAYERS,
   POWER_UP_META,
@@ -273,7 +274,9 @@ export function GameHUD({
     roomState.turnStartedAt,
     roomState.standoffEndedAt ?? 0
   );
-  const turnElapsedMs = Math.max(0, nowMs - effectiveTurnStartedAt);
+  const turnElapsedMs = roomState.gunJengaReward
+    ? 0
+    : Math.max(0, nowMs - effectiveTurnStartedAt);
   const turnRemainingMs = Math.min(
     roomState.turnDurationMs,
     Math.max(0, roomState.turnDurationMs - turnElapsedMs)
@@ -443,6 +446,27 @@ export function GameHUD({
               </div>
             )}
 
+            {roomState.presetMode === 'GUN_JENGA' && (() => {
+              const turnsDone = roomState.gunJengaTurnsSinceStandoff ?? 0;
+              const turnsLeft = Math.max(1, GUN_JENGA_STANDOFF_INTERVAL - turnsDone);
+              const isNext = turnsLeft === 1;
+              return (
+                <div
+                  className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold backdrop-blur-md ${
+                    isNext
+                      ? 'animate-pulse border-rose-400/90 bg-rose-950/90 text-rose-100 shadow-sm shadow-rose-500/35'
+                      : 'border-rose-400/55 bg-rose-950/80 text-rose-100'
+                  }`}
+                >
+                  <span>🔫 GunJenga</span>
+                  <span className="text-rose-400/70">•</span>
+                  <span className="font-bold text-amber-200">
+                    {isNext ? 'Standoff NEXT!' : `Standoff in ${turnsLeft}`}
+                  </span>
+                </div>
+              );
+            })()}
+
             {roomState.presetMode === 'HOT_TOWER' && (
               <div className="flex items-center gap-1.5 rounded-xl border border-red-500/50 bg-red-950/80 px-3 py-1.5 text-xs font-semibold text-red-200 backdrop-blur-md">
                 🔥 Hot Tower
@@ -513,10 +537,18 @@ export function GameHUD({
                   </span>
                   {(player.standoffPenaltyPulls ?? 0) > 0 && !player.eliminated && (
                     <span
-                      title={`Standoff loser penalty: must place ${player.standoffPenaltyPulls} blocks in a row without picking up power-ups`}
+                      title={`Standoff loser penalty: must pull ${player.standoffPenaltyPulls} blocks under a 22.5s Shot Clock`}
                       className="rounded bg-red-600/80 px-1.5 py-0.5 text-[10px] font-black text-white shadow"
                     >
                       🔫 {player.standoffPenaltyPulls}×
+                    </span>
+                  )}
+                  {player.pendingGunJengaPunishment && !player.eliminated && (
+                    <span
+                      title={`Pending GunJenga Punishment on next turn: ${POWER_UP_META[player.pendingGunJengaPunishment].name}`}
+                      className="rounded bg-rose-700/80 px-1.5 py-0.5 text-[10px] font-bold text-rose-100 shadow"
+                    >
+                      🎡 {POWER_UP_META[player.pendingGunJengaPunishment].emoji}
                     </span>
                   )}
                   {isGroupEffort && debuffMeta && (

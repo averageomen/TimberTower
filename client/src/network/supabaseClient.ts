@@ -17,12 +17,14 @@ import {
   ChatMessage,
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
+  applyGunJengaPunishmentToTurn,
   coatTopLayerWithBabyOil,
   coatWholeTowerWithBabyOil,
   CompactBlockTuple,
   computeLawAndOrderAlignment,
   computePerfectAlignment,
   computeStandoffArenaSpawns,
+  computeStandoffFfaSpawns,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -46,6 +48,8 @@ import {
   GROUP_EFFORT_HELPFUL_POWER_UPS,
   GROUP_EFFORT_ROUND_DURATION_MS,
   GROUP_EFFORT_WHEEL_DURATION_MS,
+  GUN_JENGA_STANDOFF_INTERVAL,
+  GUN_JENGA_WHEEL_DURATION_MS,
   HEAVENLY_BLOCK_TURNS,
   ICE_BLOCK_MAX_TARGETS,
   INFERNO_BLOCK_TURNS,
@@ -67,6 +71,7 @@ import {
   Quat,
   RemoteCoopDragPayload,
   rollGroupEffortRound,
+  rollGunJengaPunishments,
   RoomState,
   sanitizeStableBlocks,
   SETTLING_DURATION_MS,
@@ -75,6 +80,7 @@ import {
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
   STANDOFF_PENALTY_PULLS,
+  StandoffElimPayload,
   StandoffHitPayload,
   StandoffPosePayload,
   StandoffShotPayload,
@@ -121,6 +127,7 @@ const CLEAR_TURN_ABILITIES = {
   thisAintMine: null,
   standoff: null,
   standoffEndedAt: null,
+  gunJengaReward: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -138,7 +145,14 @@ const CLEAR_TURN_ABILITIES = {
 
 function getEffectiveSpawnRate(state: RoomState): number {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return 0;
+  if (
+    preset === 'CLASSIC' ||
+    preset === 'HOT_TOWER' ||
+    preset === 'BOUNCE_HOUSE' ||
+    preset === 'GUN_JENGA'
+  ) {
+    return 0;
+  }
   if (preset === 'CUSTOM') {
     const enabled = state.customConfig?.enabledPowerUps ?? [];
     if (enabled.length === 0) return 0;
@@ -163,7 +177,7 @@ function getEffectivePowerUpPool(state: RoomState): readonly PowerUpType[] | und
 function isPowerUpsActiveInRoom(state: RoomState): boolean {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
   if (preset === 'CLASSIC' || preset === 'HOT_TOWER' || preset === 'BOUNCE_HOUSE') return false;
-  if (preset === 'GROUP_EFFORT' || preset === 'SUPER_STACK') return true;
+  if (preset === 'GROUP_EFFORT' || preset === 'SUPER_STACK' || preset === 'GUN_JENGA') return true;
   if (preset === 'CUSTOM') {
     return (state.customConfig?.enabledPowerUps?.length ?? 0) > 0;
   }
@@ -197,6 +211,7 @@ export interface SupabaseRoomCallbacks {
   onStandoffPose?: (payload: StandoffPosePayload) => void;
   onStandoffShot?: (payload: StandoffShotPayload) => void;
   onStandoffHit?: (payload: StandoffHitPayload) => void;
+  onStandoffElim?: (payload: StandoffElimPayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onDramaticBanner?: (banner: DramaticBannerState) => void;
@@ -328,6 +343,7 @@ class SupabaseRoomController {
   private turnTimeoutId: number | null = null;
   private settlingTimeoutId: number | null = null;
   private burnTimeoutId: number | null = null;
+  private gunJengaRewardTimeoutId: number | null = null;
   private disconnectTimers = new Map<string, number>();
   private lastRestoreOrCollapseAt = 0;
   private desiredSettlingPaused: boolean | null = null;
@@ -612,6 +628,10 @@ class SupabaseRoomController {
       window.clearTimeout(this.burnTimeoutId);
       this.burnTimeoutId = null;
     }
+    if (this.gunJengaRewardTimeoutId !== null) {
+      window.clearTimeout(this.gunJengaRewardTimeoutId);
+      this.gunJengaRewardTimeoutId = null;
+    }
     for (const timer of this.disconnectTimers.values()) {
       window.clearTimeout(timer);
     }
@@ -639,11 +659,34 @@ class SupabaseRoomController {
       window.clearTimeout(this.burnTimeoutId);
       this.burnTimeoutId = null;
     }
+    if (this.gunJengaRewardTimeoutId !== null) {
+      window.clearTimeout(this.gunJengaRewardTimeoutId);
+      this.gunJengaRewardTimeoutId = null;
+    }
 
     const isCoord = this.isCoordinator();
     const isGroupEffort = state.presetMode === 'GROUP_EFFORT' && Boolean(state.groupEffort);
     const activePlayer = state.players[state.currentTurnIndex];
     const isActiveTurnPlayer = activePlayer?.id === this.clientId;
+
+    // Schedule GunJenga post-Standoff wheel completion or safety auto-pick on coordinator
+    if (state.status === 'PLAYING' && state.gunJengaReward && isCoord) {
+      const rw = state.gunJengaReward;
+      const serverNowRw = this.getServerNow();
+      if (rw.winnerChosenPowerUp) {
+        const wheelRem = Math.max(0, rw.startedAt + rw.wheelDurationMs - serverNowRw) + 120;
+        this.gunJengaRewardTimeoutId = window.setTimeout(() => {
+          void this.finalizeGunJengaReward();
+        }, wheelRem);
+      } else {
+        // 30s safety fallback in case winner disconnects/AFKs on the reward picker
+        const fallbackRem = Math.max(0, rw.startedAt + 30_000 - serverNowRw);
+        this.gunJengaRewardTimeoutId = window.setTimeout(() => {
+          void this.selectGunJengaReward('EASY_EXTRACT', true);
+        }, fallbackRem);
+      }
+      return;
+    }
 
     // Coordinator runs primary timer; in standard modes active player runs a +650ms backup timer
     if (isGroupEffort) {
@@ -654,7 +697,7 @@ class SupabaseRoomController {
     const backupDelayMs = isCoord ? 0 : 650;
     const serverNow = this.getServerNow();
 
-    if (state.status === 'PLAYING' && !state.standoff) {
+    if (state.status === 'PLAYING' && !state.standoff && !state.gunJengaReward) {
       const effectiveTurnStart = Math.max(state.turnStartedAt, state.standoffEndedAt ?? 0);
       const remaining = Math.max(0, effectiveTurnStart + state.turnDurationMs - serverNow);
       this.turnTimeoutId = window.setTimeout(() => {
@@ -798,6 +841,7 @@ class SupabaseRoomController {
       !this.roomState ||
       this.roomState.status !== 'PLAYING' ||
       Boolean(this.roomState.standoff) ||
+      Boolean(this.roomState.gunJengaReward) ||
       (!this.isCoordinator() && !allowBackup)
     ) {
       return;
@@ -943,29 +987,89 @@ class SupabaseRoomController {
     const nextPlayerObj = this.roomState.players[nextTurnIndex];
     const nextPenaltyPulls = nextPlayerObj?.standoffPenaltyPulls ?? 0;
     const applyStandoffPenaltyNext = nextPenaltyPulls > 0;
-    const nextTurnPlayers = applyStandoffPenaltyNext
-      ? this.roomState.players.map((p, idx) =>
-          idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
-        )
-      : this.roomState.players;
+    const isGunJenga = this.roomState.presetMode === 'GUN_JENGA';
+    const nextGunJengaTurns = isGunJenga
+      ? (this.roomState.gunJengaTurnsSinceStandoff ?? 0) + 1
+      : 0;
+    const activeGunJengaPlayers = isGunJenga
+      ? this.roomState.players.filter((p) => p.connected && !p.eliminated)
+      : [];
+    const triggerGunJengaStandoff =
+      isGunJenga &&
+      nextGunJengaTurns >= GUN_JENGA_STANDOFF_INTERVAL &&
+      activeGunJengaPlayers.length >= 2;
+
+    const pendingPunishment =
+      !triggerGunJengaStandoff && isGunJenga
+        ? nextPlayerObj?.pendingGunJengaPunishment ?? null
+        : null;
+
+    let nextTurnPlayers = this.roomState.players.map((p, idx) => {
+      if (idx !== nextTurnIndex) return p;
+      let changed = false;
+      const copy = { ...p };
+      if (applyStandoffPenaltyNext) {
+        copy.standoffPenaltyPulls = 0;
+        changed = true;
+      }
+      if (pendingPunishment) {
+        copy.pendingGunJengaPunishment = null;
+        changed = true;
+      }
+      return changed ? copy : p;
+    });
+
     const burnStep =
       powerUpsOn || this.roomState.presetMode === 'HOT_TOWER'
         ? advanceBurningBlocksOnTurn(sanitized)
         : { blocks: sanitized, extinguishedCount: 0 };
-    const stableBlocks = powerUpsOn
+    let stableBlocks = powerUpsOn && spawnRate > 0
       ? maybeSpawnMysteryBlock(burnStep.blocks, spawnRate)
       : burnStep.blocks;
+    let nextMirages = getActiveMirageBlocks(this.roomState);
 
-    const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
+    const serverNow = this.getServerNow();
+    const punishmentApplied =
+      pendingPunishment && nextPlayerObj
+        ? applyGunJengaPunishmentToTurn({
+            punishment: pendingPunishment,
+            victimId: nextPlayerObj.id,
+            victimName: nextPlayerObj.name,
+            blocks: stableBlocks,
+            mirageBlocks: nextMirages,
+            nowMs: serverNow,
+          })
+        : null;
+    if (punishmentApplied) {
+      stableBlocks = punishmentApplied.blocks;
+      nextMirages = punishmentApplied.mirageBlocks;
+    }
+
+    const applyLeadNext =
+      (powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock)) ||
+      Boolean(punishmentApplied?.activeTurnLeadBlock);
     const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
-    const applyBurnNext = powerUpsOn && Boolean(this.roomState.nextTurnBurningHand);
+    const applyBurnNext =
+      (powerUpsOn && Boolean(this.roomState.nextTurnBurningHand)) ||
+      Boolean(punishmentApplied?.activeTurnBurningHand);
     const applyInfernoNext = powerUpsOn && Boolean(this.roomState.nextTurnInferno);
-    const applyDoublePullNext = powerUpsOn && Boolean(this.roomState.nextTurnDoublePull);
-    const applySpeedrunNext = powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager);
+    const applyDoublePullNext =
+      (powerUpsOn && Boolean(this.roomState.nextTurnDoublePull)) ||
+      (punishmentApplied?.pullsRemainingThisTurn ?? 1) > 1;
+    const applySpeedrunNext =
+      (powerUpsOn && Boolean(this.roomState.nextTurnSpeedrunWager)) ||
+      Boolean(punishmentApplied?.activeTurnSpeedrunWager);
     const applyShotClockNext =
-      !applySpeedrunNext && powerUpsOn && Boolean(this.roomState.nextTurnShotClock);
-    const applySmokeNext = powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen);
-    const applyZoneCallNext = powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null;
+      !applySpeedrunNext &&
+      ((powerUpsOn && Boolean(this.roomState.nextTurnShotClock)) ||
+        Boolean(punishmentApplied?.activeTurnShotClock));
+    const applySmokeNext =
+      (powerUpsOn && Boolean(this.roomState.nextTurnSmokeScreen)) ||
+      Boolean(punishmentApplied?.activeTurnSmokeScreen);
+    const applyZoneCallNext =
+      (powerUpsOn ? this.roomState.nextTurnZoneCall ?? null : null) ??
+      punishmentApplied?.activeTurnZoneCall ??
+      null;
     const applyRowCallNext =
       powerUpsOn && typeof this.roomState.nextTurnRowCall === 'number'
         ? this.roomState.nextTurnRowCall
@@ -973,17 +1077,50 @@ class SupabaseRoomController {
 
     const prevOil = this.roomState.babyOilPuddle ?? null;
     const nextBabyOil =
-      prevOil && prevOil.turnsRemaining > 1
+      punishmentApplied?.babyOilPuddle ??
+      (prevOil && prevOil.turnsRemaining > 1
         ? { ...prevOil, turnsRemaining: prevOil.turnsRemaining - 1 }
-        : null;
+        : null);
+
+    let gunJengaStandoffState = null;
+    if (triggerGunJengaStandoff) {
+      const { towerTopY, fighters } = computeStandoffFfaSpawns(
+        stableBlocks,
+        activeGunJengaPlayers
+      );
+      const f0 = fighters[0];
+      const f1 = fighters[1];
+      gunJengaStandoffState = {
+        id: Date.now() + Math.floor(Math.random() * 10000),
+        challengerId: f0.playerId,
+        challengerName: f0.playerName,
+        opponentId: f1.playerId,
+        opponentName: f1.playerName,
+        startedAt: serverNow,
+        towerTopY,
+        challengerSpawn: f0.spawn,
+        opponentSpawn: f1.spawn,
+        isFreeForAll: true,
+        fighters,
+        phase: 'INTRO' as const,
+        winnerId: null,
+        winnerName: null,
+        loserId: null,
+        loserName: null,
+        reason: null,
+        endedAt: null,
+      };
+    }
 
     const nextState: RoomState = {
       ...this.roomState,
       players: nextTurnPlayers,
       status: 'PLAYING',
       settlingStartedAt: null,
-      turnStartedAt: this.getServerNow(),
+      turnStartedAt: serverNow,
       standoffEndedAt: null,
+      gunJengaTurnsSinceStandoff: triggerGunJengaStandoff ? 0 : nextGunJengaTurns,
+      standoff: gunJengaStandoffState,
       turnDurationMs: applySpeedrunNext
         ? SPEEDRUN_WAGER_DURATION_MS
         : applyShotClockNext
@@ -992,7 +1129,7 @@ class SupabaseRoomController {
       currentTurnIndex: nextTurnIndex,
       burningBlock: null,
       pullsRemainingThisTurn: Math.max(applyDoublePullNext ? 2 : 1, nextPenaltyPulls),
-      activeTurnNoPowerUpPickup: applyStandoffPenaltyNext,
+      activeTurnNoPowerUpPickup: false,
       activeTurnLeadBlock: applyLeadNext,
       activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
@@ -1007,8 +1144,11 @@ class SupabaseRoomController {
       bouncyCastleArmed: false,
       easyExtractActive: false,
       blinkPlaceArmed: false,
+      mirageBlock: nextMirages[0] ?? null,
+      mirageBlocks: nextMirages,
       mirageHellMist: null,
-      pigeonLanding: null,
+      pigeonLanding: punishmentApplied?.pigeonLanding ?? null,
+      discoFever: punishmentApplied?.discoFever ?? this.roomState.discoFever ?? null,
       babyOilPuddle: nextBabyOil,
       raptureState: null,
       divineIntervention: null,
@@ -1029,10 +1169,25 @@ class SupabaseRoomController {
       nextTurnRowCall: null,
       lastEliminatedPlayerId: null,
       lastEliminatedAt: null,
+      ...(punishmentApplied && pendingPunishment && nextPlayerObj
+        ? {
+            abilityNotice: {
+              id: Date.now() + Math.floor(Math.random() * 10000),
+              powerUp: pendingPunishment,
+              actorName: nextPlayerObj.name,
+              summary: punishmentApplied.summary,
+              isSuper: false,
+              createdAt: serverNow,
+            },
+          }
+        : {}),
       blocks: cloneBlocks(stableBlocks),
       lastStableBlocks: cloneBlocks(stableBlocks),
     };
     const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
+    if (committed && triggerGunJengaStandoff) {
+      soundEngine.playAbility('STANDOFF', true);
+    }
     if (!committed) return;
   }
 
@@ -1242,7 +1397,8 @@ class SupabaseRoomController {
         (prev.towerRestoreVersion !== normalized.towerRestoreVersion &&
           Boolean(normalized.lastEliminatedPlayerId)) ||
         (!prev.activeTurnSpeedrunWager && Boolean(normalized.activeTurnSpeedrunWager)) ||
-        (Boolean(prev.standoff) && !normalized.standoff));
+        (Boolean(prev.standoff) && !normalized.standoff) ||
+        (Boolean(prev.gunJengaReward) && !normalized.gunJengaReward));
 
     if (normalized.status === 'PLAYING') {
       if (normalized.standoffEndedAt && normalized.standoffEndedAt > normalized.turnStartedAt) {
@@ -1591,6 +1747,11 @@ class SupabaseRoomController {
       .on('broadcast', { event: 'standoff:hit' }, ({ payload }) => {
         if (payload) {
           this.callbacks?.onStandoffHit?.(payload as StandoffHitPayload);
+        }
+      })
+      .on('broadcast', { event: 'standoff:elim' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onStandoffElim?.(payload as StandoffElimPayload);
         }
       })
       .on('broadcast', { event: 'coop:grab' }, ({ payload }) => {
@@ -2177,8 +2338,9 @@ class SupabaseRoomController {
       presetMode === 'STANDARD' ||
       presetMode === 'SUPER_STACK' ||
       presetMode === 'GROUP_EFFORT' ||
+      presetMode === 'GUN_JENGA' ||
       (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
-    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const freshBlocks = createInitialBlocks(powerUpsOn && presetMode !== 'GUN_JENGA');
     const nextState: RoomState = {
       ...this.roomState,
       rulesMode: effectiveRulesMode,
@@ -2222,8 +2384,9 @@ class SupabaseRoomController {
       presetMode === 'STANDARD' ||
       presetMode === 'SUPER_STACK' ||
       presetMode === 'GROUP_EFFORT' ||
+      presetMode === 'GUN_JENGA' ||
       (presetMode === 'CUSTOM' && customConfig.enabledPowerUps.length > 0);
-    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const freshBlocks = createInitialBlocks(powerUpsOn && presetMode !== 'GUN_JENGA');
     const nextState: RoomState = {
       ...this.roomState,
       presetMode,
@@ -2263,13 +2426,16 @@ class SupabaseRoomController {
     if (this.roomState.status !== 'WAITING') return;
 
     const isGroupEffort = this.roomState.presetMode === 'GROUP_EFFORT';
-    const powerUpsOn = isGroupEffort || this.roomState.powerUpsEnabled !== false;
-    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const isGunJenga = this.roomState.presetMode === 'GUN_JENGA';
+    const powerUpsOn = isGroupEffort || isGunJenga || this.roomState.powerUpsEnabled !== false;
+    const freshBlocks = createInitialBlocks(powerUpsOn && !isGunJenga);
     const resetPlayers = this.roomState.players.map((p) => ({
       ...p,
       score: 0,
       eliminated: false,
       powerUp: null,
+      standoffPenaltyPulls: 0,
+      pendingGunJengaPunishment: null,
     }));
     const serverNow = this.getServerNow();
 
@@ -2340,6 +2506,8 @@ class SupabaseRoomController {
       gameOverReason: null,
       burningBlock: null,
       groupEffort: null,
+      gunJengaTurnsSinceStandoff: 0,
+      gunJengaReward: null,
       blocks: freshBlocks,
       lastStableBlocks: cloneBlocks(freshBlocks),
       towerRestoreVersion: 1,
@@ -2351,13 +2519,17 @@ class SupabaseRoomController {
     await this.broadcastSystemChat(
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? 'Bounce House started! Every dropped block turns into a bouncy block!'
-        : nextState.presetMode === 'SUPER_STACK'
-          ? 'Super Stack started! Only abilities with Super forms are enabled (1:3 Super chance)!'
-          : nextState.rulesMode === 'ELIMINATION'
-            ? 'Elimination Tower started! Last builder standing wins!'
-            : 'Match started! Pull any block below the top layer.',
+        : nextState.presetMode === 'GUN_JENGA'
+          ? '🔫 GunJenga started! Every 5 turns everyone drops into an all-player Standoff — winner picks a Power-Up, losers spin the Punishment Wheel!'
+          : nextState.presetMode === 'SUPER_STACK'
+            ? 'Super Stack started! Only abilities with Super forms are enabled (1:3 Super chance)!'
+            : nextState.rulesMode === 'ELIMINATION'
+              ? 'Elimination Tower started! Last builder standing wins!'
+              : 'Match started! Pull any block below the top layer.',
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? '🏰'
+        : nextState.presetMode === 'GUN_JENGA'
+          ? '🔫'
         : nextState.presetMode === 'SUPER_STACK'
           ? '⚡'
           : nextState.rulesMode === 'ELIMINATION'
@@ -4813,6 +4985,15 @@ class SupabaseRoomController {
     });
   }
 
+  public sendStandoffElim(payload: StandoffElimPayload): void {
+    if (!this.channel || !this.roomState?.standoff) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'standoff:elim',
+      payload,
+    });
+  }
+
   public async resolveStandoff(
     winnerId: string,
     loserId: string,
@@ -4828,13 +5009,19 @@ class SupabaseRoomController {
     }
     const st = this.roomState.standoff;
     const isParticipant =
-      this.clientId === st.challengerId || this.clientId === st.opponentId;
+      this.clientId === st.challengerId ||
+      this.clientId === st.opponentId ||
+      Boolean(st.fighters?.some((f) => f.playerId === this.clientId));
     if (!isParticipant && !this.isCoordinator()) return;
 
     const winnerName =
-      winnerId === st.challengerId ? st.challengerName : st.opponentName;
+      st.fighters?.find((f) => f.playerId === winnerId)?.playerName ??
+      this.roomState.players.find((p) => p.id === winnerId)?.name ??
+      (winnerId === st.challengerId ? st.challengerName : st.opponentName);
     const loserName =
-      loserId === st.challengerId ? st.challengerName : st.opponentName;
+      st.fighters?.find((f) => f.playerId === loserId)?.playerName ??
+      this.roomState.players.find((p) => p.id === loserId)?.name ??
+      (loserId === st.challengerId ? st.challengerName : st.opponentName);
     const serverNow = this.getServerNow();
     const nextState: RoomState = {
       ...this.roomState,
@@ -4863,8 +5050,9 @@ class SupabaseRoomController {
     }
     const st = this.roomState.standoff;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    // Prefer challenger / active player / coordinator to commit cleanup once
+    // Prefer winner / challenger / active player / coordinator to commit cleanup once
     if (
+      this.clientId !== st.winnerId &&
       this.clientId !== st.challengerId &&
       this.clientId !== active?.id &&
       !this.isCoordinator()
@@ -4872,6 +5060,55 @@ class SupabaseRoomController {
       return;
     }
 
+    const serverNow = this.getServerNow();
+
+    // GunJenga FFA Standoff -> open Winner Power-Up Picker + Losers' Spinning Punishment Wheel!
+    if (st.isFreeForAll) {
+      const winnerId = st.winnerId ?? st.challengerId;
+      const winnerPlayer = this.roomState.players.find((p) => p.id === winnerId);
+      const winnerName = st.winnerName ?? winnerPlayer?.name ?? 'Winner';
+      const fighters =
+        st.fighters && st.fighters.length >= 2
+          ? st.fighters
+          : [
+              { playerId: st.challengerId },
+              { playerId: st.opponentId },
+            ];
+      const loserPunishments = rollGunJengaPunishments(
+        fighters,
+        winnerId,
+        this.roomState.blocks,
+        getActiveMirageBlocks(this.roomState)
+      );
+      const nextPlayers = this.roomState.players.map((p) =>
+        loserPunishments[p.id]
+          ? { ...p, pendingGunJengaPunishment: loserPunishments[p.id] }
+          : p
+      );
+
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        standoff: null,
+        standoffEndedAt: serverNow,
+        turnStartedAt: serverNow,
+        gunJengaReward: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          winnerId,
+          winnerName,
+          winnerCurrentPowerUp: winnerPlayer?.powerUp ?? null,
+          winnerChosenPowerUp: null,
+          loserPunishments,
+          startedAt: serverNow,
+          wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS,
+          wheelSpinNonce: Date.now(),
+        },
+      };
+      await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+      return;
+    }
+
+    // Classic 1v1 Standoff Power-Up -> skip straight to loser's turn with 2 blocks + 22.5s Shot Clock (keep their power-up!)
     const loserId = st.loserId ?? st.opponentId;
     const foundLoserIdx = this.roomState.players.findIndex((p) => p.id === loserId);
     const targetTurnIndex =
@@ -4880,16 +5117,10 @@ class SupabaseRoomController {
     const winnerName = st.winnerName ?? 'Winner';
     const loserName = st.loserName ?? 'Loser';
 
-    const nextPlayers = this.roomState.players.map((p) => {
-      if (p.id !== loserId) return p;
-      return {
-        ...p,
-        powerUp: null,
-        standoffPenaltyPulls: 0,
-      };
-    });
+    const nextPlayers = this.roomState.players.map((p) =>
+      p.id === loserId ? { ...p, standoffPenaltyPulls: 0 } : p
+    );
 
-    const serverNow = this.getServerNow();
     const nextState: RoomState = {
       ...this.roomState,
       players: nextPlayers,
@@ -4898,18 +5129,18 @@ class SupabaseRoomController {
       pieceOnHandBlockId: null,
       burningBlock: null,
       standoff: null,
-      turnDurationMs: TURN_DURATION_MS,
+      turnDurationMs: SHOT_CLOCK_TURN_DURATION_MS,
       turnStartedAt: serverNow,
       standoffEndedAt: serverNow,
       pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
-      activeTurnNoPowerUpPickup: true,
+      activeTurnNoPowerUpPickup: false,
+      activeTurnShotClock: true,
       ...(skippedActivatorTurn
         ? {
             activeTurnLeadBlock: false,
             activeTurnTungstenBlock: false,
             activeTurnBurningHand: false,
             activeTurnInferno: false,
-            activeTurnShotClock: false,
             activeTurnSpeedrunWager: false,
             activeTurnSmokeScreen: false,
             activeTurnZoneCall: null,
@@ -4928,11 +5159,137 @@ class SupabaseRoomController {
         actorName: winnerName,
         summary:
           st.reason === 'FELL_OFF'
-            ? `${loserName} fell off! Turn skips to ${loserName} — lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
-            : `Won the Standoff! Turn skips to ${loserName} — loses power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+            ? `${loserName} fell off! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`
+            : `Won the Standoff! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`,
         isSuper: false,
         createdAt: serverNow,
       },
+    };
+    await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+  }
+
+  public async selectGunJengaReward(
+    powerUp: PowerUpType,
+    allowCoordinatorFallback = false
+  ): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.gunJengaReward) {
+      return;
+    }
+    const rw = this.roomState.gunJengaReward;
+    if (rw.winnerChosenPowerUp) return;
+    if (this.clientId !== rw.winnerId && !(allowCoordinatorFallback && this.isCoordinator())) {
+      return;
+    }
+
+    const serverNow = this.getServerNow();
+    const updatedPlayers = this.roomState.players.map((p) =>
+      p.id === rw.winnerId ? { ...p, powerUp } : p
+    );
+    const wheelAlreadyDone = serverNow >= rw.startedAt + rw.wheelDurationMs;
+
+    if (wheelAlreadyDone) {
+      await this.commitFinalizedGunJengaReward(
+        {
+          ...this.roomState,
+          players: updatedPlayers,
+          gunJengaReward: { ...rw, winnerChosenPowerUp: powerUp },
+        },
+        serverNow
+      );
+      return;
+    }
+
+    const nextState: RoomState = {
+      ...this.roomState,
+      players: updatedPlayers,
+      gunJengaReward: {
+        ...rw,
+        winnerChosenPowerUp: powerUp,
+      },
+    };
+    await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+  }
+
+  public async finalizeGunJengaReward(): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.gunJengaReward) {
+      return;
+    }
+    if (!this.isCoordinator()) return;
+    if (!this.roomState.gunJengaReward.winnerChosenPowerUp) return;
+    await this.commitFinalizedGunJengaReward(this.roomState, this.getServerNow());
+  }
+
+  private async commitFinalizedGunJengaReward(
+    baseState: RoomState,
+    serverNow: number
+  ): Promise<void> {
+    const rw = baseState.gunJengaReward;
+    const activeIdx = baseState.currentTurnIndex;
+    const activePlayer = baseState.players[activeIdx];
+    const pendingPunishment = activePlayer?.pendingGunJengaPunishment ?? null;
+
+    let nextPlayers = baseState.players;
+    let nextBlocks = baseState.blocks;
+    let nextMirages = getActiveMirageBlocks(baseState);
+    let applied: ReturnType<typeof applyGunJengaPunishmentToTurn> | null = null;
+
+    if (pendingPunishment && activePlayer) {
+      nextPlayers = baseState.players.map((p, idx) =>
+        idx === activeIdx ? { ...p, pendingGunJengaPunishment: null } : p
+      );
+      applied = applyGunJengaPunishmentToTurn({
+        punishment: pendingPunishment,
+        victimId: activePlayer.id,
+        victimName: activePlayer.name,
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        nowMs: serverNow,
+      });
+      nextBlocks = applied.blocks;
+      nextMirages = applied.mirageBlocks;
+    }
+
+    const chosenMeta = rw?.winnerChosenPowerUp ? POWER_UP_META[rw.winnerChosenPowerUp] : null;
+    const nextState: RoomState = {
+      ...baseState,
+      players: nextPlayers,
+      gunJengaReward: null,
+      turnStartedAt: serverNow,
+      standoffEndedAt: serverNow,
+      turnDurationMs: applied?.turnDurationMs ?? TURN_DURATION_MS,
+      pullsRemainingThisTurn: applied?.pullsRemainingThisTurn ?? 1,
+      activeTurnBurningHand: Boolean(applied?.activeTurnBurningHand),
+      activeTurnLeadBlock: Boolean(applied?.activeTurnLeadBlock),
+      activeTurnShotClock: Boolean(applied?.activeTurnShotClock),
+      activeTurnSpeedrunWager: Boolean(applied?.activeTurnSpeedrunWager),
+      activeTurnSmokeScreen: Boolean(applied?.activeTurnSmokeScreen),
+      activeTurnZoneCall: applied?.activeTurnZoneCall ?? null,
+      pigeonLanding: applied?.pigeonLanding ?? baseState.pigeonLanding ?? null,
+      discoFever: applied?.discoFever ?? baseState.discoFever ?? null,
+      babyOilPuddle: applied?.babyOilPuddle ?? baseState.babyOilPuddle ?? null,
+      mirageBlock: nextMirages[0] ?? null,
+      mirageBlocks: nextMirages,
+      blocks: cloneBlocks(nextBlocks),
+      lastStableBlocks: cloneBlocks(nextBlocks),
+      abilityNotice: applied && pendingPunishment && activePlayer
+        ? {
+            id: Date.now() + Math.floor(Math.random() * 10000),
+            powerUp: pendingPunishment,
+            actorName: activePlayer.name,
+            summary: applied.summary,
+            isSuper: false,
+            createdAt: serverNow,
+          }
+        : rw && chosenMeta
+          ? {
+              id: Date.now() + Math.floor(Math.random() * 10000),
+              powerUp: rw.winnerChosenPowerUp!,
+              actorName: rw.winnerName,
+              summary: `Won GunJenga Standoff & equipped ${chosenMeta.emoji} ${chosenMeta.name}!`,
+              isSuper: Boolean(chosenMeta.isSuper),
+              createdAt: serverNow,
+            }
+          : baseState.abilityNotice ?? null,
     };
     await this.commitAndBroadcastState(nextState, false, 'PLAYING');
   }
@@ -5254,10 +5611,13 @@ class SupabaseRoomController {
       score: 0,
       eliminated: false,
       powerUp: null,
+      standoffPenaltyPulls: 0,
+      pendingGunJengaPunishment: null,
     }));
     const isGroupEffort = this.roomState.presetMode === 'GROUP_EFFORT';
-    const powerUpsOn = isGroupEffort || this.roomState.powerUpsEnabled !== false;
-    const freshBlocks = createInitialBlocks(powerUpsOn);
+    const isGunJenga = this.roomState.presetMode === 'GUN_JENGA';
+    const powerUpsOn = isGroupEffort || isGunJenga || this.roomState.powerUpsEnabled !== false;
+    const freshBlocks = createInitialBlocks(powerUpsOn && !isGunJenga);
     const serverNow = this.getServerNow();
 
     if (isGroupEffort) {

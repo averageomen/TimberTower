@@ -48,6 +48,7 @@ import {
   RoomStatus,
   ShimWedgeState,
   SmiteEffectState,
+  StandoffElimPayload,
   StandoffHitPayload,
   StandoffHudSnapshot,
   StandoffPosePayload,
@@ -116,9 +117,11 @@ interface JengaTowerProps {
   standoffPosesRef?: React.MutableRefObject<Map<string, StandoffPosePayload>>;
   standoffShotsRef?: React.MutableRefObject<StandoffShotPayload[]>;
   standoffHitsRef?: React.MutableRefObject<StandoffHitPayload[]>;
+  standoffElimsRef?: React.MutableRefObject<StandoffElimPayload[]>;
   onSendStandoffPose?: (pose: StandoffPosePayload) => void;
   onSendStandoffShot?: (shot: StandoffShotPayload) => void;
   onSendStandoffHit?: (hit: StandoffHitPayload) => void;
+  onSendStandoffElim?: (elim: StandoffElimPayload) => void;
   onStandoffHudUpdate?: (snapshot: StandoffHudSnapshot) => void;
   onStandoffResolve?: (
     winnerId: string,
@@ -666,9 +669,11 @@ function TowerPhysicsContent({
   standoffPosesRef,
   standoffShotsRef,
   standoffHitsRef,
+  standoffElimsRef,
   onSendStandoffPose,
   onSendStandoffShot,
   onSendStandoffHit,
+  onSendStandoffElim,
   onStandoffHudUpdate,
   onStandoffResolve,
   onStandoffOutroDone,
@@ -705,15 +710,29 @@ function TowerPhysicsContent({
 }: JengaTowerProps) {
   const { camera, pointer, gl } = useThree();
   const isStandoffActive = Boolean(standoff && status === 'PLAYING');
+  const [standoffSpectating, setStandoffSpectating] = useState(false);
   const isStandoffParticipant = Boolean(
     isStandoffActive &&
       standoff &&
       myPlayerId &&
-      (myPlayerId === standoff.challengerId || myPlayerId === standoff.opponentId)
+      !standoffSpectating &&
+      (myPlayerId === standoff.challengerId ||
+        myPlayerId === standoff.opponentId ||
+        Boolean(standoff.fighters?.some((f) => f.playerId === myPlayerId)))
   );
   const fallbackStandoffPosesRef = useRef<Map<string, StandoffPosePayload>>(new Map());
   const fallbackStandoffShotsRef = useRef<StandoffShotPayload[]>([]);
   const fallbackStandoffHitsRef = useRef<StandoffHitPayload[]>([]);
+  const fallbackStandoffElimsRef = useRef<StandoffElimPayload[]>([]);
+
+  useEffect(() => {
+    if (!isStandoffActive) {
+      setStandoffSpectating(false);
+    } else {
+      setHoveredBlockId(null);
+      onHoverBlock(null);
+    }
+  }, [isStandoffActive, standoff?.id, onHoverBlock]);
   const { world, rapier } = useRapier();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const bodyRefs = useRef<Map<number, RapierRigidBody>>(new Map());
@@ -2176,7 +2195,7 @@ function TowerPhysicsContent({
 
   const handlePointerOver = useCallback(
     (blockId: number, _e: ThreeEvent<PointerEvent>) => {
-      if (dragSessionRef.current) return;
+      if (dragSessionRef.current || isStandoffActive) return;
       const isOffTurnSmite =
         (powerUpTargeting === 'SMITE' || powerUpTargeting === 'SUPER_SMITE') &&
         status === 'PLAYING';
@@ -2205,17 +2224,17 @@ function TowerPhysicsContent({
       soundEngine.playHover(legal, hoverMaterial);
       onHoverBlock(legal ? blockId : null);
     },
-    [blocks, isMyTurn, status, powerUpTargeting, canInteractBlock, stashedBlockId, gl.domElement, onHoverBlock]
+    [blocks, isMyTurn, isStandoffActive, status, powerUpTargeting, canInteractBlock, stashedBlockId, gl.domElement, onHoverBlock]
   );
 
   const handlePointerOut = useCallback(
     (blockId: number) => {
-      if (dragSessionRef.current) return;
+      if (dragSessionRef.current || isStandoffActive) return;
       setHoveredBlockId((prev) => (prev === blockId ? null : prev));
       gl.domElement.style.cursor = 'auto';
       onHoverBlock(null);
     },
-    [gl.domElement, onHoverBlock]
+    [gl.domElement, isStandoffActive, onHoverBlock]
   );
 
   const isGameOverForKarate = status === 'GAME_OVER';
@@ -4644,6 +4663,7 @@ function TowerPhysicsContent({
           key={`standoff-${standoff.id}`}
           standoff={standoff}
           blocks={blocks}
+          liveBlockBodiesRef={bodyRefs}
           myPlayerId={myPlayerId}
           isLocalMode={isLocalMode}
           mouseSensitivity={standoffSensitivity}
@@ -4651,9 +4671,12 @@ function TowerPhysicsContent({
           incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}
           incomingShotsRef={standoffShotsRef ?? fallbackStandoffShotsRef}
           incomingHitsRef={standoffHitsRef ?? fallbackStandoffHitsRef}
+          incomingElimsRef={standoffElimsRef ?? fallbackStandoffElimsRef}
           onSendPose={onSendStandoffPose ?? (() => {})}
           onSendShot={onSendStandoffShot ?? (() => {})}
           onSendHit={onSendStandoffHit ?? (() => {})}
+          onSendElim={onSendStandoffElim ?? (() => {})}
+          onLocalSpectateChange={setStandoffSpectating}
           onHudUpdate={onStandoffHudUpdate ?? (() => {})}
           onStandoffResolve={onStandoffResolve ?? (() => {})}
           onStandoffOutroDone={onStandoffOutroDone ?? (() => {})}
@@ -4792,12 +4815,14 @@ function TowerPhysicsContent({
             }
           }
           const isHovered =
+            !isStandoffActive &&
             status === 'PLAYING' &&
             (isMyTurn ||
               powerUpTargeting === 'SMITE' ||
               powerUpTargeting === 'SUPER_SMITE') &&
             hoveredBlockId === block.id;
           const isIllegalHover =
+            !isStandoffActive &&
             !isTargeting &&
             isHovered &&
             stashedBlockId !== block.id &&
@@ -4910,7 +4935,7 @@ function TowerPhysicsContent({
               )}
               iceSelectIndex={iceSelPos}
               isHovered={isLegalHover}
-              isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}
+              isRemoteHovered={!isStandoffActive && !isMyTurn && remoteHoveredBlockId === block.id}
               isIllegalHover={isIllegalHover}
               isActiveCommitted={
                 activeBlockId === block.id ||

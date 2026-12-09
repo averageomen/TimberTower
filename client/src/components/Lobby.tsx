@@ -250,6 +250,7 @@ type TopGameModeId =
   | 'SUPER_STACK'
   | 'HOT_TOWER'
   | 'BOUNCE_HOUSE'
+  | 'GUN_JENGA'
   | 'CUSTOM'
   | 'ELIMINATION'
   | 'GROUP_EFFORT';
@@ -309,10 +310,17 @@ const GAME_MODE_CARDS: Array<{
     subtitle: 'Co-op turns • Debuff wheel',
     accent: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100',
   },
+  {
+    id: 'GUN_JENGA',
+    title: '🔫 GunJenga',
+    subtitle: 'All-player Standoff every 5 turns • Pick powers / Spin wheel',
+    accent: 'border-rose-400/85 bg-rose-500/20 text-rose-100',
+    fullWidth: true,
+  },
 ];
 
 const ELIMINATION_SUBMODES: Array<{
-  id: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'CUSTOM';
+  id: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'GUN_JENGA' | 'CUSTOM';
   title: string;
   subtitle: string;
   accent: string;
@@ -334,6 +342,12 @@ const ELIMINATION_SUBMODES: Array<{
     title: '⚡ Super Stack',
     subtitle: 'Super-capable only',
     accent: 'border-purple-400/85 bg-purple-500/25 text-purple-100',
+  },
+  {
+    id: 'GUN_JENGA',
+    title: '🔫 GunJenga',
+    subtitle: 'FFA Standoff every 5 turns',
+    accent: 'border-rose-400/85 bg-rose-500/20 text-rose-100',
   },
   {
     id: 'CUSTOM',
@@ -363,8 +377,11 @@ function GameModePanel({
 
   const isElimination = rulesMode === 'ELIMINATION';
   const activeTopMode: TopGameModeId = isElimination ? 'ELIMINATION' : presetMode;
-  const eliminationSubmode: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'CUSTOM' =
-    presetMode === 'CLASSIC' || presetMode === 'SUPER_STACK' || presetMode === 'CUSTOM'
+  const eliminationSubmode: 'CLASSIC' | 'STANDARD' | 'SUPER_STACK' | 'GUN_JENGA' | 'CUSTOM' =
+    presetMode === 'CLASSIC' ||
+    presetMode === 'SUPER_STACK' ||
+    presetMode === 'GUN_JENGA' ||
+    presetMode === 'CUSTOM'
       ? presetMode
       : 'STANDARD';
 
@@ -375,6 +392,7 @@ function GameModePanel({
         presetMode === 'CLASSIC' ||
         presetMode === 'STANDARD' ||
         presetMode === 'SUPER_STACK' ||
+        presetMode === 'GUN_JENGA' ||
         presetMode === 'CUSTOM'
           ? presetMode
           : 'STANDARD';
@@ -505,6 +523,20 @@ function GameModePanel({
               }`}
             />
           </button>
+        </div>
+      )}
+
+      {presetMode === 'GUN_JENGA' && (
+        <div className="rounded-xl border border-rose-400/45 bg-gradient-to-br from-rose-950/55 to-amber-950/30 px-3 py-2.5 text-[11px] text-rose-100/90">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-rose-200">🔫 GunJenga Rules</span>
+            <span className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-100">
+              Every 5 Turns
+            </span>
+          </div>
+          <p className="mt-1 text-[10px] leading-relaxed text-rose-100/80">
+            No mystery power-up blocks spawn on the tower. Every 5 turns, <strong className="text-white">every player</strong> drops into an all-out revolver Standoff! The last survivor picks <strong className="text-amber-200">any power-up</strong> (or upgrades their held ability to <strong className="text-purple-200">SUPER</strong>), while every loser spins the <strong className="text-rose-200">Punishment Wheel</strong>!
+          </p>
         </div>
       )}
 

@@ -8,8 +8,10 @@ interface StandoffHUDProps {
   onChangeMouseSensitivity: (val: number) => void;
 }
 
-/** Dedicated Spectator Broadcast UI showing both fighters' live 150 HP bars & 6-shot Revolver ammo. */
+/** Dedicated Spectator Broadcast UI showing ALL fighters' live 150 HP bars & 6-shot Revolver ammo. */
 function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
+  const fightersList = snapshot.fighters && snapshot.fighters.length > 0 ? snapshot.fighters : null;
+  const isFfa = Boolean(snapshot.isFreeForAll || (fightersList && fightersList.length > 2));
   const leftHpPct = Math.max(0, Math.min(100, (snapshot.myHp / STANDOFF_MAX_HP) * 100));
   const rightHpPct = Math.max(0, Math.min(100, (snapshot.enemyHp / STANDOFF_MAX_HP) * 100));
 
@@ -18,7 +20,13 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
       {/* Top Center: Live Spectator Badge */}
       <div className="fixed left-1/2 top-4 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/60 bg-stone-950/90 px-4 py-1.5 text-xs font-bold text-amber-200 shadow-xl backdrop-blur-md">
         <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
-        <span>👁️ SPECTATING 1v1 STANDOFF</span>
+        <span>
+          {snapshot.myEliminated
+            ? `💀 ELIMINATED • SPECTATING (${snapshot.aliveCount ?? 0} ALIVE)`
+            : isFfa
+              ? `👁️ SPECTATING GUNJENGA STANDOFF (${snapshot.aliveCount ?? fightersList?.length ?? 0} ALIVE)`
+              : '👁️ SPECTATING 1v1 STANDOFF'}
+        </span>
         <span className="text-stone-500">•</span>
         <span className="font-medium text-stone-300">Orbit &amp; zoom freely to watch</span>
       </div>
@@ -30,13 +38,19 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
             <div className="text-xs font-black uppercase tracking-[0.28em] text-cyan-300">
               {snapshot.introStage === 'RIFTS_SPAWN' || snapshot.introStage === 'RIFT_WARP'
                 ? '⚡ RIFTING SOLDIERS IN!'
-                : '🔫 ROOFTOP 1v1 STANDOFF'}
+                : isFfa
+                  ? '🔫 GUNJENGA ALL-OUT STANDOFF'
+                  : '🔫 ROOFTOP 1v1 STANDOFF'}
             </div>
             <div className="mt-1 text-2xl font-black text-white">
-              {snapshot.myName} vs {snapshot.enemyName}
+              {isFfa
+                ? `${snapshot.totalFighters ?? fightersList?.length ?? 0}-Player Free-For-All!`
+                : `${snapshot.myName} vs ${snapshot.enemyName}`}
             </div>
             <div className="mt-1 text-xs text-stone-300">
-              6-Shot Revolvers • Tower anchored — loser loses their power-up &amp; places 5 blocks in a row!
+              {isFfa
+                ? 'Last player standing picks a Power-Up (or Super Upgrade) • Losers spin the Punishment Wheel!'
+                : '6-Shot Revolvers • Tower anchored — loser pulls 2 blocks under a 22.5s Shot Clock!'}
             </div>
           </div>
         </div>
@@ -66,71 +80,140 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
         </div>
       )}
 
-      {/* Bottom Center: Dedicated Dual-Fighter Spectator HP & Revolver Panel */}
+      {/* Bottom Center: Dedicated Multi-Fighter or Dual-Fighter Spectator HP & Revolver Panel */}
       {snapshot.phase !== 'OUTRO' && (
-        <div className="fixed bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-4 rounded-2xl border border-stone-700/80 bg-stone-950/92 px-5 py-3.5 shadow-2xl backdrop-blur-md">
-          {/* Fighter 1 (Emerald Tactical) */}
-          <div className="w-52">
-            <div className="flex items-baseline justify-between gap-2">
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_#4ade80]" />
-                <span className="truncate text-xs font-extrabold text-emerald-200">
-                  {snapshot.myName}
+        isFfa && fightersList ? (
+          <div className="fixed bottom-5 left-1/2 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-stone-700/80 bg-stone-950/92 px-4 py-3 shadow-2xl backdrop-blur-md">
+            {fightersList.map((f) => {
+              const hpPct = Math.max(0, Math.min(100, (f.hp / STANDOFF_MAX_HP) * 100));
+              return (
+                <div
+                  key={f.playerId}
+                  className={`w-44 rounded-xl border px-3 py-2 transition ${
+                    f.eliminated
+                      ? 'border-stone-800 bg-stone-900/55 opacity-55'
+                      : 'border-stone-700/80 bg-stone-900/90'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 truncate">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: f.eliminated ? '#57534e' : f.color,
+                          boxShadow: f.eliminated ? 'none' : `0 0 8px ${f.color}`,
+                        }}
+                      />
+                      <span className="truncate text-[11px] font-extrabold text-stone-100">
+                        {f.name}
+                        {f.isMe ? ' (You)' : ''}
+                      </span>
+                    </div>
+                    {f.eliminated ? (
+                      <span className="text-[10px] font-black uppercase tracking-wider text-red-400">
+                        💀 OUT
+                      </span>
+                    ) : (
+                      <span className="font-mono text-xs font-black text-white">
+                        {f.hp}
+                        <span className="text-[9px] font-semibold text-stone-400">
+                          /{STANDOFF_MAX_HP}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-stone-800">
+                    <div
+                      className="h-full rounded-full transition-all duration-75"
+                      style={{
+                        width: `${f.eliminated ? 0 : hpPct}%`,
+                        backgroundColor: f.color,
+                      }}
+                    />
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[9.5px] font-semibold text-stone-400">
+                    <span>
+                      {f.eliminated
+                        ? 'Eliminated'
+                        : f.reloading
+                          ? '🔄 Reloading...'
+                          : '🔫 Revolver'}
+                    </span>
+                    {!f.eliminated && (
+                      <span className="font-mono text-stone-300">
+                        {f.ammo}/{snapshot.maxAmmo}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="fixed bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-4 rounded-2xl border border-stone-700/80 bg-stone-950/92 px-5 py-3.5 shadow-2xl backdrop-blur-md">
+            {/* Fighter 1 (Emerald Tactical) */}
+            <div className="w-52">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_#4ade80]" />
+                  <span className="truncate text-xs font-extrabold text-emerald-200">
+                    {snapshot.myName}
+                  </span>
+                </div>
+                <span className="font-mono text-sm font-black text-white">
+                  {snapshot.myHp}
+                  <span className="text-[10px] font-semibold text-stone-400">/{STANDOFF_MAX_HP}</span>
                 </span>
               </div>
-              <span className="font-mono text-sm font-black text-white">
-                {snapshot.myHp}
-                <span className="text-[10px] font-semibold text-stone-400">/{STANDOFF_MAX_HP}</span>
-              </span>
-            </div>
-            <div className="mt-1.5 h-3 w-full overflow-hidden rounded-full bg-stone-800">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-lime-400 transition-all duration-75"
-                style={{ width: `${leftHpPct}%` }}
-              />
-            </div>
-            <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-stone-400">
-              <span>{snapshot.reloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
-              <span className="font-mono text-stone-300">
-                {snapshot.ammo}/{snapshot.maxAmmo}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-col items-center px-1">
-            <span className="rounded-lg bg-gradient-to-b from-amber-400 to-orange-500 px-2.5 py-1 text-xs font-black tracking-widest text-stone-950 shadow">
-              VS
-            </span>
-          </div>
-
-          {/* Fighter 2 (Crimson Tactical) */}
-          <div className="w-52">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="font-mono text-sm font-black text-white">
-                {snapshot.enemyHp}
-                <span className="text-[10px] font-semibold text-stone-400">/{STANDOFF_MAX_HP}</span>
-              </span>
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="truncate text-xs font-extrabold text-red-200">
-                  {snapshot.enemyName}
+              <div className="mt-1.5 h-3 w-full overflow-hidden rounded-full bg-stone-800">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-lime-400 transition-all duration-75"
+                  style={{ width: `${leftHpPct}%` }}
+                />
+              </div>
+              <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-stone-400">
+                <span>{snapshot.reloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
+                <span className="font-mono text-stone-300">
+                  {snapshot.ammo}/{snapshot.maxAmmo}
                 </span>
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]" />
               </div>
             </div>
-            <div className="mt-1.5 h-3 w-full overflow-hidden rounded-full bg-stone-800">
-              <div
-                className="ml-auto h-full rounded-full bg-gradient-to-l from-red-500 to-orange-400 transition-all duration-75"
-                style={{ width: `${rightHpPct}%` }}
-              />
-            </div>
-            <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-stone-400">
-              <span className="font-mono text-stone-300">
-                {snapshot.enemyAmmo}/{snapshot.maxAmmo}
+
+            <div className="flex flex-col items-center px-1">
+              <span className="rounded-lg bg-gradient-to-b from-amber-400 to-orange-500 px-2.5 py-1 text-xs font-black tracking-widest text-stone-950 shadow">
+                VS
               </span>
-              <span>{snapshot.enemyReloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
+            </div>
+
+            {/* Fighter 2 (Crimson Tactical) */}
+            <div className="w-52">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-mono text-sm font-black text-white">
+                  {snapshot.enemyHp}
+                  <span className="text-[10px] font-semibold text-stone-400">/{STANDOFF_MAX_HP}</span>
+                </span>
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="truncate text-xs font-extrabold text-red-200">
+                    {snapshot.enemyName}
+                  </span>
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]" />
+                </div>
+              </div>
+              <div className="mt-1.5 h-3 w-full overflow-hidden rounded-full bg-stone-800">
+                <div
+                  className="ml-auto h-full rounded-full bg-gradient-to-l from-red-500 to-orange-400 transition-all duration-75"
+                  style={{ width: `${rightHpPct}%` }}
+                />
+              </div>
+              <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-stone-400">
+                <span className="font-mono text-stone-300">
+                  {snapshot.enemyAmmo}/{snapshot.maxAmmo}
+                </span>
+                <span>{snapshot.enemyReloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
+              </div>
             </div>
           </div>
-        </div>
+        )
       )}
 
       {/* Outro Victory Banner */}
@@ -140,16 +223,26 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
             <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
               {snapshot.reason === 'FELL_OFF'
                 ? '💀 FELL OFF THE TOWER!'
-                : '🏆 STANDOFF COMPLETE!'}
+                : isFfa
+                  ? '👑 LAST SOLDIER STANDING!'
+                  : '🏆 STANDOFF COMPLETE!'}
             </div>
             <div className="mt-1 text-3xl font-black text-white">
               {snapshot.winnerName} Wins!
             </div>
-            {snapshot.loserName && (
-              <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their power-up &amp; must place{' '}
-                <span className="font-black text-amber-300">5 blocks in a row</span> (no power-ups)!
+            {isFfa ? (
+              <div className="mt-1.5 max-w-md text-xs font-semibold text-amber-200">
+                <span className="font-black text-white">{snapshot.winnerName}</span> gets to pick a Power-Up — all losers spin the{' '}
+                <span className="font-black text-rose-300">Punishment Wheel</span>!
               </div>
+            ) : (
+              snapshot.loserName && (
+                <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
+                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — must pull{' '}
+                  <span className="font-black text-amber-300">2 blocks</span> under a{' '}
+                  <span className="font-black text-amber-300">22.5s Shot Clock</span>!
+                </div>
+              )
             )}
           </div>
         </div>
@@ -208,14 +301,26 @@ export function StandoffHUD({
       {/* Top Center: Compact Duel Match Pill */}
       <div className="fixed left-1/2 top-4 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-amber-400/55 bg-stone-950/90 px-4 py-1.5 shadow-xl backdrop-blur-md">
         <span className="rounded bg-gradient-to-r from-amber-500 to-red-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-stone-950">
-          🔫 STANDOFF
+          {snapshot.isFreeForAll ? '🔫 GUNJENGA FFA' : '🔫 STANDOFF'}
         </span>
-        <span className="text-xs font-extrabold text-emerald-300">{snapshot.myName}</span>
-        <span className="text-[10px] font-black text-stone-500">VS</span>
-        <span className="text-xs font-extrabold text-red-300">
-          {snapshot.enemyName}
-          {isLocalMode ? ' (Bot)' : ''}
-        </span>
+        {snapshot.isFreeForAll ? (
+          <>
+            <span className="text-xs font-extrabold text-amber-200">
+              👥 {snapshot.aliveCount ?? 0} / {snapshot.totalFighters ?? 0} Alive
+            </span>
+            <span className="text-stone-600">•</span>
+            <span className="text-[11px] font-semibold text-stone-300">Last Standing Wins!</span>
+          </>
+        ) : (
+          <>
+            <span className="text-xs font-extrabold text-emerald-300">{snapshot.myName}</span>
+            <span className="text-[10px] font-black text-stone-500">VS</span>
+            <span className="text-xs font-extrabold text-red-300">
+              {snapshot.enemyName}
+              {isLocalMode ? ' (Bot)' : ''}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Cinematic Intro Stage Banner */}
@@ -227,15 +332,19 @@ export function StandoffHUD({
                 ? '⚡ ENTERING RIFT...'
                 : snapshot.introStage === 'RIFTS_SPAWN'
                   ? '⚡ RIFTS OPENING ON TOWER!'
-                  : '🔫 ROOFTOP 1v1 STANDOFF'}
+                  : snapshot.isFreeForAll
+                    ? '🔫 GUNJENGA ALL-PLAYER STANDOFF'
+                    : '🔫 ROOFTOP 1v1 STANDOFF'}
             </div>
             <div className="mt-1 text-2xl font-black text-white">
               {snapshot.introStage === 'RIFT_WARP'
                 ? 'WARPING TO SOLDIER!'
-                : '6-SHOT REVOLVER SHOWDOWN'}
+                : snapshot.isFreeForAll
+                  ? `${snapshot.totalFighters ?? 2}-PLAYER REVOLVER FREE-FOR-ALL`
+                  : '6-SHOT REVOLVER SHOWDOWN'}
             </div>
             <div className="mt-1 text-xs text-stone-300">
-              Tower anchored • 25 Body / 42 Headshot • Don&apos;t fall off!
+              Tower anchored • 25 Body / 42 Headshot • Enemies glow through blocks!
             </div>
           </div>
         </div>
@@ -437,16 +546,26 @@ export function StandoffHUD({
             <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
               {snapshot.reason === 'FELL_OFF'
                 ? '💀 FELL OFF THE TOWER!'
-                : '🏆 STANDOFF COMPLETE!'}
+                : snapshot.isFreeForAll
+                  ? '👑 LAST SOLDIER STANDING!'
+                  : '🏆 STANDOFF COMPLETE!'}
             </div>
             <div className="mt-1 text-3xl font-black text-white">
               {snapshot.winnerName} Wins!
             </div>
-            {snapshot.loserName && (
-              <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their power-up &amp; must place{' '}
-                <span className="font-black text-amber-300">5 blocks in a row</span> (no power-ups)!
+            {snapshot.isFreeForAll ? (
+              <div className="mt-1.5 max-w-md text-xs font-semibold text-amber-200">
+                <span className="font-black text-white">{snapshot.winnerName}</span> gets to pick a Power-Up — all losers spin the{' '}
+                <span className="font-black text-rose-300">Punishment Wheel</span>!
               </div>
+            ) : (
+              snapshot.loserName && (
+                <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
+                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — must pull{' '}
+                  <span className="font-black text-amber-300">2 blocks</span> under a{' '}
+                  <span className="font-black text-amber-300">22.5s Shot Clock</span>!
+                </div>
+              )
             )}
           </div>
         </div>

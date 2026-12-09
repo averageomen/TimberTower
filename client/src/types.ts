@@ -17,7 +17,49 @@ export type GamePresetMode =
   | 'HOT_TOWER'
   | 'BOUNCE_HOUSE'
   | 'GROUP_EFFORT'
+  | 'GUN_JENGA'
   | 'CUSTOM';
+
+export type GunJengaPunishment =
+  | 'BURNING_HAND'
+  | 'LEAD_BLOCK'
+  | 'DOUBLE_PULL'
+  | 'SHOT_CLOCK'
+  | 'SMOKE_SCREEN'
+  | 'ZONE_CALL'
+  | 'SPEEDRUN_WAGER'
+  | 'PIGEON_LANDING'
+  | 'DISCO_FEVER'
+  | 'BABY_OIL'
+  | 'ICE_BLOCK'
+  | 'MIRAGE_BLOCK';
+
+export const GUN_JENGA_PUNISHMENTS: readonly GunJengaPunishment[] = [
+  'BURNING_HAND',
+  'LEAD_BLOCK',
+  'DOUBLE_PULL',
+  'SHOT_CLOCK',
+  'SMOKE_SCREEN',
+  'ZONE_CALL',
+  'SPEEDRUN_WAGER',
+  'PIGEON_LANDING',
+  'DISCO_FEVER',
+  'BABY_OIL',
+  'ICE_BLOCK',
+  'MIRAGE_BLOCK',
+];
+
+export interface GunJengaRewardState {
+  id: number;
+  winnerId: string;
+  winnerName: string;
+  winnerCurrentPowerUp: PowerUpType | null;
+  winnerChosenPowerUp: PowerUpType | null;
+  loserPunishments: Record<string, GunJengaPunishment>;
+  startedAt: number;
+  wheelDurationMs: number;
+  wheelSpinNonce: number;
+}
 
 export type GroupEffortDebuff =
   | 'ICE_BLOCK'
@@ -226,6 +268,15 @@ export interface ThisAintMineState {
   durationMs: number;
 }
 
+export interface StandoffFighter {
+  playerId: string;
+  playerName: string;
+  spawn: Vec3;
+  color: string;
+  helmetColor: string;
+  xrayColor: string;
+}
+
 export interface StandoffState {
   id: number;
   challengerId: string;
@@ -236,6 +287,10 @@ export interface StandoffState {
   towerTopY: number;
   challengerSpawn: Vec3;
   opponentSpawn: Vec3;
+  /** True during GunJenga all-player free-for-all Standoffs. */
+  isFreeForAll?: boolean;
+  /** All participating fighters (2 for 1v1, N for GunJenga FFA). */
+  fighters?: StandoffFighter[];
   phase: 'INTRO' | 'ACTIVE' | 'OUTRO';
   winnerId?: string | null;
   winnerName?: string | null;
@@ -256,6 +311,8 @@ export interface StandoffPosePayload {
   reloading: boolean;
   walking: boolean;
   crouching: boolean;
+  eliminated?: boolean;
+  eliminatedReason?: 'ELIMINATED' | 'FELL_OFF' | null;
   ts: number;
 }
 
@@ -281,6 +338,25 @@ export interface StandoffHitPayload {
   ts: number;
 }
 
+export interface StandoffElimPayload {
+  standoffId: number;
+  playerId: string;
+  killerId: string | null;
+  reason: 'ELIMINATED' | 'FELL_OFF';
+  ts: number;
+}
+
+export interface StandoffFighterHudInfo {
+  playerId: string;
+  name: string;
+  hp: number;
+  ammo: number;
+  reloading: boolean;
+  eliminated: boolean;
+  color: string;
+  isMe: boolean;
+}
+
 export interface StandoffHudSnapshot {
   myHp: number;
   enemyHp: number;
@@ -302,6 +378,11 @@ export interface StandoffHudSnapshot {
   countdownSec?: number;
   fightFlash?: boolean;
   isParticipant: boolean;
+  isFreeForAll?: boolean;
+  myEliminated?: boolean;
+  aliveCount?: number;
+  totalFighters?: number;
+  fighters?: StandoffFighterHudInfo[];
   winnerName?: string | null;
   loserName?: string | null;
   reason?: 'ELIMINATED' | 'FELL_OFF' | null;
@@ -432,7 +513,7 @@ export function createDefaultCustomConfig(): CustomGameConfig {
 
 export function isSuperPowerUpsEnabledInRoom(state: RoomState): boolean {
   const preset = state.presetMode ?? (state.powerUpsEnabled === false ? 'CLASSIC' : 'STANDARD');
-  if (preset === 'SUPER_STACK') return true;
+  if (preset === 'SUPER_STACK' || preset === 'GUN_JENGA') return true;
   if (preset === 'CUSTOM') {
     return state.customConfig?.superPowerUpsEnabled !== false;
   }
@@ -688,7 +769,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🔫',
     iconPath: './icons/standoff.png',
     description:
-      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on top of the anchored tower! Turn skips straight to the loser, who loses their power-up & must place 5 blocks in a row (no power-ups)!',
+      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on the anchored tower! Turn skips straight to the loser, who must pull 2 blocks under a 22.5s Shot Clock!',
     requiresTarget: false,
   },
   SUPER_SMITE: {
@@ -824,6 +905,7 @@ export interface Player {
   eliminated?: boolean;
   powerUp?: PowerUpType | null;
   standoffPenaltyPulls?: number;
+  pendingGunJengaPunishment?: GunJengaPunishment | null;
   clientVersion?: string;
 }
 
@@ -907,6 +989,10 @@ export interface RoomState {
   standoff?: StandoffState | null;
   /** Timestamp when the most recent Standoff finished on this turn (guarantees a fresh full turn timer). */
   standoffEndedAt?: number | null;
+  /** GunJenga mode: completed turns since last all-player FFA Standoff (triggers every 5 turns). */
+  gunJengaTurnsSinceStandoff?: number;
+  /** GunJenga mode: post-Standoff reward picker (winner) + punishment wheel spin (losers). */
+  gunJengaReward?: GunJengaRewardState | null;
   dramaticBanner?: DramaticBannerState | null;
   abilityNotice?: AbilityNoticeState | null;
   superPullNotice?: SuperPullNoticeState | null;
@@ -985,7 +1071,9 @@ export const STANDOFF_RELOAD_MS = 3_000;
 export const STANDOFF_INTRO_MS = 4_400;
 export const STANDOFF_COUNTDOWN_MS = 3_000;
 export const STANDOFF_OUTRO_MS = 2_200;
-export const STANDOFF_PENALTY_PULLS = 5;
+export const STANDOFF_PENALTY_PULLS = 2;
+export const GUN_JENGA_STANDOFF_INTERVAL = 5;
+export const GUN_JENGA_WHEEL_DURATION_MS = 3_800;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -1001,6 +1089,7 @@ export function getActiveBlockingAbilityLabel(
     return POWER_UP_META.DISCO_FEVER.name;
   }
   if (state.standoff) return POWER_UP_META.STANDOFF.name;
+  if (state.gunJengaReward) return 'GunJenga Rewards';
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
   if (state.karateSmash && state.status === 'PLAYING') return POWER_UP_META.KARATE_FLICK.name;
@@ -2388,4 +2477,263 @@ export function computeStandoffArenaSpawns(
     challengerSpawn,
     opponentSpawn,
   };
+}
+
+export const STANDOFF_FIGHTER_PALETTE: ReadonlyArray<{
+  color: string;
+  helmetColor: string;
+  xrayColor: string;
+}> = [
+  { color: '#22c55e', helmetColor: '#166534', xrayColor: '#22ffa8' }, // Emerald
+  { color: '#ef4444', helmetColor: '#991b1b', xrayColor: '#ff2e55' }, // Crimson
+  { color: '#38bdf8', helmetColor: '#075985', xrayColor: '#38e8ff' }, // Sky Cyan
+  { color: '#f59e0b', helmetColor: '#92400e', xrayColor: '#ffd43b' }, // Amber Gold
+  { color: '#a855f7', helmetColor: '#581c87', xrayColor: '#d96bff' }, // Violet
+  { color: '#ec4899', helmetColor: '#831843', xrayColor: '#ff5eb8' }, // Hot Pink
+  { color: '#84cc16', helmetColor: '#3f6212', xrayColor: '#b4ff39' }, // Lime
+  { color: '#f97316', helmetColor: '#9a3412', xrayColor: '#ff8533' }, // Blaze Orange
+];
+
+/**
+ * Computes evenly distributed solid spawn coordinates around the top of the current Jenga tower
+ * for an all-player GunJenga Free-For-All Standoff (2 to N players).
+ */
+export function computeStandoffFfaSpawns(
+  blocks: readonly BlockState[],
+  players: readonly Pick<Player, 'id' | 'name'>[]
+): { towerTopY: number; fighters: StandoffFighter[] } {
+  const active = blocks.filter((b) => !b.isRemoved);
+  const { highestLayer } = getHighestOccupiedLayer(active);
+  const topBlocks = active.filter((b) => b.layer >= Math.max(0, highestLayer - 2));
+  let maxTopY = (highestLayer + 1) * BLOCK_HEIGHT;
+  for (const b of topBlocks) {
+    const ty = b.position[1] + BLOCK_HEIGHT / 2;
+    if (ty > maxTopY) maxTopY = ty;
+  }
+
+  const count = Math.max(1, players.length);
+  const fighters: StandoffFighter[] = players.map((p, idx) => {
+    const palette = STANDOFF_FIGHTER_PALETTE[idx % STANDOFF_FIGHTER_PALETTE.length];
+    const baseAngle = (idx / count) * Math.PI * 2;
+    const candidateRadii = [1.75, 1.45, 1.1, 0.75, 0.35];
+    const angleOffsets = [0, 0.25, -0.25, 0.55, -0.55];
+    let spawn: Vec3 | null = null;
+
+    for (const r of candidateRadii) {
+      for (const aOff of angleOffsets) {
+        const ang = baseAngle + aOff;
+        const cx = Math.cos(ang) * r;
+        const cz = Math.sin(ang) * r;
+        const y = sampleStandoffTowerFloorY(cx, cz, maxTopY + 1, topBlocks, 0.02, 2.5);
+        if (Number.isFinite(y)) {
+          spawn = [cx, y, cz];
+          break;
+        }
+      }
+      if (spawn) break;
+    }
+
+    if (!spawn) {
+      const fb = topBlocks[idx % Math.max(1, topBlocks.length)];
+      spawn = fb
+        ? [fb.position[0], fb.position[1] + BLOCK_HEIGHT / 2, fb.position[2]]
+        : [Math.cos(baseAngle) * 1.2, maxTopY, Math.sin(baseAngle) * 1.2];
+    }
+
+    return {
+      playerId: p.id,
+      playerName: p.name,
+      spawn,
+      color: palette.color,
+      helmetColor: palette.helmetColor,
+      xrayColor: palette.xrayColor,
+    };
+  });
+
+  return { towerTopY: maxTopY, fighters };
+}
+
+/** Rolls a random punishment from GUN_JENGA_PUNISHMENTS for every losing player in a GunJenga Standoff. */
+export function rollGunJengaPunishments(
+  fighters: readonly Pick<StandoffFighter, 'playerId'>[],
+  winnerId: string,
+  blocks: readonly BlockState[],
+  existingMirages: readonly MirageBlockState[]
+): Record<string, GunJengaPunishment> {
+  const canSpawnMirage = Boolean(findEmptyGapSlot([...blocks], [...existingMirages]));
+  const pool: GunJengaPunishment[] = canSpawnMirage
+    ? [...GUN_JENGA_PUNISHMENTS]
+    : GUN_JENGA_PUNISHMENTS.filter((p) => p !== 'MIRAGE_BLOCK');
+  const result: Record<string, GunJengaPunishment> = {};
+  for (const f of fighters) {
+    if (f.playerId === winnerId) continue;
+    result[f.playerId] = pool[Math.floor(Math.random() * pool.length)];
+  }
+  return result;
+}
+
+/**
+ * Applies a losing player's spun GunJenga Punishment immediately at the start of their turn.
+ */
+export function applyGunJengaPunishmentToTurn(params: {
+  punishment: GunJengaPunishment;
+  victimId: string;
+  victimName: string;
+  blocks: readonly BlockState[];
+  mirageBlocks: readonly MirageBlockState[];
+  nowMs: number;
+}): {
+  blocks: BlockState[];
+  mirageBlocks: MirageBlockState[];
+  turnDurationMs?: number;
+  pullsRemainingThisTurn?: number;
+  activeTurnBurningHand?: boolean;
+  activeTurnLeadBlock?: boolean;
+  activeTurnShotClock?: boolean;
+  activeTurnSpeedrunWager?: boolean;
+  activeTurnSmokeScreen?: boolean;
+  activeTurnZoneCall?: ZoneCallTarget | null;
+  pigeonLanding?: PigeonLandingState | null;
+  discoFever?: DiscoFeverState | null;
+  babyOilPuddle?: BabyOilPuddleState | null;
+  summary: string;
+} {
+  const { punishment, victimId, victimName, nowMs } = params;
+  let nextBlocks = params.blocks.map((b) => ({ ...b }));
+  const nextMirages = params.mirageBlocks.map((m) => ({ ...m }));
+
+  switch (punishment) {
+    case 'BURNING_HAND':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnBurningHand: true,
+        summary: `🔥 Punishment Wheel: ${victimName}'s pulled block ignites (10s to place)!`,
+      };
+    case 'LEAD_BLOCK':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnLeadBlock: true,
+        summary: `⚓ Punishment Wheel: ${victimName}'s pulled block is 3× heavy Lead!`,
+      };
+    case 'DOUBLE_PULL':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        pullsRemainingThisTurn: 2,
+        summary: `✌️ Punishment Wheel: ${victimName} must pull & stack 2 blocks!`,
+      };
+    case 'SHOT_CLOCK':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnShotClock: true,
+        turnDurationMs: SHOT_CLOCK_TURN_DURATION_MS,
+        summary: `⏱️ Punishment Wheel: ${victimName}'s turn clock is halved to 22.5s!`,
+      };
+    case 'SMOKE_SCREEN':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnSmokeScreen: true,
+        summary: `🌫️ Punishment Wheel: Smoke Screen hides the lower tower for ${victimName}!`,
+      };
+    case 'ZONE_CALL': {
+      const zones: ZoneCallTarget[] = ['BOTTOM', 'MIDDLE', 'TOP'];
+      const picked = zones[Math.floor(Math.random() * zones.length)];
+      const label = picked === 'BOTTOM' ? 'Bottom' : picked === 'MIDDLE' ? 'Middle' : 'Top';
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnZoneCall: picked,
+        summary: `🎯 Punishment Wheel: ${victimName} must pull from the ${label} third!`,
+      };
+    }
+    case 'SPEEDRUN_WAGER':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        activeTurnSpeedrunWager: true,
+        turnDurationMs: SPEEDRUN_WAGER_DURATION_MS,
+        summary: `⚡ Punishment Wheel: ${victimName} only has 6 seconds on the clock!`,
+      };
+    case 'PIGEON_LANDING':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        pigeonLanding: {
+          id: nowMs + Math.floor(Math.random() * 1000),
+          cornerIndex: Math.floor(Math.random() * 4),
+          spawnedAt: nowMs,
+          ownerId: victimId,
+          turnsRemaining: 1,
+        },
+        summary: `🕊️ Punishment Wheel: A plump pigeon swooped onto the tower for ${victimName}'s turn!`,
+      };
+    case 'DISCO_FEVER':
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        discoFever: {
+          startedAt: nowMs,
+          durationMs: DISCO_FEVER_DURATION_MS,
+          triggeredBy: 'Punishment Wheel',
+        },
+        summary: `🪩 Punishment Wheel: Disco Fever bounces the table for ${victimName}'s turn!`,
+      };
+    case 'BABY_OIL':
+      nextBlocks = coatTopLayerWithBabyOil(nextBlocks, BABY_OIL_ROUNDS);
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        babyOilPuddle: {
+          id: nowMs + Math.floor(Math.random() * 1000),
+          spawnedAt: nowMs,
+          triggeredBy: 'Punishment Wheel',
+          turnsRemaining: BABY_OIL_ROUNDS,
+          roundsTotal: BABY_OIL_ROUNDS,
+        },
+        summary: `🛢️ Punishment Wheel: Baby Oil coated the top layer for ${victimName}'s turn!`,
+      };
+    case 'ICE_BLOCK': {
+      const candidates = nextBlocks.filter(
+        (b) =>
+          !b.isRemoved &&
+          !b.effect &&
+          !b.isGlued &&
+          (b.heavenlyTurnsRemaining ?? 0) <= 0
+      );
+      const shuffled = [...candidates].sort(() => Math.random() - 0.5);
+      const chosenIds = new Set(shuffled.slice(0, ICE_BLOCK_MAX_TARGETS).map((b) => b.id));
+      nextBlocks = nextBlocks.map((b) =>
+        chosenIds.has(b.id)
+          ? { ...b, effect: 'ICE' as const, burnTurnsRemaining: null, hasMysteryPowerUp: false }
+          : b
+      );
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        summary: `🧊 Punishment Wheel: Froze ${chosenIds.size} blocks slippery on ${victimName}'s turn!`,
+      };
+    }
+    case 'MIRAGE_BLOCK': {
+      const gap = findEmptyGapSlot(nextBlocks, nextMirages);
+      if (gap) {
+        nextMirages.push({
+          id: nowMs * 10 + nextMirages.length + Math.floor(Math.random() * 1000),
+          layer: gap.layer,
+          slot: gap.slot,
+          position: gap.position,
+          quaternion: gap.quaternion,
+          ownerId: victimId,
+        });
+      }
+      return {
+        blocks: nextBlocks,
+        mirageBlocks: nextMirages,
+        summary: `👻 Punishment Wheel: Hid a fake trap Mirage Block in the tower for ${victimName}!`,
+      };
+    }
+  }
 }
