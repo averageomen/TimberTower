@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('jengaUpdater', {
   checkForUpdate: () => ipcRenderer.invoke('updater:check'),
   findVersionRelease: (targetVersion) => ipcRenderer.invoke('updater:find-version', targetVersion),
   startUpdate: (downloadUrl) => ipcRenderer.invoke('updater:start', downloadUrl),
+  requestPointerLock: () => ipcRenderer.invoke('window:lock-pointer'),
   onProgress: (callback) => {
     const listener = (_event, percent) => callback(percent);
     ipcRenderer.on('updater:progress', listener);

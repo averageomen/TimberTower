@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OrbitControls, RoundedBox } from '@react-three/drei';
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import {
@@ -76,6 +76,27 @@ import {
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 import { StandoffArena3D } from './StandoffArena3D';
+
+/** Local error boundary around StandoffArena3D so any unexpected GPU/runtime hiccup never crashes the whole app. */
+class StandoffErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  componentDidCatch(err: unknown) {
+    console.error('[StandoffArena3D] Caught render error:', err);
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
 
 interface JengaTowerProps {
   blocks: BlockState[];
@@ -3804,6 +3825,7 @@ function TowerPhysicsContent({
       discoFeverActive &&
       isLocalSimulator &&
       !isEasyExtractAnchoring &&
+      !isStandoffActive &&
       (status === 'PLAYING' || status === 'SETTLING')
     ) {
       const dtDisco = Math.min(delta, 0.05);
@@ -4294,7 +4316,7 @@ function TowerPhysicsContent({
           onPhysicsSync(compact);
         }
       }
-    } else if (!lawAndOrder) {
+    } else if (!lawAndOrder && !isStandoffActive) {
       // 4. Spectator / opponent smooth kinematic interpolation
       const interpAlpha = 1 - Math.exp(-18 * delta);
       for (const block of blocks) {
@@ -4659,28 +4681,30 @@ function TowerPhysicsContent({
       )}
 
       {standoff && status === 'PLAYING' && (
-        <StandoffArena3D
-          key={`standoff-${standoff.id}`}
-          standoff={standoff}
-          blocks={blocks}
-          liveBlockBodiesRef={bodyRefs}
-          myPlayerId={myPlayerId}
-          isLocalMode={isLocalMode}
-          mouseSensitivity={standoffSensitivity}
-          controlsRef={controlsRef}
-          incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}
-          incomingShotsRef={standoffShotsRef ?? fallbackStandoffShotsRef}
-          incomingHitsRef={standoffHitsRef ?? fallbackStandoffHitsRef}
-          incomingElimsRef={standoffElimsRef ?? fallbackStandoffElimsRef}
-          onSendPose={onSendStandoffPose ?? (() => {})}
-          onSendShot={onSendStandoffShot ?? (() => {})}
-          onSendHit={onSendStandoffHit ?? (() => {})}
-          onSendElim={onSendStandoffElim ?? (() => {})}
-          onLocalSpectateChange={setStandoffSpectating}
-          onHudUpdate={onStandoffHudUpdate ?? (() => {})}
-          onStandoffResolve={onStandoffResolve ?? (() => {})}
-          onStandoffOutroDone={onStandoffOutroDone ?? (() => {})}
-        />
+        <StandoffErrorBoundary key={`standoff-eb-${standoff.id}`}>
+          <StandoffArena3D
+            key={`standoff-${standoff.id}`}
+            standoff={standoff}
+            blocks={blocks}
+            liveBlockBodiesRef={bodyRefs}
+            myPlayerId={myPlayerId}
+            isLocalMode={isLocalMode}
+            mouseSensitivity={standoffSensitivity}
+            controlsRef={controlsRef}
+            incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}
+            incomingShotsRef={standoffShotsRef ?? fallbackStandoffShotsRef}
+            incomingHitsRef={standoffHitsRef ?? fallbackStandoffHitsRef}
+            incomingElimsRef={standoffElimsRef ?? fallbackStandoffElimsRef}
+            onSendPose={onSendStandoffPose ?? (() => {})}
+            onSendShot={onSendStandoffShot ?? (() => {})}
+            onSendHit={onSendStandoffHit ?? (() => {})}
+            onSendElim={onSendStandoffElim ?? (() => {})}
+            onLocalSpectateChange={setStandoffSpectating}
+            onHudUpdate={onStandoffHudUpdate ?? (() => {})}
+            onStandoffResolve={onStandoffResolve ?? (() => {})}
+            onStandoffOutroDone={onStandoffOutroDone ?? (() => {})}
+          />
+        </StandoffErrorBoundary>
       )}
 
       {smokeScreenActive && (status === 'PLAYING' || status === 'SETTLING') && (
@@ -4904,7 +4928,7 @@ function TowerPhysicsContent({
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
               block={block}
-              isDynamic={isLocalSimulator && !isAnchoredHere && !isStandoffActive}
+              isDynamic={isLocalSimulator && !isAnchoredHere}
               isAnchoredByEasyExtract={isAnchoredHere}
               isLockedOutByZone={isLockedByZone}
               isRowCallTarget={isRowCallTargetHere}
@@ -4963,9 +4987,11 @@ function TowerPhysicsContent({
 }
 
 export function JengaTower(props: JengaTowerProps) {
+  const isPhysicsPaused = Boolean(props.standoff && props.status === 'PLAYING');
   return (
     <Physics
       key={props.matchResetVersion}
+      paused={isPhysicsPaused}
       gravity={[0, -9.81, 0]}
       timeStep={1 / 60}
       numSolverIterations={16}

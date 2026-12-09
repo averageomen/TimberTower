@@ -79,7 +79,6 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
-  STANDOFF_PENALTY_PULLS,
   StandoffElimPayload,
   StandoffHitPayload,
   StandoffPosePayload,
@@ -669,21 +668,33 @@ class SupabaseRoomController {
     const activePlayer = state.players[state.currentTurnIndex];
     const isActiveTurnPlayer = activePlayer?.id === this.clientId;
 
-    // Schedule GunJenga post-Standoff wheel completion or safety auto-pick on coordinator
-    if (state.status === 'PLAYING' && state.gunJengaReward && isCoord) {
+    // Schedule post-Standoff wheel completion (GunJenga FFA & 1v1 Duel Punishment Wheel)
+    if (state.status === 'PLAYING' && state.gunJengaReward) {
       const rw = state.gunJengaReward;
       const serverNowRw = this.getServerNow();
-      if (rw.winnerChosenPowerUp) {
-        const wheelRem = Math.max(0, rw.startedAt + rw.wheelDurationMs - serverNowRw) + 120;
-        this.gunJengaRewardTimeoutId = window.setTimeout(() => {
-          void this.finalizeGunJengaReward();
-        }, wheelRem);
-      } else {
-        // 30s safety fallback in case winner disconnects/AFKs on the reward picker
-        const fallbackRem = Math.max(0, rw.startedAt + 30_000 - serverNowRw);
-        this.gunJengaRewardTimeoutId = window.setTimeout(() => {
-          void this.selectGunJengaReward('EASY_EXTRACT', true);
-        }, fallbackRem);
+      if (rw.mode === 'DUEL_PUNISHMENT') {
+        if (isCoord || isActiveTurnPlayer) {
+          const wheelRem =
+            Math.max(0, rw.startedAt + rw.wheelDurationMs - serverNowRw) + (isCoord ? 120 : 750);
+          this.gunJengaRewardTimeoutId = window.setTimeout(() => {
+            void this.finalizeGunJengaReward(!isCoord);
+          }, wheelRem);
+        }
+        return;
+      }
+      if (isCoord) {
+        if (rw.winnerChosenPowerUp) {
+          const wheelRem = Math.max(0, rw.startedAt + rw.wheelDurationMs - serverNowRw) + 120;
+          this.gunJengaRewardTimeoutId = window.setTimeout(() => {
+            void this.finalizeGunJengaReward();
+          }, wheelRem);
+        } else {
+          // 30s safety fallback in case winner disconnects/AFKs on the reward picker
+          const fallbackRem = Math.max(0, rw.startedAt + 30_000 - serverNowRw);
+          this.gunJengaRewardTimeoutId = window.setTimeout(() => {
+            void this.selectGunJengaReward('EASY_EXTRACT', true);
+          }, fallbackRem);
+        }
       }
       return;
     }
@@ -5108,17 +5119,35 @@ class SupabaseRoomController {
       return;
     }
 
-    // Classic 1v1 Standoff Power-Up -> skip straight to loser's turn with 2 blocks + 22.5s Shot Clock (keep their power-up!)
+    // Classic 1v1 Standoff Duel -> skip straight to loser's turn, strip their held ability, & spin the Punishment Wheel of bad abilities!
+    const winnerId = st.winnerId ?? st.challengerId;
     const loserId = st.loserId ?? st.opponentId;
     const foundLoserIdx = this.roomState.players.findIndex((p) => p.id === loserId);
     const targetTurnIndex =
       foundLoserIdx >= 0 ? foundLoserIdx : this.roomState.currentTurnIndex;
     const skippedActivatorTurn = targetTurnIndex !== this.roomState.currentTurnIndex;
     const winnerName = st.winnerName ?? 'Winner';
-    const loserName = st.loserName ?? 'Loser';
+    const loserPlayer = this.roomState.players.find((p) => p.id === loserId);
+    const loserName = st.loserName ?? loserPlayer?.name ?? 'Loser';
+    const lostPowerUp = loserPlayer?.powerUp ?? null;
+
+    const loserPunishments = rollGunJengaPunishments(
+      [{ playerId: loserId }],
+      winnerId,
+      this.roomState.blocks,
+      getActiveMirageBlocks(this.roomState)
+    );
+    const rolledPunishment = loserPunishments[loserId] ?? 'BURNING_HAND';
 
     const nextPlayers = this.roomState.players.map((p) =>
-      p.id === loserId ? { ...p, standoffPenaltyPulls: 0 } : p
+      p.id === loserId
+        ? {
+            ...p,
+            powerUp: null,
+            standoffPenaltyPulls: 0,
+            pendingGunJengaPunishment: rolledPunishment,
+          }
+        : p
     );
 
     const nextState: RoomState = {
@@ -5129,12 +5158,12 @@ class SupabaseRoomController {
       pieceOnHandBlockId: null,
       burningBlock: null,
       standoff: null,
-      turnDurationMs: SHOT_CLOCK_TURN_DURATION_MS,
+      turnDurationMs: TURN_DURATION_MS,
       turnStartedAt: serverNow,
       standoffEndedAt: serverNow,
-      pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
+      pullsRemainingThisTurn: 1,
       activeTurnNoPowerUpPickup: false,
-      activeTurnShotClock: true,
+      activeTurnShotClock: false,
       ...(skippedActivatorTurn
         ? {
             activeTurnLeadBlock: false,
@@ -5153,16 +5182,20 @@ class SupabaseRoomController {
             divineAscension: null,
           }
         : {}),
-      abilityNotice: {
+      gunJengaReward: {
         id: Date.now() + Math.floor(Math.random() * 10000),
-        powerUp: 'STANDOFF',
-        actorName: winnerName,
-        summary:
-          st.reason === 'FELL_OFF'
-            ? `${loserName} fell off! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`
-            : `Won the Standoff! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`,
-        isSuper: false,
-        createdAt: serverNow,
+        mode: 'DUEL_PUNISHMENT',
+        winnerId,
+        winnerName,
+        loserId,
+        loserName,
+        lostPowerUp,
+        winnerCurrentPowerUp: null,
+        winnerChosenPowerUp: null,
+        loserPunishments: { [loserId]: rolledPunishment },
+        startedAt: serverNow,
+        wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS + 400,
+        wheelSpinNonce: Date.now(),
       },
     };
     await this.commitAndBroadcastState(nextState, false, 'PLAYING');
@@ -5210,12 +5243,17 @@ class SupabaseRoomController {
     await this.commitAndBroadcastState(nextState, false, 'PLAYING');
   }
 
-  public async finalizeGunJengaReward(): Promise<void> {
+  public async finalizeGunJengaReward(allowActiveFallback = false): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.gunJengaReward) {
       return;
     }
-    if (!this.isCoordinator()) return;
-    if (!this.roomState.gunJengaReward.winnerChosenPowerUp) return;
+    const rw = this.roomState.gunJengaReward;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    const canFinalize =
+      this.isCoordinator() ||
+      (allowActiveFallback && rw.mode === 'DUEL_PUNISHMENT' && active?.id === this.clientId);
+    if (!canFinalize) return;
+    if (rw.mode !== 'DUEL_PUNISHMENT' && !rw.winnerChosenPowerUp) return;
     await this.commitFinalizedGunJengaReward(this.roomState, this.getServerNow());
   }
 
@@ -5688,6 +5726,8 @@ class SupabaseRoomController {
       activeBlockId: null,
       burningBlock: null,
       groupEffort: null,
+      gunJengaTurnsSinceStandoff: 0,
+      gunJengaReward: null,
       blocksMovedCount: 0,
       players: resetPlayers,
       blocks: freshBlocks,

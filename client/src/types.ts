@@ -51,8 +51,14 @@ export const GUN_JENGA_PUNISHMENTS: readonly GunJengaPunishment[] = [
 
 export interface GunJengaRewardState {
   id: number;
+  /** 'GUN_JENGA_FFA' (default) = winner picks power-up + losers spin; 'DUEL_PUNISHMENT' = 1v1 duel loser loses held ability & spins wheel for their turn. */
+  mode?: 'GUN_JENGA_FFA' | 'DUEL_PUNISHMENT';
   winnerId: string;
   winnerName: string;
+  loserId?: string | null;
+  loserName?: string | null;
+  /** Held ability stripped from the loser in a 1v1 Standoff duel (shown on the wheel modal). */
+  lostPowerUp?: PowerUpType | null;
   winnerCurrentPowerUp: PowerUpType | null;
   winnerChosenPowerUp: PowerUpType | null;
   loserPunishments: Record<string, GunJengaPunishment>;
@@ -769,7 +775,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🔫',
     iconPath: './icons/standoff.png',
     description:
-      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on the anchored tower! Turn skips straight to the loser, who must pull 2 blocks under a 22.5s Shot Clock!',
+      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on the anchored tower! Turn skips straight to the loser, who loses their held ability and must spin the Punishment Wheel of bad abilities for their turn!',
     requiresTarget: false,
   },
   SUPER_SMITE: {
@@ -1070,7 +1076,7 @@ export const STANDOFF_HEADSHOT_DAMAGE = 42;
 export const STANDOFF_RELOAD_MS = 3_000;
 export const STANDOFF_INTRO_MS = 4_400;
 export const STANDOFF_COUNTDOWN_MS = 3_000;
-export const STANDOFF_OUTRO_MS = 2_200;
+export const STANDOFF_OUTRO_MS = 3_600;
 export const STANDOFF_PENALTY_PULLS = 2;
 export const GUN_JENGA_STANDOFF_INTERVAL = 5;
 export const GUN_JENGA_WHEEL_DURATION_MS = 3_800;

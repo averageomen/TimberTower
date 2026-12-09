@@ -50,7 +50,7 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
             <div className="mt-1 text-xs text-stone-300">
               {isFfa
                 ? 'Last player standing picks a Power-Up (or Super Upgrade) • Losers spin the Punishment Wheel!'
-                : '6-Shot Revolvers • Tower anchored — loser pulls 2 blocks under a 22.5s Shot Clock!'}
+                : '6-Shot Revolvers • Tower anchored — loser loses their held ability & spins the Punishment Wheel!'}
             </div>
           </div>
         </div>
@@ -238,9 +238,8 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
             ) : (
               snapshot.loserName && (
                 <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — must pull{' '}
-                  <span className="font-black text-amber-300">2 blocks</span> under a{' '}
-                  <span className="font-black text-amber-300">22.5s Shot Clock</span>!
+                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their held ability &amp; spins the{' '}
+                  <span className="font-black text-rose-300">Punishment Wheel</span>!
                 </div>
               )
             )}
@@ -361,7 +360,9 @@ export function StandoffHUD({
               {snapshot.countdownSec}
             </div>
             <div className="mt-1 text-[11px] font-semibold text-stone-300">
-              Click to lock mouse aim before the fight starts!
+              {snapshot.pointerLocked
+                ? 'Mouse aim locked — get ready!'
+                : 'Click to lock mouse aim before the fight starts!'}
             </div>
           </div>
         </div>
@@ -539,10 +540,10 @@ export function StandoffHUD({
         </div>
       )}
 
-      {/* Outro Victory / Defeat Banner */}
+      {/* Outro Victory / Defeat Banner (positioned high so 1st-person Rift Exit stays center-screen!) */}
       {snapshot.phase === 'OUTRO' && snapshot.winnerName && (
-        <div className="fixed inset-x-0 top-1/3 flex justify-center">
-          <div className="rounded-3xl border-2 border-amber-400/90 bg-stone-950/95 px-8 py-5 text-center shadow-[0_0_50px_rgba(245,158,11,0.45)] backdrop-blur-md">
+        <div className="fixed inset-x-0 top-16 flex justify-center">
+          <div className="rounded-3xl border-2 border-amber-400/90 bg-stone-950/92 px-8 py-4 text-center shadow-[0_0_50px_rgba(245,158,11,0.45)] backdrop-blur-md">
             <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
               {snapshot.reason === 'FELL_OFF'
                 ? '💀 FELL OFF THE TOWER!'
@@ -561,9 +562,8 @@ export function StandoffHUD({
             ) : (
               snapshot.loserName && (
                 <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — must pull{' '}
-                  <span className="font-black text-amber-300">2 blocks</span> under a{' '}
-                  <span className="font-black text-amber-300">22.5s Shot Clock</span>!
+                  Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their held ability &amp; spins the{' '}
+                  <span className="font-black text-rose-300">Punishment Wheel</span>!
                 </div>
               )
             )}

@@ -111,6 +111,7 @@ function createMainWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
+    fullscreen: true,
     title: 'Timber Stack — 3D Multiplayer Jenga',
     autoHideMenuBar: process.platform !== 'darwin',
     backgroundColor: '#16110d',
@@ -120,6 +121,21 @@ function createMainWindow() {
       nodeIntegration: false,
       backgroundThrottling: false,
     },
+  });
+
+  // Auto-grant pointerLock & fullscreen permissions for seamless Standoff FPS aiming
+  mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (permission === 'pointerLock' || permission === 'fullscreen') {
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+  mainWindow.webContents.session.setPermissionCheckHandler((_wc, permission) => {
+    if (permission === 'pointerLock' || permission === 'fullscreen') {
+      return true;
+    }
+    return false;
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -142,6 +158,19 @@ function createMainWindow() {
 }
 
 ipcMain.handle('updater:get-version', () => app.getVersion());
+
+ipcMain.handle('window:lock-pointer', async (event) => {
+  try {
+    // Execute with userGesture=true so Standoff auto-locks pointer immediately without requiring a click
+    await event.sender.executeJavaScript(
+      '(() => { try { const c = document.querySelector("canvas"); if (c && document.pointerLockElement !== c) { const p = c.requestPointerLock?.(); if (p && typeof p.catch === "function") p.catch(() => {}); } } catch {} })()',
+      true
+    );
+    return true;
+  } catch {
+    return false;
+  }
+});
 
 function isCompareLinkOnlyBody(body) {
   const trimmed = String(body || '').trim();

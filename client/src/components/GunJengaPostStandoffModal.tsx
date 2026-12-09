@@ -107,7 +107,8 @@ export function GunJengaPostStandoffModal({
   nowMs,
   onSelectPowerUp,
 }: GunJengaPostStandoffModalProps) {
-  const isWinner = Boolean(myPlayerId && myPlayerId === reward.winnerId);
+  const isDuelPunishment = reward.mode === 'DUEL_PUNISHMENT';
+  const isWinner = !isDuelPunishment && Boolean(myPlayerId && myPlayerId === reward.winnerId);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Winner's optional Super Upgrade if they currently hold a Super-capable base power-up
@@ -368,27 +369,55 @@ export function GunJengaPostStandoffModal({
     );
   }
 
-  // 2. LOSER / SPECTATOR SPINNING PUNISHMENT WHEEL VIEW
+  // 2. LOSER / SPECTATOR / 1v1 DUEL SPINNING PUNISHMENT WHEEL VIEW
   const landedMeta = POWER_UP_META[myPunishment];
   const landedStyle = PUNISHMENT_WEDGE_STYLES[myPunishment];
   const isLoserSelf = Boolean(myPlayerId && reward.loserPunishments[myPlayerId]);
+  const lostPowerUpMeta = reward.lostPowerUp ? POWER_UP_META[reward.lostPowerUp] : null;
+  const duelLoserDisplayName =
+    reward.loserName ?? focusLoserPlayer?.name ?? 'The Loser';
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-stone-950/78 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md rounded-3xl border border-rose-400/55 bg-gradient-to-b from-stone-900/95 via-stone-950/95 to-stone-950 p-5 text-center shadow-2xl shadow-black/85">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-950/60 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-rose-300">
-          🔫 GunJenga • Punishment Wheel
+          {isDuelPunishment
+            ? '🔫 Standoff Duel • Punishment Wheel'
+            : '🔫 GunJenga • Punishment Wheel'}
         </div>
         <h2 className="mt-2 text-lg font-black tracking-tight text-white">
-          {isLoserSelf
-            ? 'You Lost the Standoff!'
-            : focusLoserPlayer
-              ? `${focusLoserPlayer.name}'s Punishment Wheel`
-              : 'Punishment Wheel Spin'}
+          {isDuelPunishment
+            ? isLoserSelf
+              ? 'You Lost the Duel!'
+              : `${duelLoserDisplayName} Lost the Duel!`
+            : isLoserSelf
+              ? 'You Lost the Standoff!'
+              : focusLoserPlayer
+                ? `${focusLoserPlayer.name}'s Punishment Wheel`
+                : 'Punishment Wheel Spin'}
         </h2>
         <p className="text-[11px] text-stone-400">
-          <span className="font-bold text-amber-200">{reward.winnerName}</span> won the Standoff &amp; is picking a Power-Up!
+          {isDuelPunishment ? (
+            <>
+              <span className="font-bold text-amber-200">{reward.winnerName}</span> won the 1v1
+              Standoff! Turn skips to{' '}
+              <span className="font-bold text-rose-200">{duelLoserDisplayName}</span>.
+            </>
+          ) : (
+            <>
+              <span className="font-bold text-amber-200">{reward.winnerName}</span> won the
+              Standoff &amp; is picking a Power-Up!
+            </>
+          )}
         </p>
+        {isDuelPunishment && lostPowerUpMeta && (
+          <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-red-400/50 bg-red-950/60 px-3 py-1 text-[11px] font-bold text-red-200">
+            <span>❌ Lost Held Ability:</span>
+            <span>
+              {lostPowerUpMeta.emoji} {lostPowerUpMeta.name}
+            </span>
+          </div>
+        )}
 
         {/* Spinning SVG Punishment Wheel (All 12 Punishing Power-Ups) */}
         <div className="relative mx-auto mt-4 flex h-60 w-60 items-center justify-center">
@@ -487,38 +516,48 @@ export function GunJengaPostStandoffModal({
             </>
           ) : (
             <div className="flex h-full items-center justify-center text-xs font-semibold text-stone-400">
-              Spinning your Punishment for your next turn...
+              {isDuelPunishment
+                ? isLoserSelf
+                  ? 'Spinning a bad ability against you for this turn...'
+                  : `Spinning a bad ability against ${duelLoserDisplayName}...`
+                : 'Spinning your Punishment for your next turn...'}
             </div>
           )}
         </div>
 
-        {/* All Losers' Punishments Strip */}
-        <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-          {loserEntries.map((entry) => {
-            const isMe = entry.playerId === focusLoserId;
-            return (
-              <div
-                key={entry.playerId}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                  isMe
-                    ? 'border-rose-400/65 bg-rose-500/20 text-rose-100'
-                    : 'border-stone-700/80 bg-stone-900/85 text-stone-300'
-                }`}
-              >
-                <span className="max-w-[78px] truncate">{entry.name}:</span>
-                <span>
-                  {landed || !isMe ? `${entry.meta.emoji} ${entry.meta.name}` : 'Spinning...'}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        {/* All Losers' Punishments Strip (GunJenga FFA multi-loser view) */}
+        {!isDuelPunishment && (
+          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+            {loserEntries.map((entry) => {
+              const isMe = entry.playerId === focusLoserId;
+              return (
+                <div
+                  key={entry.playerId}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    isMe
+                      ? 'border-rose-400/65 bg-rose-500/20 text-rose-100'
+                      : 'border-stone-700/80 bg-stone-900/85 text-stone-300'
+                  }`}
+                >
+                  <span className="max-w-[78px] truncate">{entry.name}:</span>
+                  <span>
+                    {landed || !isMe ? `${entry.meta.emoji} ${entry.meta.name}` : 'Spinning...'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-        {/* Winner Status Footer */}
+        {/* Footer Status */}
         <div className="mt-3 text-[11px] font-semibold text-amber-300/90">
-          {reward.winnerChosenPowerUp
-            ? `✅ ${reward.winnerName} locked in their Power-Up! Returning to the tower...`
-            : `⏳ Waiting for ${reward.winnerName} to choose their Power-Up...`}
+          {isDuelPunishment
+            ? landed
+              ? `⚡ Applying ${landedMeta.emoji} ${landedMeta.name} to ${isLoserSelf ? 'your' : `${duelLoserDisplayName}'s`} turn...`
+              : '🎡 Spinning the Wheel of Bad Abilities...'
+            : reward.winnerChosenPowerUp
+              ? `✅ ${reward.winnerName} locked in their Power-Up! Returning to the tower...`
+              : `⏳ Waiting for ${reward.winnerName} to choose their Power-Up...`}
         </div>
       </div>
     </div>

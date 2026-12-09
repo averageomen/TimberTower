@@ -29,6 +29,7 @@ interface JengaUpdaterBridge {
     releasePageUrl: string;
   }>;
   startUpdate: (downloadUrl: string) => Promise<void>;
+  requestPointerLock?: () => Promise<boolean>;
   onProgress: (callback: (percent: number) => void) => () => void;
   onError: (callback: (message: string) => void) => () => void;
 }

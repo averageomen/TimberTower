@@ -81,7 +81,6 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
-  STANDOFF_PENALTY_PULLS,
   StandoffElimPayload,
   StandoffHitPayload,
   StandoffHudSnapshot,
@@ -3505,7 +3504,8 @@ export default function App() {
           };
         }
         const nextStarter = (prev.startingPlayerIndex + 1) % prev.players.length;
-        const freshBlocks = createInitialBlocks(prev.powerUpsEnabled !== false);
+        const isGunJenga = prev.presetMode === 'GUN_JENGA';
+        const freshBlocks = createInitialBlocks(prev.powerUpsEnabled !== false && !isGunJenga);
         return {
           ...prev,
           status: 'PLAYING',
@@ -3515,11 +3515,14 @@ export default function App() {
           settlingStartedAt: null,
           activeBlockId: null,
           blocksMovedCount: 0,
+          gunJengaTurnsSinceStandoff: 0,
           players: prev.players.map((p) => ({
             ...p,
             score: 0,
             eliminated: false,
             powerUp: null,
+            standoffPenaltyPulls: 0,
+            pendingGunJengaPunishment: null,
           })),
           blocks: freshBlocks,
           lastStableBlocks: cloneBlocks(freshBlocks),
@@ -3891,13 +3894,13 @@ export default function App() {
   );
 
   const finalizeLocalGunJengaReward = useCallback(
-    (prev: RoomState, chosenPowerUp: PowerUpType): RoomState => {
+    (prev: RoomState, chosenPowerUp: PowerUpType | null): RoomState => {
       const rw = prev.gunJengaReward;
       if (!rw) return prev;
       const now = Date.now();
-      let nextPlayers = prev.players.map((p) =>
-        p.id === rw.winnerId ? { ...p, powerUp: chosenPowerUp } : p
-      );
+      let nextPlayers = chosenPowerUp
+        ? prev.players.map((p) => (p.id === rw.winnerId ? { ...p, powerUp: chosenPowerUp } : p))
+        : [...prev.players];
       const activeIdx = prev.currentTurnIndex;
       const activePlayer = nextPlayers[activeIdx];
       const pendingPunishment = activePlayer?.pendingGunJengaPunishment ?? null;
@@ -3922,7 +3925,7 @@ export default function App() {
         nextMirages = applied.mirageBlocks;
       }
 
-      const chosenMeta = POWER_UP_META[chosenPowerUp];
+      const chosenMeta = chosenPowerUp ? POWER_UP_META[chosenPowerUp] : null;
       return {
         ...prev,
         players: nextPlayers,
@@ -3954,14 +3957,16 @@ export default function App() {
                 isSuper: false,
                 createdAt: now,
               }
-            : {
-                id: now + Math.floor(Math.random() * 10000),
-                powerUp: chosenPowerUp,
-                actorName: rw.winnerName,
-                summary: `Won GunJenga Standoff & equipped ${chosenMeta.emoji} ${chosenMeta.name}!`,
-                isSuper: Boolean(chosenMeta.isSuper),
-                createdAt: now,
-              },
+            : chosenPowerUp && chosenMeta
+              ? {
+                  id: now + Math.floor(Math.random() * 10000),
+                  powerUp: chosenPowerUp,
+                  actorName: rw.winnerName,
+                  summary: `Won GunJenga Standoff & equipped ${chosenMeta.emoji} ${chosenMeta.name}!`,
+                  isSuper: Boolean(chosenMeta.isSuper),
+                  createdAt: now,
+                }
+              : prev.abilityNotice ?? null,
       };
     },
     []
@@ -3981,7 +3986,7 @@ export default function App() {
     [mode, finalizeLocalGunJengaReward]
   );
 
-  // In Local Mode GunJenga, if an AI bot won the FFA Standoff, auto-pick its reward once the human's Punishment Wheel finishes spinning
+  // In Local Mode, auto-finalize the 1v1 Duel Punishment Wheel (or bot GunJenga FFA reward) once the wheel finishes spinning
   useEffect(() => {
     if (
       mode !== 'LOCAL' ||
@@ -3992,6 +3997,17 @@ export default function App() {
       return;
     }
     const rw = localRoomState.gunJengaReward;
+    if (rw.mode === 'DUEL_PUNISHMENT') {
+      const remaining = Math.max(0, rw.startedAt + rw.wheelDurationMs + 200 - Date.now());
+      const tId = window.setTimeout(() => {
+        setLocalRoomState((prev) => {
+          if (!prev || !prev.gunJengaReward || prev.gunJengaReward.id !== rw.id) return prev;
+          return finalizeLocalGunJengaReward(prev, null);
+        });
+      }, remaining);
+      return () => window.clearTimeout(tId);
+    }
+
     const humanId = localRoomState.players[localRoomState.currentTurnIndex]?.id ?? null;
     if (rw.winnerId === humanId) return;
 
@@ -4065,29 +4081,48 @@ export default function App() {
           };
         }
 
-        // Classic 1v1 Standoff -> skip straight to loser's turn with 2 blocks + 22.5s Shot Clock (keeps held power-up!)
+        // Classic 1v1 Standoff Duel -> skip straight to loser's turn, strip their held ability, & spin the Punishment Wheel of bad abilities!
+        const winnerId = st.winnerId ?? st.challengerId;
         const loserId = st.loserId ?? st.opponentId;
         const foundLoserIdx = prev.players.findIndex((p) => p.id === loserId);
         const targetTurnIndex = foundLoserIdx >= 0 ? foundLoserIdx : prev.currentTurnIndex;
         const skippedActivatorTurn = targetTurnIndex !== prev.currentTurnIndex;
         const winnerName = st.winnerName ?? 'Winner';
-        const loserName = st.loserName ?? 'Loser';
+        const loserPlayer = prev.players.find((p) => p.id === loserId);
+        const loserName = st.loserName ?? loserPlayer?.name ?? 'Loser';
+        const lostPowerUp = loserPlayer?.powerUp ?? null;
+
+        const loserPunishments = rollGunJengaPunishments(
+          [{ playerId: loserId }],
+          winnerId,
+          prev.blocks,
+          getActiveMirageBlocks(prev)
+        );
+        const rolledPunishment = loserPunishments[loserId] ?? 'BURNING_HAND';
+
         return {
           ...prev,
           players: prev.players.map((p) =>
-            p.id === loserId ? { ...p, standoffPenaltyPulls: 0 } : p
+            p.id === loserId
+              ? {
+                  ...p,
+                  powerUp: null,
+                  standoffPenaltyPulls: 0,
+                  pendingGunJengaPunishment: rolledPunishment,
+                }
+              : p
           ),
           currentTurnIndex: targetTurnIndex,
           activeBlockId: null,
           pieceOnHandBlockId: null,
           burningBlock: null,
           standoff: null,
-          turnDurationMs: SHOT_CLOCK_TURN_DURATION_MS,
+          turnDurationMs: TURN_DURATION_MS,
           turnStartedAt: now,
           standoffEndedAt: now,
-          pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
+          pullsRemainingThisTurn: 1,
           activeTurnNoPowerUpPickup: false,
-          activeTurnShotClock: true,
+          activeTurnShotClock: false,
           ...(skippedActivatorTurn
             ? {
                 activeTurnLeadBlock: false,
@@ -4106,16 +4141,20 @@ export default function App() {
                 divineAscension: null,
               }
             : {}),
-          abilityNotice: {
+          gunJengaReward: {
             id: now + Math.floor(Math.random() * 10000),
-            powerUp: 'STANDOFF',
-            actorName: winnerName,
-            summary:
-              st.reason === 'FELL_OFF'
-                ? `${loserName} fell off! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`
-                : `Won the Standoff! Turn skips to ${loserName} — must pull ${STANDOFF_PENALTY_PULLS} blocks under a 22.5s Shot Clock!`,
-            isSuper: false,
-            createdAt: now,
+            mode: 'DUEL_PUNISHMENT',
+            winnerId,
+            winnerName,
+            loserId,
+            loserName,
+            lostPowerUp,
+            winnerCurrentPowerUp: null,
+            winnerChosenPowerUp: null,
+            loserPunishments: { [loserId]: rolledPunishment },
+            startedAt: now,
+            wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS + 400,
+            wheelSpinNonce: now,
           },
         };
       });

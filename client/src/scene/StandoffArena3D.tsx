@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Html, Sparkles } from '@react-three/drei';
+import { Html } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
@@ -65,6 +65,15 @@ const INTRO_RIFTS_OPEN = 1350;
 const INTRO_SOLDIERS_DROP = 1700;
 const INTRO_CAM_RIFT_START = 2900;
 const INTRO_CAM_RIFT_ENTER = 3650;
+
+// Outro exit timeline milestones (ms) within STANDOFF_OUTRO_MS (3600ms)
+const OUTRO_BODY_RIFTS_OPEN = 250;
+const OUTRO_BODIES_LIFT_START = 480;
+const OUTRO_BODIES_VANISH = 1080;
+const OUTRO_BODY_RIFTS_CLOSE = 1220;
+const OUTRO_CAM_RIFT_OPEN = 1220;
+const OUTRO_CAM_RIFT_DIVE = 1480;
+const OUTRO_CAM_RIFT_ENTER = 2180;
 
 interface TracerVisual {
   id: number;
@@ -163,9 +172,12 @@ interface StandoffBlockCollider {
   center: THREE.Vector3;
   quat: THREE.Quaternion;
   invQuat: THREE.Quaternion;
-  topNormal: THREE.Vector3;
-  topCenter: THREE.Vector3;
-  botCenter: THREE.Vector3;
+  axisX: THREE.Vector3;
+  axisY: THREE.Vector3;
+  axisZ: THREE.Vector3;
+  horizMagX: number;
+  horizMagY: number;
+  horizMagZ: number;
   minY: number;
   maxY: number;
   hx: number;
@@ -175,12 +187,10 @@ interface StandoffBlockCollider {
 
 const _tmpV1 = new THREE.Vector3();
 const _tmpV2 = new THREE.Vector3();
+const _tmpClosest = new THREE.Vector3();
 const _tmpPush = new THREE.Vector3();
-const _axisX = new THREE.Vector3();
-const _axisY = new THREE.Vector3();
-const _axisZ = new THREE.Vector3();
 
-/** Builds exact 3D OBB colliders for EVERY active block in the entire Jenga tower using live Rapier transforms. */
+/** Builds exact 3D OBB colliders for EVERY active block in the entire Jenga tower (works identically for flat, tilted, sideways, and vertical bricks!). */
 function buildStandoffBlockColliders(
   blocks: readonly BlockState[],
   liveBodies?: Map<number, RapierRigidBody> | null
@@ -192,13 +202,13 @@ function buildStandoffBlockColliders(
 
   for (const b of blocks) {
     if (b.isRemoved) continue;
-    let bx = b.position[0];
-    let by = b.position[1];
-    let bz = b.position[2];
-    let qx = b.quaternion[0];
-    let qy = b.quaternion[1];
-    let qz = b.quaternion[2];
-    let qw = b.quaternion[3];
+    let bx = Number.isFinite(b.position?.[0]) ? b.position[0] : 0;
+    let by = Number.isFinite(b.position?.[1]) ? b.position[1] : 0;
+    let bz = Number.isFinite(b.position?.[2]) ? b.position[2] : 0;
+    let qx = Number.isFinite(b.quaternion?.[0]) ? b.quaternion[0] : 0;
+    let qy = Number.isFinite(b.quaternion?.[1]) ? b.quaternion[1] : 0;
+    let qz = Number.isFinite(b.quaternion?.[2]) ? b.quaternion[2] : 0;
+    let qw = Number.isFinite(b.quaternion?.[3]) ? b.quaternion[3] : 1;
 
     const body = liveBodies?.get(b.id);
     if (body) {
@@ -210,6 +220,9 @@ function buildStandoffBlockColliders(
             Number.isFinite(t.x) &&
             Number.isFinite(t.y) &&
             Number.isFinite(t.z) &&
+            Number.isFinite(r.x) &&
+            Number.isFinite(r.y) &&
+            Number.isFinite(r.z) &&
             Number.isFinite(r.w)
           ) {
             bx = t.x;
@@ -222,33 +235,36 @@ function buildStandoffBlockColliders(
           }
         }
       } catch {
-        // Fallback to committed React state transform
+        // Fallback safely to committed React state transform
       }
     }
 
     const center = new THREE.Vector3(bx, by, bz);
-    const quat = new THREE.Quaternion(qx, qy, qz, qw).normalize();
+    const quat = new THREE.Quaternion(qx, qy, qz, qw);
+    if (quat.lengthSq() < 1e-8) {
+      quat.set(0, 0, 0, 1);
+    } else {
+      quat.normalize();
+    }
     const invQuat = quat.clone().invert();
 
-    _axisX.set(1, 0, 0).applyQuaternion(quat);
-    _axisY.set(0, 1, 0).applyQuaternion(quat);
-    _axisZ.set(0, 0, 1).applyQuaternion(quat);
+    const axisX = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
+    const axisY = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    const axisZ = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
     const worldHalfY =
-      Math.abs(_axisX.y) * hx + Math.abs(_axisY.y) * hy + Math.abs(_axisZ.y) * hz;
-
-    const topNormal = _axisY.clone().normalize();
-    if (topNormal.y < 0) topNormal.negate();
-    const topCenter = center.clone().addScaledVector(topNormal, hy);
-    const botCenter = center.clone().addScaledVector(topNormal, -hy);
+      Math.abs(axisX.y) * hx + Math.abs(axisY.y) * hy + Math.abs(axisZ.y) * hz;
 
     colliders.push({
       id: b.id,
       center,
       quat,
       invQuat,
-      topNormal,
-      topCenter,
-      botCenter,
+      axisX,
+      axisY,
+      axisZ,
+      horizMagX: Math.hypot(axisX.x, axisX.z),
+      horizMagY: Math.hypot(axisY.x, axisY.z),
+      horizMagZ: Math.hypot(axisZ.x, axisZ.z),
       minY: by - worldHalfY,
       maxY: by + worldHalfY,
       hx,
@@ -260,23 +276,25 @@ function buildStandoffBlockColliders(
   return colliders;
 }
 
-/** Ray-vs-single-OBB intersection test in full 3D. */
+/** Ray-vs-single-OBB intersection test in full 3D with per-axis expansion margins. */
 function raycastSingleOBB(
   origin: THREE.Vector3,
   dir: THREE.Vector3,
   c: StandoffBlockCollider,
   minDist: number,
   maxDist: number,
-  marginXZ = 0
+  marginX = 0,
+  marginY = 0,
+  marginZ = 0
 ): number | null {
   _tmpV1.copy(origin).sub(c.center).applyQuaternion(c.invQuat);
   _tmpV2.copy(dir).applyQuaternion(c.invQuat);
 
   let tmin = minDist;
   let tmax = maxDist;
-  const ex = c.hx + marginXZ;
-  const ey = c.hy;
-  const ez = c.hz + marginXZ;
+  const ex = c.hx + marginX;
+  const ey = c.hy + marginY;
+  const ez = c.hz + marginZ;
 
   // X slab
   if (Math.abs(_tmpV2.x) < 1e-6) {
@@ -343,7 +361,7 @@ function raycastAllBlocks(
   let hit = false;
 
   for (const c of colliders) {
-    const t = raycastSingleOBB(origin, dir, c, 0.05, closest, 0);
+    const t = raycastSingleOBB(origin, dir, c, 0.05, closest, 0, 0, 0);
     if (t !== null && t < closest) {
       closest = t;
       hit = true;
@@ -352,12 +370,14 @@ function raycastAllBlocks(
   return hit ? closest : null;
 }
 
-const _downOrigin = new THREE.Vector3();
+const _vertOrigin = new THREE.Vector3();
 const _downDir = new THREE.Vector3(0, -1, 0);
+const _upDir = new THREE.Vector3(0, 1, 0);
 
 /**
- * Samples the highest walkable top surface across ALL Jenga blocks in the entire tower
- * directly beneath world (x, z) within stepUpMax of currentFeetY.
+ * Samples the highest walkable top surface across ALL Jenga blocks in the entire tower.
+ * Always casts downward from strictly ABOVE each block (c.maxY + 0.5) so walking against
+ * a vertical or tall tilted brick NEVER hits from inside and NEVER teleports the player up!
  */
 function sampleAllBlocksFloorY(
   x: number,
@@ -374,26 +394,22 @@ function sampleAllBlocksFloorY(
     if (c.minY > maxAcceptY) continue;
     if (c.maxY <= bestFloorY) continue;
 
-    if (c.topNormal.y > 0.55) {
-      const surfaceY =
-        c.topCenter.y -
-        (c.topNormal.x * (x - c.topCenter.x) + c.topNormal.z * (z - c.topCenter.z)) /
-          c.topNormal.y;
-      if (surfaceY > maxAcceptY || surfaceY <= bestFloorY) continue;
-
-      _tmpV1.set(x - c.center.x, surfaceY - c.center.y, z - c.center.z).applyQuaternion(c.invQuat);
-      if (Math.abs(_tmpV1.x) <= c.hx + footMargin && Math.abs(_tmpV1.z) <= c.hz + footMargin) {
+    const rayStartY = c.maxY + 0.5;
+    _vertOrigin.set(x, rayStartY, z);
+    const t = raycastSingleOBB(
+      _vertOrigin,
+      _downDir,
+      c,
+      0,
+      rayStartY - c.minY + 0.25,
+      footMargin * c.horizMagX,
+      footMargin * c.horizMagY,
+      footMargin * c.horizMagZ
+    );
+    if (t !== null) {
+      const surfaceY = rayStartY - t;
+      if (surfaceY <= maxAcceptY && surfaceY > bestFloorY) {
         bestFloorY = surfaceY;
-      }
-    } else {
-      // Fallback for severely tilted/sideways blocks
-      _downOrigin.set(x, maxAcceptY, z);
-      const t = raycastSingleOBB(_downOrigin, _downDir, c, 0, maxAcceptY - c.minY + 0.1, footMargin);
-      if (t !== null) {
-        const surfaceY = maxAcceptY - t;
-        if (surfaceY <= maxAcceptY && surfaceY > bestFloorY) {
-          bestFloorY = surfaceY;
-        }
       }
     }
   }
@@ -401,8 +417,8 @@ function sampleAllBlocksFloorY(
 }
 
 /**
- * Samples the lowest block ceiling underside overlapping (x, z) inside [minY, maxY]
- * so jumping or standing up inside lower-tower gaps never clips through blocks above.
+ * Samples the lowest block underside ceiling overlapping (x, z) inside [minY, maxY]
+ * by casting upward from strictly BELOW each block (c.minY - 0.5).
  */
 function sampleAllBlocksCeilingY(
   x: number,
@@ -416,15 +432,22 @@ function sampleAllBlocksCeilingY(
 
   for (const c of colliders) {
     if (c.maxY < minY || c.minY > maxY) continue;
-    if (c.topNormal.y > 0.55) {
-      const botY =
-        c.botCenter.y -
-        (c.topNormal.x * (x - c.botCenter.x) + c.topNormal.z * (z - c.botCenter.z)) /
-          c.topNormal.y;
-      if (botY < minY || botY > maxY || botY >= lowestCeilingY) continue;
 
-      _tmpV1.set(x - c.center.x, botY - c.center.y, z - c.center.z).applyQuaternion(c.invQuat);
-      if (Math.abs(_tmpV1.x) <= c.hx + headMargin && Math.abs(_tmpV1.z) <= c.hz + headMargin) {
+    const rayStartY = c.minY - 0.5;
+    _vertOrigin.set(x, rayStartY, z);
+    const t = raycastSingleOBB(
+      _vertOrigin,
+      _upDir,
+      c,
+      0,
+      c.maxY - rayStartY + 0.25,
+      headMargin * c.horizMagX,
+      headMargin * c.horizMagY,
+      headMargin * c.horizMagZ
+    );
+    if (t !== null) {
+      const botY = rayStartY + t;
+      if (botY >= minY && botY <= maxY && botY < lowestCeilingY) {
         lowestCeilingY = botY;
       }
     }
@@ -433,8 +456,8 @@ function sampleAllBlocksCeilingY(
 }
 
 /**
- * 2-pass full-3D OBB horizontal collision resolution against EVERY block in the entire tower.
- * Uses crouch-aware soldier height so players can crouch-crawl inside 1-layer gaps while full walls block movement.
+ * 2-pass exact closest-point-on-OBB horizontal collision resolution against EVERY block in the tower.
+ * Orientation-agnostic: works identically on flat, tilted, sideways, and vertical bricks!
  */
 function resolveHorizontalAllBlockCollision(
   x: number,
@@ -445,31 +468,87 @@ function resolveHorizontalAllBlockCollision(
 ): [number, number] {
   let outX = x;
   let outZ = z;
-  const pad = 0.13;
+  const pad = 0.14;
   const stepUpTolerance = 0.18;
-  const bodyTopY = feetY + soldierHeight - 0.02;
-  const bodyMidY = feetY + soldierHeight * 0.5;
+  const yLow = feetY + stepUpTolerance + 0.02;
+  const yHigh = feetY + soldierHeight - 0.04;
+  if (yHigh <= yLow) return [outX, outZ];
+
+  const sampleYs = [yLow, (yLow + yHigh) * 0.5, yHigh];
 
   for (let pass = 0; pass < 2; pass++) {
     for (const c of colliders) {
-      if (c.maxY <= feetY + stepUpTolerance || c.minY >= bodyTopY) continue;
+      if (c.maxY <= yLow || c.minY >= yHigh) continue;
 
-      _tmpV1.set(outX - c.center.x, bodyMidY - c.center.y, outZ - c.center.z).applyQuaternion(c.invQuat);
-      const ex = c.hx + pad;
-      const ez = c.hz + pad;
-      const ey = c.hy + soldierHeight * 0.5 - 0.03;
+      for (let si = 0; si < sampleYs.length; si++) {
+        const sy = sampleYs[si];
+        if (sy < c.minY - 0.02 || sy > c.maxY + 0.02) continue;
 
-      if (Math.abs(_tmpV1.x) < ex && Math.abs(_tmpV1.z) < ez && Math.abs(_tmpV1.y) < ey) {
-        const penX = ex - Math.abs(_tmpV1.x);
-        const penZ = ez - Math.abs(_tmpV1.z);
-        if (penX < penZ) {
-          _tmpPush.set(_tmpV1.x >= 0 ? penX : -penX, 0, 0);
+        _tmpV1.set(outX - c.center.x, sy - c.center.y, outZ - c.center.z).applyQuaternion(c.invQuat);
+
+        const cx = THREE.MathUtils.clamp(_tmpV1.x, -c.hx, c.hx);
+        const cy = THREE.MathUtils.clamp(_tmpV1.y, -c.hy, c.hy);
+        const cz = THREE.MathUtils.clamp(_tmpV1.z, -c.hz, c.hz);
+
+        const inside =
+          Math.abs(_tmpV1.x) < c.hx &&
+          Math.abs(_tmpV1.y) < c.hy &&
+          Math.abs(_tmpV1.z) < c.hz;
+
+        if (!inside) {
+          _tmpClosest.set(cx, cy, cz).applyQuaternion(c.quat).add(c.center);
+          const dy = Math.abs(sy - _tmpClosest.y);
+          if (dy > 0.09) continue;
+          const dx = outX - _tmpClosest.x;
+          const dz = outZ - _tmpClosest.z;
+          const distXZ = Math.hypot(dx, dz);
+          if (distXZ < pad && distXZ > 1e-5) {
+            const push = pad - distXZ;
+            outX += (dx / distXZ) * push;
+            outZ += (dz / distXZ) * push;
+          }
         } else {
-          _tmpPush.set(0, 0, _tmpV1.z >= 0 ? penZ : -penZ);
+          // Player center somehow stepped inside the OBB: push out along the shallowest HORIZONTAL local axis
+          let bestPen = Infinity;
+          let bestAxis: THREE.Vector3 | null = null;
+          let bestSign = 1;
+
+          if (c.horizMagX > 0.2) {
+            const pen = (c.hx - Math.abs(_tmpV1.x) + pad) / c.horizMagX;
+            if (pen < bestPen) {
+              bestPen = pen;
+              bestAxis = c.axisX;
+              bestSign = _tmpV1.x >= 0 ? 1 : -1;
+            }
+          }
+          if (c.horizMagY > 0.2) {
+            const pen = (c.hy - Math.abs(_tmpV1.y) + pad) / c.horizMagY;
+            if (pen < bestPen) {
+              bestPen = pen;
+              bestAxis = c.axisY;
+              bestSign = _tmpV1.y >= 0 ? 1 : -1;
+            }
+          }
+          if (c.horizMagZ > 0.2) {
+            const pen = (c.hz - Math.abs(_tmpV1.z) + pad) / c.horizMagZ;
+            if (pen < bestPen) {
+              bestPen = pen;
+              bestAxis = c.axisZ;
+              bestSign = _tmpV1.z >= 0 ? 1 : -1;
+            }
+          }
+
+          if (bestAxis && Number.isFinite(bestPen)) {
+            const hxDir = bestAxis.x * bestSign;
+            const hzDir = bestAxis.z * bestSign;
+            const hLen = Math.hypot(hxDir, hzDir);
+            if (hLen > 1e-4) {
+              _tmpPush.set((hxDir / hLen) * bestPen, 0, (hzDir / hLen) * bestPen);
+              outX += _tmpPush.x;
+              outZ += _tmpPush.z;
+            }
+          }
         }
-        _tmpPush.applyQuaternion(c.quat);
-        outX += _tmpPush.x;
-        outZ += _tmpPush.z;
       }
     }
   }
@@ -530,7 +609,17 @@ function FortniteRift3D({
 
   return (
     <group ref={rootRef} position={position} visible={false}>
-      <pointLight color="#67e8f9" intensity={26} distance={10} />
+      {/* Soft Additive Cyan Aura (zero dynamic pointLights so Three.js never recompiles shaders!) */}
+      <mesh raycast={() => null}>
+        <sphereGeometry args={[1.18, 16, 12]} />
+        <meshBasicMaterial
+          color="#38bdf8"
+          transparent
+          opacity={0.18}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
       {/* Blinding White-Cyan Spatial Core */}
       <mesh raycast={() => null}>
         <octahedronGeometry args={[0.38, 1]} />
@@ -568,7 +657,6 @@ function FortniteRift3D({
         <torusGeometry args={[1.05, 0.032, 8, 32]} />
         <meshBasicMaterial color="#a5f3fc" transparent opacity={0.68} depthWrite={false} />
       </mesh>
-      <Sparkles count={24} scale={[2.2, 2.4, 2.2]} size={3.2} speed={1.4} color="#67e8f9" />
     </group>
   );
 }
@@ -605,7 +693,6 @@ function FirstPersonRevolver({
   const cylinderSpinRef = useRef<THREE.Group>(null);
   const hammerRef = useRef<THREE.Mesh>(null);
   const flashRef = useRef<THREE.Group>(null);
-  const flashLightRef = useRef<THREE.PointLight>(null);
   const smoothCylAngleRef = useRef<number>(0);
 
   const chamberAngles = useMemo(
@@ -705,9 +792,6 @@ function FirstPersonRevolver({
         const s = 0.95 + Math.random() * 0.45;
         flashRef.current.scale.set(s, s, s);
       }
-    }
-    if (flashLightRef.current) {
-      flashLightRef.current.intensity = showFlash ? 20 : 0;
     }
   });
 
@@ -815,14 +899,7 @@ function FirstPersonRevolver({
           <meshStandardMaterial color={teamColor} roughness={0.7} {...OPAQUE_STENCIL_PROPS} />
         </mesh>
 
-        {/* Muzzle Flash Starburst + Warm Flash Light */}
-        <pointLight
-          ref={flashLightRef}
-          position={[0, 0.028, -0.34]}
-          color="#fbbf24"
-          intensity={0}
-          distance={6.5}
-        />
+        {/* Muzzle Flash Starburst (no dynamic pointLight so Three.js never recompiles shaders mid-fight!) */}
         <group ref={flashRef} position={[0, 0.028, -0.34]} visible={false}>
           <mesh renderOrder={53}>
             <planeGeometry args={[0.26, 0.068]} />
@@ -875,6 +952,7 @@ function MiniatureSoldierMesh({
   isDefeated,
   visible,
   dropOffsetYRef,
+  scaleMultRef,
   showSpectatorName,
   damagePopup,
 }: {
@@ -888,6 +966,7 @@ function MiniatureSoldierMesh({
   isDefeated: boolean;
   visible: boolean;
   dropOffsetYRef: React.MutableRefObject<number>;
+  scaleMultRef: React.MutableRefObject<number>;
   showSpectatorName: boolean;
   damagePopup: FloatingDamageState | null;
 }) {
@@ -938,6 +1017,8 @@ function MiniatureSoldierMesh({
       rootRef.current.visible = visible;
       rootRef.current.position.set(rt.pos.x, rt.pos.y + dropOffsetYRef.current, rt.pos.z);
       rootRef.current.rotation.y = rt.yaw + Math.PI;
+      const sm = Math.max(0.02, scaleMultRef.current);
+      rootRef.current.scale.setScalar(sm);
     }
     if (!visible) return;
 
@@ -1335,13 +1416,17 @@ export function StandoffArena3D({
     [fightersList, localRoleId]
   );
 
-  // Full-tower exact 3D OBB colliders for EVERY non-removed block in the tower (live Rapier positions!)
+  // Full-tower exact 3D OBB colliders for EVERY non-removed block in the tower.
+  // Never call Rapier WASM inside useMemo (React render); build pure-JS colliders first and
+  // sync live Rapier transforms safely inside useEffect while <Physics paused={true}>!
   const allBlockCollidersRef = useRef<StandoffBlockCollider[]>([]);
-  const collidersRefreshedRef = useRef<boolean>(false);
 
   useMemo(() => {
+    allBlockCollidersRef.current = buildStandoffBlockColliders(blocks, null);
+  }, [blocks, standoff.id]);
+
+  useEffect(() => {
     allBlockCollidersRef.current = buildStandoffBlockColliders(blocks, liveBlockBodiesRef?.current);
-    collidersRefreshedRef.current = false;
   }, [blocks, standoff.id, liveBlockBodiesRef]);
 
   const initialYawFor = (from: Vec3, to: Vec3) => Math.atan2(from[0] - to[0], from[2] - to[2]);
@@ -1411,6 +1496,10 @@ export function StandoffArena3D({
   const keysRef = useRef<Set<string>>(new Set());
   const mouseDownRef = useRef<boolean>(false);
   const pointerLockedRef = useRef<boolean>(false);
+  const wasLockedRef = useRef<boolean>(false);
+  const userUnlockedPointerRef = useRef<boolean>(false);
+  const autoLockFiredCountdownRef = useRef<boolean>(false);
+  const autoLockFiredActiveRef = useRef<boolean>(false);
   const mouseSensitivityRef = useRef<number>(mouseSensitivity);
   mouseSensitivityRef.current = mouseSensitivity;
   const recoilRef = useRef<number>(0);
@@ -1430,13 +1519,91 @@ export function StandoffArena3D({
   const goBeepPlayedRef = useRef<boolean>(false);
   const soldierRiftSfxPlayedRef = useRef<boolean>(false);
   const camRiftSfxPlayedRef = useRef<boolean>(false);
+  const outroBodyRiftSfxPlayedRef = useRef<boolean>(false);
+  const outroCamRiftSfxPlayedRef = useRef<boolean>(false);
+  const outroWinnerStaysFpRef = useRef<boolean>(false);
+  const outroExitDiveStartPosRef = useRef<THREE.Vector3 | null>(null);
+  const outroExitCamRiftPosRef = useRef<THREE.Vector3 | null>(null);
   const dropOffsetYRef = useRef<number>(1.35);
+  const soldierScaleMultRef = useRef<number>(1);
 
   const [soldierRiftsOpen, setSoldierRiftsOpen] = useState(false);
   const [soldiersVisible, setSoldiersVisible] = useState(false);
   const [camRiftOpen, setCamRiftOpen] = useState(false);
   const [inFirstPerson, setInFirstPerson] = useState(false);
   const [myEliminated, setMyEliminated] = useState(false);
+  const [exitBodyRifts, setExitBodyRifts] = useState<Array<{ id: string; pos: Vec3 }>>([]);
+  const [exitBodyRiftsOpen, setExitBodyRiftsOpen] = useState(false);
+  const [exitCamRiftPos, setExitCamRiftPos] = useState<Vec3 | null>(null);
+  const [exitCamRiftOpen, setExitCamRiftOpen] = useState(false);
+
+  const soldierRiftsOpenRef = useRef(false);
+  const soldiersVisibleRef = useRef(false);
+  const camRiftOpenRef = useRef(false);
+  const inFirstPersonRef = useRef(false);
+  const exitBodyRiftsOpenRef = useRef(false);
+  const exitCamRiftOpenRef = useRef(false);
+
+  const setSoldierRiftsOpenSafe = (v: boolean) => {
+    if (soldierRiftsOpenRef.current !== v) {
+      soldierRiftsOpenRef.current = v;
+      setSoldierRiftsOpen(v);
+    }
+  };
+  const setSoldiersVisibleSafe = (v: boolean) => {
+    if (soldiersVisibleRef.current !== v) {
+      soldiersVisibleRef.current = v;
+      setSoldiersVisible(v);
+    }
+  };
+  const setCamRiftOpenSafe = (v: boolean) => {
+    if (camRiftOpenRef.current !== v) {
+      camRiftOpenRef.current = v;
+      setCamRiftOpen(v);
+    }
+  };
+  const setInFirstPersonSafe = (v: boolean) => {
+    if (inFirstPersonRef.current !== v) {
+      inFirstPersonRef.current = v;
+      setInFirstPerson(v);
+    }
+  };
+  const setExitBodyRiftsOpenSafe = (v: boolean) => {
+    if (exitBodyRiftsOpenRef.current !== v) {
+      exitBodyRiftsOpenRef.current = v;
+      setExitBodyRiftsOpen(v);
+    }
+  };
+  const setExitCamRiftOpenSafe = (v: boolean) => {
+    if (exitCamRiftOpenRef.current !== v) {
+      exitCamRiftOpenRef.current = v;
+      setExitCamRiftOpen(v);
+    }
+  };
+
+  /** Immediately locks mouse pointer (uses Electron userGesture IPC when available so zero click is required!). */
+  const requestStandoffPointerLock = () => {
+    if (!isParticipant || myEliminatedRef.current || localPhaseRef.current === 'OUTRO') return;
+    if (document.pointerLockElement === gl.domElement) {
+      pointerLockedRef.current = true;
+      wasLockedRef.current = true;
+      return;
+    }
+    if (typeof window !== 'undefined' && window.jengaUpdater?.requestPointerLock) {
+      void window.jengaUpdater.requestPointerLock();
+    } else {
+      try {
+        const res = gl.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            // Browser blocked programmatic pointer lock without gesture
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const [tracers, setTracers] = useState<TracerVisual[]>([]);
   const [damageByPlayer, setDamageByPlayer] = useState<Record<string, FloatingDamageState>>({});
@@ -1456,12 +1623,26 @@ export function StandoffArena3D({
     goBeepPlayedRef.current = false;
     soldierRiftSfxPlayedRef.current = false;
     camRiftSfxPlayedRef.current = false;
+    outroBodyRiftSfxPlayedRef.current = false;
+    outroCamRiftSfxPlayedRef.current = false;
+    outroWinnerStaysFpRef.current = false;
+    outroExitDiveStartPosRef.current = null;
+    outroExitCamRiftPosRef.current = null;
+    wasLockedRef.current = false;
+    userUnlockedPointerRef.current = false;
+    autoLockFiredCountdownRef.current = false;
+    autoLockFiredActiveRef.current = false;
     dropOffsetYRef.current = 1.35;
+    soldierScaleMultRef.current = 1;
     cylinderAngleRef.current = 0;
-    setSoldierRiftsOpen(false);
-    setSoldiersVisible(false);
-    setCamRiftOpen(false);
-    setInFirstPerson(false);
+    setSoldierRiftsOpenSafe(false);
+    setSoldiersVisibleSafe(false);
+    setCamRiftOpenSafe(false);
+    setExitBodyRiftsOpenSafe(false);
+    setExitCamRiftOpenSafe(false);
+    setExitBodyRifts([]);
+    setExitCamRiftPos(null);
+    setInFirstPersonSafe(false);
     setMyEliminated(false);
     onLocalSpectateChange?.(false);
 
@@ -1473,6 +1654,11 @@ export function StandoffArena3D({
     damageMapRef.current = {};
     setDamageByPlayer({});
     setTracers([]);
+
+    // Auto-lock pointer right away on Standoff mount so players don't need to click!
+    if (isParticipant) {
+      requestStandoffPointerLock();
+    }
   }, [standoff.id]);
 
   useEffect(() => {
@@ -1481,23 +1667,52 @@ export function StandoffArena3D({
       outroStartedPerfRef.current = performance.now();
       outroStartCamPosRef.current = camera.position.clone();
       outroStartCamQuatRef.current = camera.quaternion.clone();
+      outroBodyRiftSfxPlayedRef.current = false;
+      outroCamRiftSfxPlayedRef.current = false;
+      outroExitDiveStartPosRef.current = null;
+      outroExitCamRiftPosRef.current = null;
       mouseDownRef.current = false;
-      setInFirstPerson(false);
-      setSoldierRiftsOpen(false);
-      setCamRiftOpen(false);
+      setSoldierRiftsOpenSafe(false);
+      setCamRiftOpenSafe(false);
       onLocalSpectateChange?.(false);
-      if (isParticipant && document.pointerLockElement === gl.domElement) {
-        try {
-          document.exitPointerLock();
-        } catch {
-          // ignore
+
+      // Winner stays in 1st-person to watch bodies rift away & dive into their own exit Rift!
+      const winnerStaysFp = Boolean(
+        isParticipant &&
+          !myEliminatedRef.current &&
+          localRoleId &&
+          standoff.winnerId === localRoleId
+      );
+      outroWinnerStaysFpRef.current = winnerStaysFp;
+      if (!winnerStaysFp) {
+        setInFirstPersonSafe(false);
+        if (isParticipant && document.pointerLockElement === gl.domElement) {
+          try {
+            document.exitPointerLock();
+          } catch {
+            // ignore
+          }
         }
       }
+
+      // Snapshot actual live body positions so Exit Rifts open right above every soldier body!
+      const bodyRifts: Array<{ id: string; pos: Vec3 }> = [];
+      for (const f of fightersList) {
+        if (winnerStaysFp && f.playerId === localRoleId) continue;
+        const rt = fightersMapRef.current.get(f.playerId);
+        if (!rt) continue;
+        bodyRifts.push({
+          id: f.playerId,
+          pos: [rt.pos.x, rt.pos.y + 1.35, rt.pos.z],
+        });
+      }
+      setExitBodyRifts(bodyRifts);
+
       if (isParticipant && standoff.winnerId) {
         soundEngine.playStandoffOutcome(standoff.winnerId === myPlayerId);
       }
     }
-  }, [standoff.phase, standoff.winnerId, isParticipant, myPlayerId, camera, gl.domElement]);
+  }, [standoff.phase, standoff.winnerId, isParticipant, localRoleId, myPlayerId, fightersList, camera, gl.domElement]);
 
   // FPS Input Listeners (WASD, Space, Ctrl/C/Shift Crouch, R Reload, Pointer Lock mouse look, LMB Fire)
   useEffect(() => {
@@ -1548,7 +1763,18 @@ export function StandoffArena3D({
 
     const onMouseMove = (e: MouseEvent) => {
       if (myEliminatedRef.current) return;
-      if (localPhaseRef.current !== 'ACTIVE' && localPhaseRef.current !== 'COUNTDOWN') return;
+      const inWinnerOutroLook =
+        localPhaseRef.current === 'OUTRO' &&
+        outroWinnerStaysFpRef.current &&
+        inFirstPersonRef.current &&
+        !outroExitDiveStartPosRef.current;
+      if (
+        localPhaseRef.current !== 'ACTIVE' &&
+        localPhaseRef.current !== 'COUNTDOWN' &&
+        !inWinnerOutroLook
+      ) {
+        return;
+      }
       const locked = document.pointerLockElement === canvas;
       if (!locked && (e.buttons & 2) === 0) return;
       const myRt = fightersMapRef.current.get(localRoleId);
@@ -1565,12 +1791,9 @@ export function StandoffArena3D({
     const onMouseDown = (e: MouseEvent) => {
       if (myEliminatedRef.current || localPhaseRef.current === 'OUTRO') return;
       if (e.button === 0) {
+        userUnlockedPointerRef.current = false;
         if (document.pointerLockElement !== canvas) {
-          try {
-            canvas.requestPointerLock?.();
-          } catch {
-            // ignore
-          }
+          requestStandoffPointerLock();
         }
         mouseDownRef.current = true;
       }
@@ -1583,7 +1806,18 @@ export function StandoffArena3D({
     };
 
     const onPointerLockChange = () => {
-      pointerLockedRef.current = document.pointerLockElement === canvas;
+      const locked = document.pointerLockElement === canvas;
+      if (locked) {
+        wasLockedRef.current = true;
+        userUnlockedPointerRef.current = false;
+      } else if (
+        wasLockedRef.current &&
+        localPhaseRef.current !== 'OUTRO' &&
+        !myEliminatedRef.current
+      ) {
+        userUnlockedPointerRef.current = true;
+      }
+      pointerLockedRef.current = locked;
     };
 
     const onBlur = () => {
@@ -1692,7 +1926,7 @@ export function StandoffArena3D({
     if (victimId === localRoleId && !myEliminatedRef.current) {
       myEliminatedRef.current = true;
       setMyEliminated(true);
-      setInFirstPerson(false);
+      setInFirstPersonSafe(false);
       mouseDownRef.current = false;
       keysRef.current.clear();
       if (document.pointerLockElement === gl.domElement) {
@@ -1739,16 +1973,14 @@ export function StandoffArena3D({
 
         const shouldOpenTowerRifts =
           elapsedSinceMount >= INTRO_RIFTS_OPEN && elapsedSinceMount < INTRO_CAM_RIFT_START + 120;
-        if (shouldOpenTowerRifts !== soldierRiftsOpen) {
-          setSoldierRiftsOpen(shouldOpenTowerRifts);
-        }
+        setSoldierRiftsOpenSafe(shouldOpenTowerRifts);
         if (elapsedSinceMount >= INTRO_RIFTS_OPEN && !soldierRiftSfxPlayedRef.current) {
           soldierRiftSfxPlayedRef.current = true;
           soundEngine.playStandoffRift(false);
         }
 
         if (elapsedSinceMount >= INTRO_SOLDIERS_DROP) {
-          if (!soldiersVisible) setSoldiersVisible(true);
+          setSoldiersVisibleSafe(true);
           const dropU = THREE.MathUtils.clamp((elapsedSinceMount - INTRO_SOLDIERS_DROP) / 420, 0, 1);
           const dropEase = 1 - Math.pow(1 - dropU, 3);
           dropOffsetYRef.current = 1.35 * (1 - dropEase);
@@ -1760,17 +1992,13 @@ export function StandoffArena3D({
           const shouldOpenCamRift =
             elapsedSinceMount >= INTRO_CAM_RIFT_START &&
             elapsedSinceMount < INTRO_CAM_RIFT_ENTER + 120;
-          if (shouldOpenCamRift !== camRiftOpen) {
-            setCamRiftOpen(shouldOpenCamRift);
-          }
+          setCamRiftOpenSafe(shouldOpenCamRift);
           if (elapsedSinceMount >= INTRO_CAM_RIFT_START && !camRiftSfxPlayedRef.current) {
             camRiftSfxPlayedRef.current = true;
             soundEngine.playStandoffRift(true);
           }
           const isNowFp = elapsedSinceMount >= INTRO_CAM_RIFT_ENTER;
-          if (isNowFp !== inFirstPerson) {
-            setInFirstPerson(isNowFp);
-          }
+          setInFirstPersonSafe(isNowFp);
           if (elapsedSinceMount >= INTRO_CAM_RIFT_ENTER - 220) {
             const distFromPeak = Math.abs(elapsedSinceMount - INTRO_CAM_RIFT_ENTER);
             if (elapsedSinceMount < INTRO_CAM_RIFT_ENTER) {
@@ -1783,10 +2011,19 @@ export function StandoffArena3D({
       } else if (elapsedSinceMount < countdownEndMs) {
         localPhaseRef.current = 'COUNTDOWN';
         dropOffsetYRef.current = 0;
-        if (!soldiersVisible) setSoldiersVisible(true);
-        if (soldierRiftsOpen) setSoldierRiftsOpen(false);
-        if (camRiftOpen) setCamRiftOpen(false);
-        if (isParticipant && !myEliminatedRef.current && !inFirstPerson) setInFirstPerson(true);
+        soldierScaleMultRef.current = 1;
+        setSoldiersVisibleSafe(true);
+        setSoldierRiftsOpenSafe(false);
+        setCamRiftOpenSafe(false);
+        if (isParticipant && !myEliminatedRef.current) {
+          setInFirstPersonSafe(true);
+          if (!autoLockFiredCountdownRef.current) {
+            autoLockFiredCountdownRef.current = true;
+            if (!pointerLockedRef.current && !userUnlockedPointerRef.current) {
+              requestStandoffPointerLock();
+            }
+          }
+        }
 
         const remMs = Math.max(0, countdownEndMs - elapsedSinceMount);
         countdownSec = Math.max(1, Math.ceil(remMs / 1000));
@@ -1797,8 +2034,17 @@ export function StandoffArena3D({
       } else {
         localPhaseRef.current = 'ACTIVE';
         dropOffsetYRef.current = 0;
-        if (!soldiersVisible) setSoldiersVisible(true);
-        if (isParticipant && !myEliminatedRef.current && !inFirstPerson) setInFirstPerson(true);
+        soldierScaleMultRef.current = 1;
+        setSoldiersVisibleSafe(true);
+        if (isParticipant && !myEliminatedRef.current) {
+          setInFirstPersonSafe(true);
+          if (!autoLockFiredActiveRef.current) {
+            autoLockFiredActiveRef.current = true;
+            if (!pointerLockedRef.current && !userUnlockedPointerRef.current) {
+              requestStandoffPointerLock();
+            }
+          }
+        }
         if (!goBeepPlayedRef.current) {
           goBeepPlayedRef.current = true;
           soundEngine.playStandoffCountdownTick(true);
@@ -1807,8 +2053,78 @@ export function StandoffArena3D({
       }
     } else {
       localPhaseRef.current = 'OUTRO';
-      dropOffsetYRef.current = 0;
-      if (!soldiersVisible) setSoldiersVisible(true);
+      const outroElapsed = now - (outroStartedPerfRef.current ?? now);
+
+      // 1a. Open Exit Rifts above all soldier bodies and suck them up & vanish
+      const shouldOpenBodyRifts =
+        outroElapsed >= OUTRO_BODY_RIFTS_OPEN && outroElapsed < OUTRO_BODY_RIFTS_CLOSE;
+      setExitBodyRiftsOpenSafe(shouldOpenBodyRifts);
+      if (outroElapsed >= OUTRO_BODY_RIFTS_OPEN && !outroBodyRiftSfxPlayedRef.current) {
+        outroBodyRiftSfxPlayedRef.current = true;
+        soundEngine.playStandoffRift(false);
+      }
+
+      if (outroElapsed < OUTRO_BODIES_LIFT_START) {
+        dropOffsetYRef.current = 0;
+        soldierScaleMultRef.current = 1;
+        setSoldiersVisibleSafe(true);
+      } else if (outroElapsed < OUTRO_BODIES_VANISH) {
+        const liftU = THREE.MathUtils.clamp(
+          (outroElapsed - OUTRO_BODIES_LIFT_START) /
+            (OUTRO_BODIES_VANISH - OUTRO_BODIES_LIFT_START),
+          0,
+          1
+        );
+        const liftEase = liftU * liftU;
+        dropOffsetYRef.current = 1.35 * liftEase;
+        soldierScaleMultRef.current = Math.max(0.04, 1 - 0.94 * liftEase);
+        setSoldiersVisibleSafe(true);
+      } else {
+        setSoldiersVisibleSafe(false);
+      }
+
+      // 1b. Winner stays in 1st-person until their own Exit Rift opens ahead and they dive through it!
+      if (outroWinnerStaysFpRef.current) {
+        if (outroElapsed >= OUTRO_CAM_RIFT_OPEN && !outroExitCamRiftPosRef.current) {
+          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+          fwd.y = THREE.MathUtils.clamp(fwd.y, -0.18, 0.35);
+          fwd.normalize();
+          const riftWorldPos = camera.position.clone().addScaledVector(fwd, 2.25);
+          outroExitCamRiftPosRef.current = riftWorldPos;
+          setExitCamRiftPos([riftWorldPos.x, riftWorldPos.y, riftWorldPos.z]);
+          setExitCamRiftOpenSafe(true);
+          if (!outroCamRiftSfxPlayedRef.current) {
+            outroCamRiftSfxPlayedRef.current = true;
+            soundEngine.playStandoffRift(true);
+          }
+        }
+
+        if (outroElapsed >= OUTRO_CAM_RIFT_DIVE && !outroExitDiveStartPosRef.current) {
+          outroExitDiveStartPosRef.current = camera.position.clone();
+          outroStartCamQuatRef.current = camera.quaternion.clone();
+        }
+
+        if (outroElapsed >= OUTRO_CAM_RIFT_ENTER - 220) {
+          const distFromPeak = Math.abs(outroElapsed - OUTRO_CAM_RIFT_ENTER);
+          if (outroElapsed < OUTRO_CAM_RIFT_ENTER) {
+            riftFlashOpacity = THREE.MathUtils.clamp(1 - distFromPeak / 220, 0, 1);
+          } else {
+            riftFlashOpacity = THREE.MathUtils.clamp(1 - distFromPeak / 680, 0, 1);
+          }
+        }
+
+        if (outroElapsed >= OUTRO_CAM_RIFT_ENTER) {
+          setInFirstPersonSafe(false);
+          setExitCamRiftOpenSafe(false);
+          if (document.pointerLockElement === gl.domElement) {
+            try {
+              document.exitPointerLock();
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
     }
 
     // Smoothly blend crouch animation for all fighters every frame
@@ -1890,14 +2206,6 @@ export function StandoffArena3D({
       }
     }
 
-    // Refresh full-tower colliders once on the first active physics frame so every frozen Rapier body matches 1:1
-    if (!collidersRefreshedRef.current) {
-      allBlockCollidersRef.current = buildStandoffBlockColliders(
-        blocks,
-        liveBlockBodiesRef?.current
-      );
-      collidersRefreshedRef.current = true;
-    }
     const allColliders = allBlockCollidersRef.current;
 
     // 3. Local Mode Tactical Bot AI (supports 1v1 bot AND multi-bot GunJenga FFA!)
@@ -2424,35 +2732,112 @@ export function StandoffArena3D({
         }
       } else if (localPhaseRef.current === 'OUTRO') {
         const outroStart = outroStartedPerfRef.current ?? now;
-        const u = THREE.MathUtils.clamp((now - outroStart) / STANDOFF_OUTRO_MS, 0, 1);
-        const swoopU = THREE.MathUtils.clamp((u - 0.28) / 0.72, 0, 1);
-        const ease =
-          swoopU < 0.5 ? 4 * swoopU * swoopU * swoopU : 1 - Math.pow(-2 * swoopU + 2, 3) / 2;
-        if (outroStartCamPosRef.current) {
-          camera.position.lerpVectors(outroStartCamPosRef.current, savedCamPosRef.current, ease);
+        const outroElapsed = now - outroStart;
+
+        if (outroWinnerStaysFpRef.current) {
+          if (outroElapsed < OUTRO_CAM_RIFT_DIVE) {
+            // Winner remains in 1st-person on the tower watching bodies rift away & Exit Rift open ahead
+            const eyeH = THREE.MathUtils.lerp(STAND_EYE_HEIGHT, CROUCH_EYE_HEIGHT, myRt.crouchBlend);
+            camera.position.set(myRt.pos.x, myRt.pos.y + eyeH, myRt.pos.z);
+            camera.rotation.order = 'YXZ';
+            camera.rotation.y = myRt.yaw;
+            camera.rotation.x = myRt.pitch;
+            camera.rotation.z = 0;
+            crouchBlendRef.current = myRt.crouchBlend;
+            walkingRef.current = false;
+          } else if (
+            outroElapsed < OUTRO_CAM_RIFT_ENTER &&
+            outroExitDiveStartPosRef.current &&
+            outroExitCamRiftPosRef.current
+          ) {
+            // Winner's 1st-person camera accelerates straight into the Exit Rift!
+            const diveU = THREE.MathUtils.clamp(
+              (outroElapsed - OUTRO_CAM_RIFT_DIVE) /
+                (OUTRO_CAM_RIFT_ENTER - OUTRO_CAM_RIFT_DIVE),
+              0,
+              1
+            );
+            const diveEase = diveU * diveU * diveU;
+            camera.position.lerpVectors(
+              outroExitDiveStartPosRef.current,
+              outroExitCamRiftPosRef.current,
+              diveEase
+            );
+            const dummy = new THREE.Object3D();
+            dummy.position.copy(outroExitDiveStartPosRef.current);
+            dummy.lookAt(outroExitCamRiftPosRef.current);
+            if (outroStartCamQuatRef.current) {
+              const lookEase = 1 - Math.pow(1 - diveU, 2);
+              camera.quaternion.slerpQuaternions(
+                outroStartCamQuatRef.current,
+                dummy.quaternion,
+                lookEase
+              );
+            } else {
+              camera.lookAt(outroExitCamRiftPosRef.current);
+            }
+          } else {
+            // Emerged out of the Exit Rift into sky view -> smoothly glide back to pre-standoff camera!
+            const skyU = THREE.MathUtils.clamp(
+              (outroElapsed - OUTRO_CAM_RIFT_ENTER) /
+                Math.max(1, STANDOFF_OUTRO_MS - OUTRO_CAM_RIFT_ENTER),
+              0,
+              1
+            );
+            const ease =
+              skyU < 0.5 ? 4 * skyU * skyU * skyU : 1 - Math.pow(-2 * skyU + 2, 3) / 2;
+            camera.position.lerpVectors(overviewCamPos, savedCamPosRef.current, ease);
+            const lookPt = new THREE.Vector3().lerpVectors(
+              overviewLookTarget,
+              savedTargetRef.current,
+              ease
+            );
+            camera.lookAt(lookPt);
+            if (controlsRef.current) {
+              controlsRef.current.target.copy(lookPt);
+              controlsRef.current.update();
+            }
+          }
+        } else {
+          // Defeated participant watches bodies rift away, then smoothly glides back to pre-standoff sky view
+          const swoopU = THREE.MathUtils.clamp(
+            (outroElapsed - 1400) / Math.max(1, STANDOFF_OUTRO_MS - 1400),
+            0,
+            1
+          );
+          const ease =
+            swoopU < 0.5 ? 4 * swoopU * swoopU * swoopU : 1 - Math.pow(-2 * swoopU + 2, 3) / 2;
+          if (outroStartCamPosRef.current) {
+            camera.position.lerpVectors(outroStartCamPosRef.current, savedCamPosRef.current, ease);
+          }
+          const skyLookQuat = new THREE.Quaternion();
+          const dummy = new THREE.Object3D();
+          dummy.position.copy(camera.position);
+          dummy.lookAt(savedTargetRef.current);
+          skyLookQuat.copy(dummy.quaternion);
+          if (outroStartCamQuatRef.current) {
+            camera.quaternion.slerpQuaternions(outroStartCamQuatRef.current, skyLookQuat, ease);
+          }
+          if (controlsRef.current) {
+            controlsRef.current.target.copy(savedTargetRef.current);
+            controlsRef.current.update();
+          }
         }
-        const skyLookQuat = new THREE.Quaternion();
-        const dummy = new THREE.Object3D();
-        dummy.position.copy(camera.position);
-        dummy.lookAt(savedTargetRef.current);
-        skyLookQuat.copy(dummy.quaternion);
-        if (outroStartCamQuatRef.current) {
-          camera.quaternion.slerpQuaternions(outroStartCamQuatRef.current, skyLookQuat, ease);
-        }
-        if (controlsRef.current) {
-          controlsRef.current.target.copy(savedTargetRef.current);
-          controlsRef.current.update();
-        }
-        if (u >= 1 && !outroDoneSentRef.current) {
+
+        if (outroElapsed >= STANDOFF_OUTRO_MS && !outroDoneSentRef.current) {
           outroDoneSentRef.current = true;
           onStandoffOutroDone();
         }
       }
     } else if (localPhaseRef.current === 'OUTRO') {
       const outroStart = outroStartedPerfRef.current ?? now;
+      const outroElapsed = now - outroStart;
       if (isParticipant && myEliminatedRef.current) {
-        const u = THREE.MathUtils.clamp((now - outroStart) / STANDOFF_OUTRO_MS, 0, 1);
-        const swoopU = THREE.MathUtils.clamp((u - 0.28) / 0.72, 0, 1);
+        const swoopU = THREE.MathUtils.clamp(
+          (outroElapsed - 1400) / Math.max(1, STANDOFF_OUTRO_MS - 1400),
+          0,
+          1
+        );
         const ease =
           swoopU < 0.5 ? 4 * swoopU * swoopU * swoopU : 1 - Math.pow(-2 * swoopU + 2, 3) / 2;
         if (outroStartCamPosRef.current) {
@@ -2462,11 +2847,11 @@ export function StandoffArena3D({
           controlsRef.current.target.copy(savedTargetRef.current);
           controlsRef.current.update();
         }
-        if (u >= 1 && !outroDoneSentRef.current) {
+        if (outroElapsed >= STANDOFF_OUTRO_MS && !outroDoneSentRef.current) {
           outroDoneSentRef.current = true;
           onStandoffOutroDone();
         }
-      } else if (now - outroStart >= STANDOFF_OUTRO_MS + 200 && !outroDoneSentRef.current) {
+      } else if (outroElapsed >= STANDOFF_OUTRO_MS + 200 && !outroDoneSentRef.current) {
         outroDoneSentRef.current = true;
         onStandoffOutroDone();
       }
@@ -2554,8 +2939,28 @@ export function StandoffArena3D({
         />
       )}
 
-      {/* First-Person 6-Shot Revolver Viewmodel */}
-      {isParticipant && !myEliminated && inFirstPerson && standoff.phase !== 'OUTRO' && myFighterMeta && (
+      {/* Exit Fortnite Rifts above EVERY soldier's live body position during Outro! */}
+      {exitBodyRifts.map((r) => (
+        <FortniteRift3D
+          key={`exit-body-rift-${r.id}`}
+          position={r.pos}
+          scale={0.95}
+          active={exitBodyRiftsOpen}
+        />
+      ))}
+
+      {/* Personal Camera Exit Rift (winner dives straight into this Rift from 1st-person to return to sky view!) */}
+      {exitCamRiftPos && (
+        <FortniteRift3D
+          position={exitCamRiftPos}
+          scale={1.35}
+          active={exitCamRiftOpen}
+          faceCamera
+        />
+      )}
+
+      {/* First-Person 6-Shot Revolver Viewmodel (stays visible during winner's 1st-person Rift exit!) */}
+      {isParticipant && !myEliminated && inFirstPerson && myFighterMeta && (
         <FirstPersonRevolver
           teamColor={myFighterMeta.color}
           recoilRef={recoilRef}
@@ -2591,6 +2996,7 @@ export function StandoffArena3D({
             isDefeated={isDefeated}
             visible={soldiersVisible}
             dropOffsetYRef={dropOffsetYRef}
+            scaleMultRef={soldierScaleMultRef}
             showSpectatorName={isSpectatingNow}
             damagePopup={damageByPlayer[f.playerId] ?? null}
           />

@@ -1,5 +1,20 @@
 # Timber Stack Changelog
 
+## v1.0.48
+### Standoff Stability & Rift Exit Animation, Auto-Pointer Lock, Fullscreen Launch, Duel Punishment Wheel & GunJenga Rematch Fix
+- **🛠️ Fixed Standoff Entry Crash & Vertical Brick Teleport Bug**:
+  - Paused Rapier `<Physics>` during active Standoffs, eliminated dynamic `<pointLight>` / `<Sparkles>` shader spikes on Standoff mount, wrapped Standoff rendering in a crash-safe `StandoffErrorBoundary`, and guarded Standoff audio calls.
+  - Fixed walking against upright/vertical bricks teleporting players onto the top of the brick by rewriting floor, ceiling, and horizontal collision to exact orientation-agnostic OBB ray/surface checks.
+- **⚡ Standoff 1st-Person Rift Exit Animation**:
+  - Winning a Standoff now keeps the last survivor in 1st-person during the exit animation instead of snapping immediately to sky view.
+  - Exit Fortnite Rifts tear open above every soldier's live body position to lift, shrink, and rift all standoff bodies away, followed by a personal Exit Rift opening right ahead of the winner's 1st-person view that they dive through (with cyan-white warp flash) before smoothly returning to the tower camera.
+- **🎡 New 1v1 Standoff Duel Punishment (Lose Held Ability + Punishment Wheel)**:
+  - Losing a 1v1 Standoff duel now strips the loser's held power-up and forces them to spin the **12-wedge Punishment Wheel of bad abilities** (visible live to all players) — the landed bad ability immediately applies against them for their turn.
+- **🎯 Instant Auto-Pointer Lock on Standoff Start & Fullscreen Default Launch**:
+  - Electron now launches in **fullscreen by default** (`fullscreen: true`) and exposes a `userGesture` pointer-lock IPC bridge so mouse aim locks automatically when Standoffs begin without needing to click first (while still respecting `Esc` to unlock).
+- **🔄 Fixed GunJenga Rematch Counter Reset**:
+  - Rematching in GunJenga mode now properly resets `gunJengaTurnsSinceStandoff` to `0`, clears lingering Standoff/Punishment Wheel states, and keeps mystery power-up blocks disabled in local rematches.
+
 ## v1.0.47
 ### New Game Mode "GunJenga", Full-Tower Standoff Collision, Through-Walls X-Ray & Rebalanced 1v1 Punishment
 - **🔫 New Game Mode — GunJenga (`GUN_JENGA`)**:
