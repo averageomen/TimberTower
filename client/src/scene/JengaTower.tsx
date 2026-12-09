@@ -48,6 +48,11 @@ import {
   RoomStatus,
   ShimWedgeState,
   SmiteEffectState,
+  StandoffHitPayload,
+  StandoffHudSnapshot,
+  StandoffPosePayload,
+  StandoffShotPayload,
+  StandoffState,
   ThisAintMineState,
   Vec3,
   ZoneCallTarget,
@@ -69,6 +74,7 @@ import {
 } from './AbilityProps3D';
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
+import { StandoffArena3D } from './StandoffArena3D';
 
 interface JengaTowerProps {
   blocks: BlockState[];
@@ -104,6 +110,21 @@ interface JengaTowerProps {
   karateSmash?: KarateSmashState | null;
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
+  standoff?: StandoffState | null;
+  isLocalMode?: boolean;
+  standoffPosesRef?: React.MutableRefObject<Map<string, StandoffPosePayload>>;
+  standoffShotsRef?: React.MutableRefObject<StandoffShotPayload[]>;
+  standoffHitsRef?: React.MutableRefObject<StandoffHitPayload[]>;
+  onSendStandoffPose?: (pose: StandoffPosePayload) => void;
+  onSendStandoffShot?: (shot: StandoffShotPayload) => void;
+  onSendStandoffHit?: (hit: StandoffHitPayload) => void;
+  onStandoffHudUpdate?: (snapshot: StandoffHudSnapshot) => void;
+  onStandoffResolve?: (
+    winnerId: string,
+    loserId: string,
+    reason: 'ELIMINATED' | 'FELL_OFF'
+  ) => void;
+  onStandoffOutroDone?: () => void;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
@@ -638,6 +659,17 @@ function TowerPhysicsContent({
   karateSmash = null,
   lawAndOrder = null,
   thisAintMine = null,
+  standoff = null,
+  isLocalMode = false,
+  standoffPosesRef,
+  standoffShotsRef,
+  standoffHitsRef,
+  onSendStandoffPose,
+  onSendStandoffShot,
+  onSendStandoffHit,
+  onStandoffHudUpdate,
+  onStandoffResolve,
+  onStandoffOutroDone,
   mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
@@ -670,6 +702,16 @@ function TowerPhysicsContent({
   onCollapse,
 }: JengaTowerProps) {
   const { camera, pointer, gl } = useThree();
+  const isStandoffActive = Boolean(standoff && status === 'PLAYING');
+  const isStandoffParticipant = Boolean(
+    isStandoffActive &&
+      standoff &&
+      myPlayerId &&
+      (myPlayerId === standoff.challengerId || myPlayerId === standoff.opponentId)
+  );
+  const fallbackStandoffPosesRef = useRef<Map<string, StandoffPosePayload>>(new Map());
+  const fallbackStandoffShotsRef = useRef<StandoffShotPayload[]>([]);
+  const fallbackStandoffHitsRef = useRef<StandoffHitPayload[]>([]);
   const { world, rapier } = useRapier();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const bodyRefs = useRef<Map<number, RapierRigidBody>>(new Map());
@@ -1327,7 +1369,7 @@ function TowerPhysicsContent({
   const canInteractBlock = useCallback(
     (blockId: number) => {
       if (!canActLocally) return false;
-      if (lawAndOrder) return false;
+      if (lawAndOrder || isStandoffActive) return false;
       if (pendingPlacementRef.current !== null) return false;
       if (groupEffortLockedByOthers.has(blockId)) return false;
       if (activeBlockId !== null && activeBlockId !== blockId) return false;
@@ -1336,6 +1378,7 @@ function TowerPhysicsContent({
     [
       canActLocally,
       lawAndOrder,
+      isStandoffActive,
       groupEffortLockedByOthers,
       activeBlockId,
       blocks,
@@ -2193,7 +2236,7 @@ function TowerPhysicsContent({
   const handlePointerDown = useCallback(
     (blockId: number, e: ThreeEvent<PointerEvent>) => {
       if (e.button !== 0) return;
-      if (lawAndOrder) return;
+      if (lawAndOrder || isStandoffActive) return;
       const isOffTurnSmite =
         (powerUpTargeting === 'SMITE' || powerUpTargeting === 'SUPER_SMITE') &&
         status === 'PLAYING';
@@ -3776,7 +3819,12 @@ function TowerPhysicsContent({
     }
 
     // 2. Wake sleeping blocks slightly when tower is disturbed & check fall collapse
-    if (isLocalSimulator && !lawAndOrder && performance.now() > spawnProtectionUntilRef.current) {
+    if (
+      isLocalSimulator &&
+      !lawAndOrder &&
+      !isStandoffActive &&
+      performance.now() > spawnProtectionUntilRef.current
+    ) {
       // Amplify horizontal slip for blocks resting on an Ice Block, Baby-Oiled block, or Pigeon Poop splat
       const oilContactsByOther = new Map<
         number,
@@ -4272,7 +4320,7 @@ function TowerPhysicsContent({
 
     // 5. WASD + Q/E (Up/Down) camera movement, gentle tall-tower auto-follow, and open-ceiling room bounds
     const controls = controlsRef.current;
-    if (controls && !karateCameraLocked) {
+    if (controls && !karateCameraLocked && !isStandoffParticipant) {
       const dt = Math.min(delta, 0.05);
       const maxTargetY = Math.max(70, towerTopY + 12);
       const maxCamY = Math.max(105, towerTopY + 60);
@@ -4358,7 +4406,7 @@ function TowerPhysicsContent({
       <OrbitControls
         ref={controlsRef}
         makeDefault
-        enabled={orbitEnabled && !karateCameraLocked}
+        enabled={orbitEnabled && !karateCameraLocked && !isStandoffParticipant}
         enablePan={true}
         screenSpacePanning={true}
         mouseButtons={{
@@ -4589,6 +4637,26 @@ function TowerPhysicsContent({
         />
       )}
 
+      {standoff && status === 'PLAYING' && (
+        <StandoffArena3D
+          key={`standoff-${standoff.id}`}
+          standoff={standoff}
+          blocks={blocks}
+          myPlayerId={myPlayerId}
+          isLocalMode={isLocalMode}
+          controlsRef={controlsRef}
+          incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}
+          incomingShotsRef={standoffShotsRef ?? fallbackStandoffShotsRef}
+          incomingHitsRef={standoffHitsRef ?? fallbackStandoffHitsRef}
+          onSendPose={onSendStandoffPose ?? (() => {})}
+          onSendShot={onSendStandoffShot ?? (() => {})}
+          onSendHit={onSendStandoffHit ?? (() => {})}
+          onHudUpdate={onStandoffHudUpdate ?? (() => {})}
+          onStandoffResolve={onStandoffResolve ?? (() => {})}
+          onStandoffOutroDone={onStandoffOutroDone ?? (() => {})}
+        />
+      )}
+
       {smokeScreenActive && (status === 'PLAYING' || status === 'SETTLING') && (
         <SmokeScreenCloud towerTopY={towerTopY} />
       )}
@@ -4808,7 +4876,7 @@ function TowerPhysicsContent({
             <JengaBlock
               key={`${matchResetVersion}-${block.id}`}
               block={block}
-              isDynamic={isLocalSimulator && !isAnchoredHere}
+              isDynamic={isLocalSimulator && !isAnchoredHere && !isStandoffActive}
               isAnchoredByEasyExtract={isAnchoredHere}
               isLockedOutByZone={isLockedByZone}
               isRowCallTarget={isRowCallTargetHere}

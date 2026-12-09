@@ -22,6 +22,7 @@ import {
   CompactBlockTuple,
   computeLawAndOrderAlignment,
   computePerfectAlignment,
+  computeStandoffArenaSpawns,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -73,6 +74,10 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
+  STANDOFF_PENALTY_PULLS,
+  StandoffHitPayload,
+  StandoffPosePayload,
+  StandoffShotPayload,
   SUPER_STACK_POWER_UPS,
   SuperPullNoticeState,
   THIS_AINT_MINE_DURATION_MS,
@@ -93,6 +98,7 @@ const CLEAR_TURN_ABILITIES = {
   activeTurnSmokeScreen: false,
   activeTurnZoneCall: null,
   activeTurnRowCall: null,
+  activeTurnNoPowerUpPickup: false,
   pieceOnHandBlockId: null,
   superglueArmed: false,
   bouncyCastleArmed: false,
@@ -113,6 +119,7 @@ const CLEAR_TURN_ABILITIES = {
   karateSmash: null,
   lawAndOrder: null,
   thisAintMine: null,
+  standoff: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -186,6 +193,9 @@ export interface SupabaseRoomCallbacks {
   onBlockGrabbed: (payload: { blockId: number; playerId: string; committed: boolean }) => void;
   onCoopDrag?: (payload: RemoteCoopDragPayload) => void;
   onCoopPlaceRequest?: (payload: CoopPlaceRequestPayload) => void;
+  onStandoffPose?: (payload: StandoffPosePayload) => void;
+  onStandoffShot?: (payload: StandoffShotPayload) => void;
+  onStandoffHit?: (payload: StandoffHitPayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onDramaticBanner?: (banner: DramaticBannerState) => void;
@@ -643,7 +653,7 @@ class SupabaseRoomController {
     const backupDelayMs = isCoord ? 0 : 650;
     const serverNow = this.getServerNow();
 
-    if (state.status === 'PLAYING') {
+    if (state.status === 'PLAYING' && !state.standoff) {
       const remaining = Math.max(0, state.turnStartedAt + state.turnDurationMs - serverNow);
       this.turnTimeoutId = window.setTimeout(() => {
         void this.handleTurnTimeout(!isCoord);
@@ -915,8 +925,10 @@ class SupabaseRoomController {
       const committed = await this.commitAndBroadcastState(nextState, false, 'SETTLING');
       if (!committed) return;
       await this.broadcastSystemChat(
-        `✌️ Double Pull! ${samePlayer?.name ?? 'Player'} must stack 1 more block!`,
-        '✌️'
+        this.roomState.activeTurnNoPowerUpPickup
+          ? `🔫 Standoff Penalty! ${samePlayer?.name ?? 'Player'} must stack ${pullsRemaining - 1} more block${pullsRemaining - 1 === 1 ? '' : 's'} (no power-ups)!`
+          : `✌️ Double Pull! ${samePlayer?.name ?? 'Player'} must stack 1 more block!`,
+        this.roomState.activeTurnNoPowerUpPickup ? '🔫' : '✌️'
       );
       return;
     }
@@ -925,6 +937,14 @@ class SupabaseRoomController {
       this.roomState,
       this.roomState.currentTurnIndex
     );
+    const nextPlayerObj = this.roomState.players[nextTurnIndex];
+    const nextPenaltyPulls = nextPlayerObj?.standoffPenaltyPulls ?? 0;
+    const applyStandoffPenaltyNext = nextPenaltyPulls > 0;
+    const nextTurnPlayers = applyStandoffPenaltyNext
+      ? this.roomState.players.map((p, idx) =>
+          idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
+        )
+      : this.roomState.players;
     const burnStep =
       powerUpsOn || this.roomState.presetMode === 'HOT_TOWER'
         ? advanceBurningBlocksOnTurn(sanitized)
@@ -956,6 +976,7 @@ class SupabaseRoomController {
 
     const nextState: RoomState = {
       ...this.roomState,
+      players: nextTurnPlayers,
       status: 'PLAYING',
       settlingStartedAt: null,
       turnStartedAt: this.getServerNow(),
@@ -966,7 +987,8 @@ class SupabaseRoomController {
           : TURN_DURATION_MS,
       currentTurnIndex: nextTurnIndex,
       burningBlock: null,
-      pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
+      pullsRemainingThisTurn: Math.max(applyDoublePullNext ? 2 : 1, nextPenaltyPulls),
+      activeTurnNoPowerUpPickup: applyStandoffPenaltyNext,
       activeTurnLeadBlock: applyLeadNext,
       activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,
@@ -1548,6 +1570,21 @@ class SupabaseRoomController {
           this.callbacks?.onCoopPlaceRequest?.(payload as CoopPlaceRequestPayload);
         }
       })
+      .on('broadcast', { event: 'standoff:pose' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onStandoffPose?.(payload as StandoffPosePayload);
+        }
+      })
+      .on('broadcast', { event: 'standoff:shot' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onStandoffShot?.(payload as StandoffShotPayload);
+        }
+      })
+      .on('broadcast', { event: 'standoff:hit' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onStandoffHit?.(payload as StandoffHitPayload);
+        }
+      })
       .on('broadcast', { event: 'coop:grab' }, ({ payload }) => {
         if (payload && this.isCoordinator()) {
           const p = payload as { playerId: string; blockId: number; committed: boolean };
@@ -1732,6 +1769,18 @@ class SupabaseRoomController {
       return true;
     }
     if ((incoming.thisAintMine?.id ?? null) !== (local.thisAintMine?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.standoff?.id ?? null) !== (local.standoff?.id ?? null)) {
+      return true;
+    }
+    if ((incoming.standoff?.phase ?? null) !== (local.standoff?.phase ?? null)) {
+      return true;
+    }
+    if (
+      Boolean(incoming.activeTurnNoPowerUpPickup) !==
+      Boolean(local.activeTurnNoPowerUpPickup)
+    ) {
       return true;
     }
     if ((incoming.dramaticBanner?.id ?? null) !== (local.dramaticBanner?.id ?? null)) {
@@ -3055,7 +3104,10 @@ class SupabaseRoomController {
     const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
     const isHotTower = this.roomState.presetMode === 'HOT_TOWER';
     let grantedPowerUp: PowerUpType | null = null;
-    const collectedPowerUp = powerUpsOn && Boolean(targetBlock?.hasMysteryPowerUp);
+    const collectedPowerUp =
+      powerUpsOn &&
+      !this.roomState.activeTurnNoPowerUpPickup &&
+      Boolean(targetBlock?.hasMysteryPowerUp);
     const applyInfernoCurseNow =
       powerUpsOn &&
       Boolean(this.roomState.activeTurnInferno) &&
@@ -3316,6 +3368,7 @@ class SupabaseRoomController {
     options?: {
       zoneCall?: ZoneCallTarget;
       rowCall?: number;
+      standoffTargetId?: string;
       shimWedge?: Omit<ShimWedgeState, 'id'>;
       iceBlockIds?: number[];
       karateSmash?: {
@@ -4301,6 +4354,51 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'STANDOFF') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Standoff can only be used before pulling a block.');
+        return;
+      }
+      const targetId = options?.standoffTargetId;
+      const opponent = this.roomState.players.find(
+        (p) => p.id === targetId && p.id !== active.id && !p.eliminated && p.connected
+      );
+      if (!opponent) {
+        this.callbacks?.onError('Pick another active player for the Standoff!');
+        return;
+      }
+      const serverNow = this.getServerNow();
+      const { towerTopY, challengerSpawn, opponentSpawn } = computeStandoffArenaSpawns(
+        this.roomState.blocks
+      );
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        standoff: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          challengerId: active.id,
+          challengerName: active.name,
+          opponentId: opponent.id,
+          opponentName: opponent.name,
+          startedAt: serverNow,
+          towerTopY,
+          challengerSpawn,
+          opponentSpawn,
+          phase: 'INTRO',
+        },
+        abilityNotice: makeNotice(
+          'STANDOFF',
+          active.name,
+          `Challenged ${opponent.name} to a 1v1 rooftop AR Standoff!`
+        ),
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('STANDOFF', true);
+      return;
+    }
+
     if (powerUp === 'KARATE_FLICK') {
       if (this.roomState.activeBlockId !== null) {
         this.callbacks?.onError('Karate Flick can only be used before pulling a block.');
@@ -4680,6 +4778,135 @@ class SupabaseRoomController {
     await this.commitAndBroadcastState(nextState);
   }
 
+  public sendStandoffPose(payload: StandoffPosePayload): void {
+    if (!this.channel || !this.roomState?.standoff) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'standoff:pose',
+      payload,
+    });
+  }
+
+  public sendStandoffShot(payload: StandoffShotPayload): void {
+    if (!this.channel || !this.roomState?.standoff) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'standoff:shot',
+      payload,
+    });
+  }
+
+  public sendStandoffHit(payload: StandoffHitPayload): void {
+    if (!this.channel || !this.roomState?.standoff) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'standoff:hit',
+      payload,
+    });
+  }
+
+  public async resolveStandoff(
+    winnerId: string,
+    loserId: string,
+    reason: 'ELIMINATED' | 'FELL_OFF'
+  ): Promise<void> {
+    if (
+      !this.roomState ||
+      this.roomState.status !== 'PLAYING' ||
+      !this.roomState.standoff ||
+      this.roomState.standoff.phase === 'OUTRO'
+    ) {
+      return;
+    }
+    const st = this.roomState.standoff;
+    const isParticipant =
+      this.clientId === st.challengerId || this.clientId === st.opponentId;
+    if (!isParticipant && !this.isCoordinator()) return;
+
+    const winnerName =
+      winnerId === st.challengerId ? st.challengerName : st.opponentName;
+    const loserName =
+      loserId === st.challengerId ? st.challengerName : st.opponentName;
+    const serverNow = this.getServerNow();
+    const nextState: RoomState = {
+      ...this.roomState,
+      standoff: {
+        ...st,
+        phase: 'OUTRO',
+        winnerId,
+        winnerName,
+        loserId,
+        loserName,
+        reason,
+        endedAt: serverNow,
+      },
+    };
+    await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+  }
+
+  public async finishStandoff(): Promise<void> {
+    if (
+      !this.roomState ||
+      this.roomState.status !== 'PLAYING' ||
+      !this.roomState.standoff ||
+      this.roomState.standoff.phase !== 'OUTRO'
+    ) {
+      return;
+    }
+    const st = this.roomState.standoff;
+    const active = this.roomState.players[this.roomState.currentTurnIndex];
+    // Prefer challenger / active player / coordinator to commit cleanup once
+    if (
+      this.clientId !== st.challengerId &&
+      this.clientId !== active?.id &&
+      !this.isCoordinator()
+    ) {
+      return;
+    }
+
+    const loserId = st.loserId ?? st.opponentId;
+    const loserIsActive = active?.id === loserId;
+    const winnerName = st.winnerName ?? 'Winner';
+    const loserName = st.loserName ?? 'Loser';
+
+    const nextPlayers = this.roomState.players.map((p) => {
+      if (p.id !== loserId) return p;
+      return {
+        ...p,
+        powerUp: null,
+        standoffPenaltyPulls: loserIsActive
+          ? 0
+          : Math.max(p.standoffPenaltyPulls ?? 0, STANDOFF_PENALTY_PULLS),
+      };
+    });
+
+    const serverNow = this.getServerNow();
+    const nextState: RoomState = {
+      ...this.roomState,
+      players: nextPlayers,
+      standoff: null,
+      turnStartedAt: serverNow,
+      pullsRemainingThisTurn: loserIsActive
+        ? Math.max(this.roomState.pullsRemainingThisTurn ?? 1, STANDOFF_PENALTY_PULLS)
+        : this.roomState.pullsRemainingThisTurn ?? 1,
+      activeTurnNoPowerUpPickup: loserIsActive
+        ? true
+        : Boolean(this.roomState.activeTurnNoPowerUpPickup),
+      abilityNotice: {
+        id: Date.now() + Math.floor(Math.random() * 10000),
+        powerUp: 'STANDOFF',
+        actorName: winnerName,
+        summary:
+          st.reason === 'FELL_OFF'
+            ? `${loserName} fell off the tower! Lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
+            : `Won the Standoff! ${loserName} loses their power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+        isSuper: false,
+        createdAt: serverNow,
+      },
+    };
+    await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+  }
+
   public async blinkPlaceFallback(blockId: number): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
@@ -4696,6 +4923,14 @@ class SupabaseRoomController {
       this.roomState,
       this.roomState.currentTurnIndex
     );
+    const nextPlayerObj = this.roomState.players[nextTurnIndex];
+    const nextPenaltyPulls = nextPlayerObj?.standoffPenaltyPulls ?? 0;
+    const applyStandoffPenaltyNext = nextPenaltyPulls > 0;
+    const nextTurnPlayers = applyStandoffPenaltyNext
+      ? this.roomState.players.map((p, idx) =>
+          idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
+        )
+      : this.roomState.players;
 
     const applyLeadNext = powerUpsOn && Boolean(this.roomState.nextTurnLeadBlock);
     const applyTungstenNext = powerUpsOn && Boolean(this.roomState.nextTurnTungstenBlock);
@@ -4719,6 +4954,7 @@ class SupabaseRoomController {
 
     const nextState: RoomState = {
       ...this.roomState,
+      players: nextTurnPlayers,
       status: 'PLAYING',
       settlingStartedAt: null,
       turnStartedAt: this.getServerNow(),
@@ -4731,7 +4967,8 @@ class SupabaseRoomController {
       activeBlockId: null,
       pieceOnHandBlockId: null,
       burningBlock: null,
-      pullsRemainingThisTurn: applyDoublePullNext ? 2 : 1,
+      pullsRemainingThisTurn: Math.max(applyDoublePullNext ? 2 : 1, nextPenaltyPulls),
+      activeTurnNoPowerUpPickup: applyStandoffPenaltyNext,
       activeTurnLeadBlock: applyLeadNext,
       activeTurnTungstenBlock: applyTungstenNext,
       activeTurnBurningHand: applyBurnNext,

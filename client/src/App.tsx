@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { soundEngine } from './audio/soundEngine';
 import { GameHUD } from './components/GameHUD';
 import { Lobby } from './components/Lobby';
+import { StandoffHUD } from './components/StandoffHUD';
 import {
   SupabaseConfig,
   supabaseMultiplayer,
@@ -23,6 +24,7 @@ import {
   CompactBlockTuple,
   computeLawAndOrderAlignment,
   computePerfectAlignment,
+  computeStandoffArenaSpawns,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -73,6 +75,11 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
+  STANDOFF_PENALTY_PULLS,
+  StandoffHitPayload,
+  StandoffHudSnapshot,
+  StandoffPosePayload,
+  StandoffShotPayload,
   SUPER_STACK_POWER_UPS,
   SuperPullNoticeState,
   THIS_AINT_MINE_DURATION_MS,
@@ -93,6 +100,7 @@ const CLEAR_LOCAL_ABILITIES = {
   activeTurnSmokeScreen: false,
   activeTurnZoneCall: null,
   activeTurnRowCall: null,
+  activeTurnNoPowerUpPickup: false,
   pieceOnHandBlockId: null,
   superglueArmed: false,
   bouncyCastleArmed: false,
@@ -113,6 +121,7 @@ const CLEAR_LOCAL_ABILITIES = {
   karateSmash: null,
   lawAndOrder: null,
   thisAintMine: null,
+  standoff: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -326,6 +335,10 @@ export default function App() {
   const latestLocalSimTransformsRef = useRef<Map<number, { position: Vec3; quaternion: Quat }>>(
     new Map()
   );
+  const standoffPosesRef = useRef<Map<string, StandoffPosePayload>>(new Map());
+  const standoffShotsRef = useRef<StandoffShotPayload[]>([]);
+  const standoffHitsRef = useRef<StandoffHitPayload[]>([]);
+  const [standoffHud, setStandoffHud] = useState<StandoffHudSnapshot | null>(null);
 
   const activeRoomState = mode === 'LOCAL' ? localRoomState : onlineRoomState;
 
@@ -436,6 +449,15 @@ export default function App() {
       },
       onCoopPlaceRequest: (payload) => {
         pendingCoopReleasesRef.current.push(payload);
+      },
+      onStandoffPose: (payload) => {
+        standoffPosesRef.current.set(payload.playerId, payload);
+      },
+      onStandoffShot: (payload) => {
+        standoffShotsRef.current.push(payload);
+      },
+      onStandoffHit: (payload) => {
+        standoffHitsRef.current.push(payload);
       },
       onSoundEvent: (event) => {
         soundEngine.playRemoteEvent(event);
@@ -708,7 +730,7 @@ export default function App() {
       return;
     }
 
-    if (localRoomState.status === 'PLAYING') {
+    if (localRoomState.status === 'PLAYING' && !localRoomState.standoff) {
       if (localTurnTimeoutRef.current !== null) {
         window.clearTimeout(localTurnTimeoutRef.current);
       }
@@ -969,7 +991,10 @@ export default function App() {
         const target = localRoomState.blocks.find((b) => b.id === blockId);
         const powerUpsOn = localRoomState.powerUpsEnabled !== false;
         const isHotTower = localRoomState.presetMode === 'HOT_TOWER';
-        const collected = powerUpsOn && Boolean(target?.hasMysteryPowerUp);
+        const collected =
+          powerUpsOn &&
+          !localRoomState.activeTurnNoPowerUpPickup &&
+          Boolean(target?.hasMysteryPowerUp);
         const localPool = (
           localRoomState.presetMode === 'GROUP_EFFORT'
             ? GROUP_EFFORT_HELPFUL_POWER_UPS
@@ -1429,6 +1454,7 @@ export default function App() {
       options?: {
         zoneCall?: ZoneCallTarget;
         rowCall?: number;
+        standoffTargetId?: string;
         shimWedge?: Omit<ShimWedgeState, 'id'>;
         iceBlockIds?: number[];
         karateSmash?: {
@@ -2308,6 +2334,54 @@ export default function App() {
           return;
         }
 
+        if (powerUp === 'STANDOFF') {
+          if (localRoomState.activeBlockId !== null) return;
+          const targetId = options?.standoffTargetId;
+          const opp = localRoomState.players.find(
+            (p) => p.id === targetId && p.id !== activePlayer.id && !p.eliminated
+          );
+          if (!opp) return;
+          const now = Date.now();
+          const notice = makeNotice(
+            'STANDOFF',
+            `Challenged ${opp.name} to a 1v1 rooftop AR Standoff!`
+          );
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            const liveBlocks = prev.blocks.map((b) => {
+              const live = latestLocalSimTransformsRef.current.get(b.id);
+              return live
+                ? { ...b, position: [...live.position] as Vec3, quaternion: [...live.quaternion] as Quat }
+                : b;
+            });
+            const { towerTopY, challengerSpawn, opponentSpawn } =
+              computeStandoffArenaSpawns(liveBlocks);
+            return {
+              ...prev,
+              players: prev.players.map((p, idx) =>
+                idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
+              ),
+              standoff: {
+                id: now + Math.floor(Math.random() * 1000),
+                challengerId: activePlayer.id,
+                challengerName: activePlayer.name,
+                opponentId: opp.id,
+                opponentName: opp.name,
+                startedAt: now,
+                towerTopY,
+                challengerSpawn,
+                opponentSpawn,
+                phase: 'INTRO',
+              },
+              abilityNotice: notice,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('STANDOFF', false);
+          return;
+        }
+
         if (powerUp === 'DIVINE_INTERVENTION' || powerUp === 'DIVINE_PROTECTION') {
           if (localRoomState.activeBlockId !== null) return;
           const isPersistent = powerUp === 'DIVINE_PROTECTION';
@@ -2657,6 +2731,16 @@ export default function App() {
         const nextTurnIndex = continueSamePlayer
           ? prev.currentTurnIndex
           : findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
+        const nextLocalPlayer = prev.players[nextTurnIndex];
+        const nextPenaltyPulls = continueSamePlayer
+          ? 0
+          : nextLocalPlayer?.standoffPenaltyPulls ?? 0;
+        const applyStandoffPenaltyNext = !continueSamePlayer && nextPenaltyPulls > 0;
+        const nextLocalPlayers = applyStandoffPenaltyNext
+          ? prev.players.map((p, idx) =>
+              idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
+            )
+          : prev.players;
 
         const applySpeedrunNext =
           !continueSamePlayer && Boolean(prev.nextTurnSpeedrunWager);
@@ -2666,6 +2750,7 @@ export default function App() {
         const now = Date.now();
         return {
           ...prev,
+          players: nextLocalPlayers,
           status: 'PLAYING',
           settlingStartedAt: null,
           turnStartedAt: now,
@@ -2679,9 +2764,10 @@ export default function App() {
           currentTurnIndex: nextTurnIndex,
           pullsRemainingThisTurn: continueSamePlayer
             ? remainingPulls - 1
-            : prev.nextTurnDoublePull
-              ? 2
-              : 1,
+            : Math.max(prev.nextTurnDoublePull ? 2 : 1, nextPenaltyPulls),
+          activeTurnNoPowerUpPickup: continueSamePlayer
+            ? Boolean(prev.activeTurnNoPowerUpPickup)
+            : applyStandoffPenaltyNext,
           activeTurnLeadBlock: continueSamePlayer
             ? Boolean(prev.activeTurnLeadBlock)
             : Boolean(prev.nextTurnLeadBlock),
@@ -3087,10 +3173,19 @@ export default function App() {
             prev.lastStableBlocks
           );
           const nextTurnIndex = findNextAliveLocalIndex(prev.players, prev.currentTurnIndex);
+          const nextLocalPlayer = prev.players[nextTurnIndex];
+          const nextPenaltyPulls = nextLocalPlayer?.standoffPenaltyPulls ?? 0;
+          const applyStandoffPenaltyNext = nextPenaltyPulls > 0;
+          const nextLocalPlayers = applyStandoffPenaltyNext
+            ? prev.players.map((p, idx) =>
+                idx === nextTurnIndex ? { ...p, standoffPenaltyPulls: 0 } : p
+              )
+            : prev.players;
           const applySpeedrunNext = Boolean(prev.nextTurnSpeedrunWager);
           const applyShotClockNext = !applySpeedrunNext && Boolean(prev.nextTurnShotClock);
           return {
             ...prev,
+            players: nextLocalPlayers,
             status: 'PLAYING',
             settlingStartedAt: null,
             turnStartedAt: Date.now(),
@@ -3103,7 +3198,8 @@ export default function App() {
             activeBlockId: null,
             pieceOnHandBlockId: null,
             burningBlock: null,
-            pullsRemainingThisTurn: prev.nextTurnDoublePull ? 2 : 1,
+            pullsRemainingThisTurn: Math.max(prev.nextTurnDoublePull ? 2 : 1, nextPenaltyPulls),
+            activeTurnNoPowerUpPickup: applyStandoffPenaltyNext,
             activeTurnLeadBlock: Boolean(prev.nextTurnLeadBlock),
             activeTurnTungstenBlock: Boolean(prev.nextTurnTungstenBlock),
             activeTurnBurningHand: Boolean(prev.nextTurnBurningHand),
@@ -3594,6 +3690,99 @@ export default function App() {
     [handleApplyPowerUp]
   );
 
+  const handleSelectStandoffTarget = useCallback(
+    (targetPlayerId: string) => {
+      handleApplyPowerUp(undefined, { standoffTargetId: targetPlayerId });
+    },
+    [handleApplyPowerUp]
+  );
+
+  const handleStandoffResolve = useCallback(
+    (winnerId: string, loserId: string, reason: 'ELIMINATED' | 'FELL_OFF') => {
+      if (mode === 'LOCAL') {
+        setLocalRoomState((prev) => {
+          if (!prev || prev.status !== 'PLAYING' || !prev.standoff || prev.standoff.phase === 'OUTRO') {
+            return prev;
+          }
+          const st = prev.standoff;
+          const winnerName =
+            winnerId === st.challengerId ? st.challengerName : st.opponentName;
+          const loserName =
+            loserId === st.challengerId ? st.challengerName : st.opponentName;
+          return {
+            ...prev,
+            standoff: {
+              ...st,
+              phase: 'OUTRO',
+              winnerId,
+              winnerName,
+              loserId,
+              loserName,
+              reason,
+              endedAt: Date.now(),
+            },
+          };
+        });
+        return;
+      }
+      void supabaseMultiplayer.resolveStandoff(winnerId, loserId, reason);
+    },
+    [mode]
+  );
+
+  const handleStandoffOutroDone = useCallback(() => {
+    setStandoffHud(null);
+    standoffPosesRef.current.clear();
+    standoffShotsRef.current.length = 0;
+    standoffHitsRef.current.length = 0;
+    if (mode === 'LOCAL') {
+      setLocalRoomState((prev) => {
+        if (!prev || prev.status !== 'PLAYING' || !prev.standoff) return prev;
+        const st = prev.standoff;
+        const active = prev.players[prev.currentTurnIndex];
+        const loserId = st.loserId ?? st.opponentId;
+        const loserIsActive = active?.id === loserId;
+        const winnerName = st.winnerName ?? 'Winner';
+        const loserName = st.loserName ?? 'Loser';
+        const now = Date.now();
+        return {
+          ...prev,
+          players: prev.players.map((p) => {
+            if (p.id !== loserId) return p;
+            return {
+              ...p,
+              powerUp: null,
+              standoffPenaltyPulls: loserIsActive
+                ? 0
+                : Math.max(p.standoffPenaltyPulls ?? 0, STANDOFF_PENALTY_PULLS),
+            };
+          }),
+          standoff: null,
+          turnStartedAt: now,
+          pullsRemainingThisTurn: loserIsActive
+            ? Math.max(prev.pullsRemainingThisTurn ?? 1, STANDOFF_PENALTY_PULLS)
+            : prev.pullsRemainingThisTurn ?? 1,
+          activeTurnNoPowerUpPickup: loserIsActive
+            ? true
+            : Boolean(prev.activeTurnNoPowerUpPickup),
+          abilityNotice: {
+            id: now + Math.floor(Math.random() * 10000),
+            powerUp: 'STANDOFF',
+            actorName: winnerName,
+            summary:
+              st.reason === 'FELL_OFF'
+                ? `${loserName} fell off the tower! Lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
+                : `Won the Standoff! ${loserName} loses their power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+            isSuper: false,
+            createdAt: now,
+          },
+        };
+      });
+      return;
+    }
+    void supabaseMultiplayer.finishStandoff();
+  }, [mode]);
+
   const handlePigeonPoopBlock = useCallback(
     (blockId: number) => {
       if (mode === 'LOCAL') {
@@ -3810,6 +3999,17 @@ export default function App() {
             smiteEffect={activeRoomState?.smiteEffect ?? null}
             karateSmash={activeRoomState?.karateSmash ?? null}
             lawAndOrder={activeRoomState?.lawAndOrder ?? null}
+            standoff={activeRoomState?.standoff ?? null}
+            isLocalMode={mode === 'LOCAL'}
+            standoffPosesRef={standoffPosesRef}
+            standoffShotsRef={standoffShotsRef}
+            standoffHitsRef={standoffHitsRef}
+            onSendStandoffPose={(pose) => supabaseMultiplayer.sendStandoffPose(pose)}
+            onSendStandoffShot={(shot) => supabaseMultiplayer.sendStandoffShot(shot)}
+            onSendStandoffHit={(hit) => supabaseMultiplayer.sendStandoffHit(hit)}
+            onStandoffHudUpdate={setStandoffHud}
+            onStandoffResolve={handleStandoffResolve}
+            onStandoffOutroDone={handleStandoffOutroDone}
             thisAintMine={activeRoomState?.thisAintMine ?? null}
             mirageBlocks={getActiveMirageBlocks(activeRoomState)}
             remoteHoveredBlockId={remoteHoveredBlockId}
@@ -3869,6 +4069,12 @@ export default function App() {
         />
       )}
 
+      {activeRoomState?.standoff &&
+        activeRoomState.status === 'PLAYING' &&
+        standoffHud && (
+          <StandoffHUD snapshot={standoffHud} isLocalMode={mode === 'LOCAL'} />
+        )}
+
       {activeRoomState && activeRoomState.status !== 'WAITING' && (
         <GameHUD
           mode={mode}
@@ -3884,6 +4090,7 @@ export default function App() {
           floatingBlockId={floatingBlockId}
           dramaticBanner={activeDramaticBanner}
           onSelectZoneCall={handleSelectZoneCall}
+          onSelectStandoffTarget={handleSelectStandoffTarget}
           onTogglePowerUpTargeting={() => {
             const activePlayer = activeRoomState.players[activeRoomState.currentTurnIndex];
             const myPlayer =
@@ -3930,6 +4137,7 @@ export default function App() {
                 pw === 'THE_RAPTURE' ||
                 pw === 'LAW_AND_ORDER' ||
                 pw === 'PERFECT_ALIGNMENT' ||
+                pw === 'STANDOFF' ||
                 ((pw === 'DIVINE_INTERVENTION' || pw === 'DIVINE_PROTECTION') && isMyTurn)) &&
               effectiveActiveBlockId !== null
             ) {

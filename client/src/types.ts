@@ -226,6 +226,81 @@ export interface ThisAintMineState {
   durationMs: number;
 }
 
+export interface StandoffState {
+  id: number;
+  challengerId: string;
+  challengerName: string;
+  opponentId: string;
+  opponentName: string;
+  startedAt: number;
+  towerTopY: number;
+  challengerSpawn: Vec3;
+  opponentSpawn: Vec3;
+  phase: 'INTRO' | 'ACTIVE' | 'OUTRO';
+  winnerId?: string | null;
+  winnerName?: string | null;
+  loserId?: string | null;
+  loserName?: string | null;
+  reason?: 'ELIMINATED' | 'FELL_OFF' | null;
+  endedAt?: number | null;
+}
+
+export interface StandoffPosePayload {
+  standoffId: number;
+  playerId: string;
+  position: Vec3;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  ammo: number;
+  reloading: boolean;
+  walking: boolean;
+  ts: number;
+}
+
+export interface StandoffShotPayload {
+  standoffId: number;
+  shooterId: string;
+  origin: Vec3;
+  endPoint: Vec3;
+  hitTargetId?: string | null;
+  damage?: number;
+  isHeadshot?: boolean;
+  ts: number;
+}
+
+export interface StandoffHitPayload {
+  standoffId: number;
+  shooterId: string;
+  targetId: string;
+  damage: number;
+  isHeadshot: boolean;
+  newHp: number;
+  hitPoint: Vec3;
+  ts: number;
+}
+
+export interface StandoffHudSnapshot {
+  myHp: number;
+  enemyHp: number;
+  myName: string;
+  enemyName: string;
+  ammo: number;
+  enemyAmmo: number;
+  maxAmmo: number;
+  reloading: boolean;
+  enemyReloading: boolean;
+  reloadProgress: number;
+  pointerLocked: boolean;
+  hitMarker: { isHeadshot: boolean; id: number } | null;
+  damageFlashId: number;
+  phase: 'INTRO' | 'ACTIVE' | 'OUTRO';
+  isParticipant: boolean;
+  winnerName?: string | null;
+  loserName?: string | null;
+  reason?: 'ELIMINATED' | 'FELL_OFF' | null;
+}
+
 export interface DramaticBannerState {
   id: number;
   title: string;
@@ -279,6 +354,7 @@ export type PowerUpType =
   | 'SMITE'
   | 'THIS_AINT_MINE'
   | 'LAW_AND_ORDER'
+  | 'STANDOFF'
   | 'SUPER_SMITE'
   | 'EAGLE_LANDING'
   | 'MIRAGE_HELL'
@@ -317,6 +393,7 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
   'SMITE',
   'THIS_AINT_MINE',
   'LAW_AND_ORDER',
+  'STANDOFF',
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
@@ -600,6 +677,14 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
       'Holographically realigns every block in the tower cleanly into its layer so nothing sticks out (pre-pull only)',
     requiresTarget: false,
   },
+  STANDOFF: {
+    name: 'Standoff',
+    emoji: '🔫',
+    iconPath: './icons/standoff.png',
+    description:
+      'Challenge another player to a 1st-person 1v1 AR gunfight on top of the anchored tower! Loser loses their power-up & must place 5 blocks in a row with no power-ups!',
+    requiresTarget: false,
+  },
   SUPER_SMITE: {
     name: 'Super-Smite',
     emoji: '⚡',
@@ -732,6 +817,7 @@ export interface Player {
   connected: boolean;
   eliminated?: boolean;
   powerUp?: PowerUpType | null;
+  standoffPenaltyPulls?: number;
   clientVersion?: string;
 }
 
@@ -791,6 +877,7 @@ export interface RoomState {
   activeTurnSmokeScreen?: boolean;
   activeTurnZoneCall?: ZoneCallTarget | null;
   activeTurnRowCall?: number | null;
+  activeTurnNoPowerUpPickup?: boolean;
   pieceOnHandBlockId?: number | null;
   superglueArmed?: boolean;
   bouncyCastleArmed?: boolean;
@@ -811,6 +898,7 @@ export interface RoomState {
   karateSmash?: KarateSmashState | null;
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
+  standoff?: StandoffState | null;
   dramaticBanner?: DramaticBannerState | null;
   abilityNotice?: AbilityNoticeState | null;
   superPullNotice?: SuperPullNoticeState | null;
@@ -881,6 +969,14 @@ export const KARATE_SMASH_KO_MS = 1_550;
 export const LAW_AND_ORDER_DURATION_MS = 2_200;
 export const PERFECT_ALIGNMENT_DURATION_MS = 2_600;
 export const MIRAGE_HELL_MIST_DURATION_MS = 3_000;
+export const STANDOFF_MAX_HP = 150;
+export const STANDOFF_MAG_SIZE = 30;
+export const STANDOFF_BODY_DAMAGE = 25;
+export const STANDOFF_HEADSHOT_DAMAGE = 42;
+export const STANDOFF_RELOAD_MS = 3_000;
+export const STANDOFF_INTRO_MS = 1_350;
+export const STANDOFF_OUTRO_MS = 2_200;
+export const STANDOFF_PENALTY_PULLS = 5;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -895,6 +991,7 @@ export function getActiveBlockingAbilityLabel(
   ) {
     return POWER_UP_META.DISCO_FEVER.name;
   }
+  if (state.standoff) return POWER_UP_META.STANDOFF.name;
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
   if (state.karateSmash && state.status === 'PLAYING') return POWER_UP_META.KARATE_FLICK.name;
@@ -2193,5 +2290,93 @@ export function rollGroupEffortRound(params: {
       playerStates,
     },
     announcements,
+  };
+}
+
+/**
+ * Samples the highest walkable Jenga block top-surface Y directly beneath world (x, z)
+ * within stepUpMax of currentFeetY, plus returns any taller step blocks that should block horizontal motion.
+ */
+export function sampleStandoffTowerFloorY(
+  x: number,
+  z: number,
+  currentFeetY: number,
+  topBlocks: readonly BlockState[],
+  footMargin = 0.14,
+  stepUpMax = 0.36
+): number {
+  const halfW = BLOCK_WIDTH / 2 + footMargin;
+  const halfL = BLOCK_LENGTH / 2 + footMargin;
+  let bestFloorY = -Infinity;
+
+  for (const b of topBlocks) {
+    if (b.isRemoved) continue;
+    const [bx, by, bz] = b.position;
+    const [qx, qy, qz, qw] = b.quaternion;
+    const yaw = Math.atan2(2 * (qw * qy + qx * qz), 1 - 2 * (qy * qy + qz * qz));
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const dx = x - bx;
+    const dz = z - bz;
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfL) {
+      const topY = by + BLOCK_HEIGHT / 2;
+      if (topY <= currentFeetY + stepUpMax && topY > bestFloorY) {
+        bestFloorY = topY;
+      }
+    }
+  }
+  return bestFloorY;
+}
+
+/**
+ * Computes opposite-side solid spawn coordinates on top of the current Jenga tower for Standoff 1v1.
+ */
+export function computeStandoffArenaSpawns(
+  blocks: readonly BlockState[]
+): { towerTopY: number; challengerSpawn: Vec3; opponentSpawn: Vec3 } {
+  const active = blocks.filter((b) => !b.isRemoved);
+  const { highestLayer } = getHighestOccupiedLayer(active);
+  const topBlocks = active.filter((b) => b.layer >= Math.max(0, highestLayer - 2));
+  let maxTopY = (highestLayer + 1) * BLOCK_HEIGHT;
+  for (const b of topBlocks) {
+    const ty = b.position[1] + BLOCK_HEIGHT / 2;
+    if (ty > maxTopY) maxTopY = ty;
+  }
+
+  const pickSpawn = (candidates: Array<[number, number]>): Vec3 => {
+    for (const [cx, cz] of candidates) {
+      const y = sampleStandoffTowerFloorY(cx, cz, maxTopY + 1, topBlocks, 0.02, 2.5);
+      if (Number.isFinite(y)) {
+        return [cx, y, cz];
+      }
+    }
+    const fallback = topBlocks[0];
+    if (fallback) {
+      return [fallback.position[0], fallback.position[1] + BLOCK_HEIGHT / 2, fallback.position[2]];
+    }
+    return [0, maxTopY, 0];
+  };
+
+  const challengerSpawn = pickSpawn([
+    [-1.75, 0],
+    [-1.6, 0.8],
+    [-1.6, -0.8],
+    [0, -1.75],
+    [-1.1, 0],
+  ]);
+  const opponentSpawn = pickSpawn([
+    [1.75, 0],
+    [1.6, -0.8],
+    [1.6, 0.8],
+    [0, 1.75],
+    [1.1, 0],
+  ]);
+
+  return {
+    towerTopY: maxTopY,
+    challengerSpawn,
+    opponentSpawn,
   };
 }

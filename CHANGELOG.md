@@ -1,5 +1,15 @@
 # Timber Stack Changelog
 
+## v1.0.44
+### New Power-Up — "Standoff" (1st-Person 1v1 AR Gunfight on Top of the Tower)
+- **🔫 New Power-Up — Standoff (`STANDOFF`)**:
+  - Pick any other active player to launch a **1st-person 1v1 Assault Rifle duel** right on top of the anchored Jenga tower while the Jenga turn timer pauses.
+  - **Camera Swoop & Miniature Soldiers**: Both duelists' cameras smoothly zoom from the sky into 1st-person eyes on opposite ends of the tower top and swoop back into the sky when the fight ends. Spectators keep free orbital camera control and watch both fighters as miniature Emerald & Crimson tactical toy soldiers with articulated walking legs, aiming ARs, muzzle flashes, and glowing bullet tracers.
+  - **FPS Combat, AR Viewmodel & Animations**: Detailed 3D first-person Assault Rifle with walk bob, recoil kickback, muzzle flash, and a **3-second animated reload (`R`)** (tilt, magazine drop/insert, bolt rack). Full `WASD` movement + `Space` jump + Pointer Lock mouse aim on the real top Jenga blocks (falling off the tower instantly loses the duel).
+  - **Damage, Headshots & Fortnite Damage Counter**: `150 HP` each, `30`-round magazine, **`25` body damage**, **`42` headshot damage** (distinct head hitbox), glowing 3D bullet tracers, white/gold hitmarkers, procedural gun/headshot/reload audio, and a **Fortnite-style accumulating damage counter** floating above hit players.
+  - **Separate Participant & Spectator UIs**: Duelists see their own clean FPS HUD (`150 HP` bar, crosshair, reload bar, `30`-round ammo counter), while spectators get a dedicated broadcast UI showing **both fighters' live `150 HP` bars** and ammo/reload status.
+  - **Loser Penalty**: The loser immediately loses their held power-up (if any) and must place **5 blocks in a row** (`🔫 5×`) while unable to pick up power-ups during those 5 blocks. Includes real-time Supabase Realtime PvP sync online plus an automatic tactical AI bot opponent for Local Mode.
+
 ## v1.0.43
 ### Fixed Stuck "Tower Still Moving!" Pause & Reworked Super-Smite Chain Lightning
 - **⏱️ Fixed Stuck "TOWER STILL MOVING! Paused" Popup**:

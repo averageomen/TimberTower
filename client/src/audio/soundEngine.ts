@@ -335,6 +335,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   SMITE: { key: 'meme_smite', volume: 0.78, maxDur: 2.6 },
   THIS_AINT_MINE: { key: 'meme_this_aint_mine', volume: 0.78, maxDur: 2.4 },
   LAW_AND_ORDER: { key: 'meme_law_and_order', volume: 0.85, maxDur: 2.6 },
+  STANDOFF: { key: 'meme_karate_flick', volume: 0.0, maxDur: 0.05 }, // Handled by procedural showdown horn in playAbility
   SUPER_SMITE: { key: 'meme_smite', volume: 0.92, maxDur: 3.0 },
   EAGLE_LANDING: { key: 'meme_eagle_landing', volume: 0.82, maxDur: 3.0 },
   MIRAGE_HELL: { key: 'meme_mirage_hell', volume: 0.8, maxDur: 3.2 },
@@ -1318,9 +1319,112 @@ class SoundEngine {
       this.playSuperSmiteChainSfx();
       return;
     }
+    if (ability === 'STANDOFF') {
+      this.playStandoffStartSfx();
+      return;
+    }
     const entry = ABILITY_MEME_MAP[ability];
     if (!entry || entry.volume <= 0) return;
     this.playBuffer(entry.key, entry.volume, 1.0, 0, entry.maxDur);
+  }
+
+  public playStandoffStartSfx(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    // Dramatic western-tactical standoff horn + metallic rifle rack
+    this.playTone(ctx, 293.66, 293.66, 0.24, 0.2, 'sawtooth', 0);
+    this.playTone(ctx, 349.23, 349.23, 0.22, 0.18, 'sawtooth', 0.24);
+    this.playTone(ctx, 440.0, 415.3, 0.55, 0.24, 'sawtooth', 0.46);
+    this.playTone(ctx, 146.83, 110.0, 0.72, 0.24, 'triangle', 0.46);
+    this.playStandoffReload('BOLT', 0.82);
+  }
+
+  public playStandoffShot(isLocal = true): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const volScale = isLocal ? 1.0 : 0.48;
+    const pitchJitter = 0.94 + Math.random() * 0.12;
+
+    // Punchy AR low-mid thump
+    this.playTone(ctx, 195 * pitchJitter, 48, 0.085, 0.26 * volScale, 'triangle', 0);
+    // Crisp bolt mechanical transient
+    this.playTone(ctx, 1650 * pitchJitter, 620, 0.032, 0.09 * volScale, 'square', 0.004);
+
+    // High-energy gunshot muzzle crack noise
+    const noise = this.getNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1900 * pitchJitter, now);
+    filter.frequency.exponentialRampToValueAtTime(420, now + 0.11);
+    filter.Q.value = 0.85;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.38 * volScale, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + 0.15);
+  }
+
+  public playStandoffHit(isHeadshot: boolean): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (isHeadshot) {
+      // Crisp metallic helmet DINK! (Fortnite-style headshot feedback)
+      this.playTone(ctx, 2180, 1920, 0.14, 0.22, 'triangle', 0);
+      this.playTone(ctx, 3260, 2940, 0.16, 0.16, 'sine', 0.008);
+      this.playTone(ctx, 980, 420, 0.06, 0.14, 'square', 0);
+    } else {
+      // Classic snappy FPS body hitmarker tick
+      this.playTone(ctx, 1650, 880, 0.048, 0.18, 'triangle', 0);
+      this.playTone(ctx, 640, 320, 0.04, 0.1, 'sine', 0);
+    }
+  }
+
+  public playStandoffDryFire(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.playTone(ctx, 1180, 720, 0.025, 0.12, 'square', 0);
+  }
+
+  public playStandoffReload(stage: 'MAG_OUT' | 'MAG_IN' | 'BOLT', delaySec = 0): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (stage === 'MAG_OUT') {
+      this.playTone(ctx, 520, 260, 0.08, 0.14, 'triangle', delaySec);
+      this.playTone(ctx, 920, 640, 0.04, 0.09, 'square', delaySec + 0.03);
+    } else if (stage === 'MAG_IN') {
+      this.playTone(ctx, 320, 680, 0.075, 0.18, 'triangle', delaySec);
+      this.playTone(ctx, 1340, 980, 0.04, 0.12, 'square', delaySec + 0.04);
+    } else {
+      this.playTone(ctx, 880, 1420, 0.06, 0.14, 'sawtooth', delaySec);
+      this.playTone(ctx, 1520, 740, 0.08, 0.18, 'square', delaySec + 0.1);
+    }
+  }
+
+  public playStandoffOutcome(won: boolean): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (won) {
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+        this.playTone(ctx, freq, freq, 0.32, 0.16, 'triangle', idx * 0.08);
+      });
+    } else {
+      [329.63, 293.66, 246.94, 196.0].forEach((freq, idx) => {
+        this.playTone(ctx, freq, freq * 0.96, 0.34, 0.18, 'sawtooth', idx * 0.11);
+      });
+    }
   }
 
   /**

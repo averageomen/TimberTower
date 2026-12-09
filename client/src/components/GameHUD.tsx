@@ -57,6 +57,7 @@ interface GameHUDProps {
   dramaticBanner?: DramaticBannerState | null;
   onTogglePowerUpTargeting: () => void;
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
+  onSelectStandoffTarget: (playerId: string) => void;
   onToggleMute: () => void;
   onToggleEmoteMute: () => void;
   onResetCamera: () => void;
@@ -82,6 +83,7 @@ export function GameHUD({
   dramaticBanner = null,
   onTogglePowerUpTargeting,
   onSelectZoneCall,
+  onSelectStandoffTarget,
   onToggleMute,
   onToggleEmoteMute,
   onResetCamera,
@@ -97,6 +99,7 @@ export function GameHUD({
   const [chatInput, setChatInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
+  const [standoffPickerOpen, setStandoffPickerOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
   const [smashOverlayPhase, setSmashOverlayPhase] = useState<'IMPACT' | 'KO' | null>(null);
   const [visibleAbilityNotice, setVisibleAbilityNotice] = useState<AbilityNoticeState | null>(null);
@@ -342,7 +345,16 @@ export function GameHUD({
     ) {
       setZonePickerOpen(false);
     }
-  }, [myPowerUp, isMyTurn, roomState.status, hudBlockingAbility]);
+    if (
+      myPowerUp !== 'STANDOFF' ||
+      !isMyTurn ||
+      roomState.status !== 'PLAYING' ||
+      Boolean(hudBlockingAbility) ||
+      myActiveBlockId !== null
+    ) {
+      setStandoffPickerOpen(false);
+    }
+  }, [myPowerUp, isMyTurn, roomState.status, hudBlockingAbility, myActiveBlockId]);
   const winner = roomState.players.find((p) => p.id === roomState.winnerId);
   const loser = roomState.players.find((p) => p.id === roomState.loserId);
 
@@ -364,6 +376,10 @@ export function GameHUD({
     onSendChat(chatInput.trim());
     setChatInput('');
   };
+
+  if (roomState.standoff && roomState.status === 'PLAYING') {
+    return null;
+  }
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
@@ -485,6 +501,14 @@ export function GameHUD({
                     {player.name}
                     {isMe ? ' (You)' : ''}
                   </span>
+                  {(player.standoffPenaltyPulls ?? 0) > 0 && !player.eliminated && (
+                    <span
+                      title={`Standoff loser penalty: must place ${player.standoffPenaltyPulls} blocks in a row without picking up power-ups`}
+                      className="rounded bg-red-600/80 px-1.5 py-0.5 text-[10px] font-black text-white shadow"
+                    >
+                      🔫 {player.standoffPenaltyPulls}×
+                    </span>
+                  )}
                   {isGroupEffort && debuffMeta && (
                     <span
                       title={`${debuffMeta.name}: ${debuffMeta.description}`}
@@ -635,6 +659,7 @@ export function GameHUD({
                 roomState.activeTurnSmokeScreen ||
                 roomState.activeTurnZoneCall ||
                 typeof roomState.activeTurnRowCall === 'number' ||
+                roomState.activeTurnNoPowerUpPickup ||
                 roomState.pieceOnHandBlockId !== null && roomState.pieceOnHandBlockId !== undefined ||
                 roomState.superglueArmed ||
                 roomState.bouncyCastleArmed ||
@@ -685,7 +710,12 @@ export function GameHUD({
                       🥔 Hot Potato! {roomState.thisAintMine.toPlayerName} has {turnRemainingSec}s!
                     </span>
                   )}
-                  {pullsRemaining > 1 && (
+                  {roomState.activeTurnNoPowerUpPickup && (
+                    <span className="animate-pulse rounded-lg border border-red-400/85 bg-red-950/90 px-2 py-0.5 text-[10px] font-extrabold text-red-100 shadow shadow-red-500/35">
+                      🔫 Standoff Penalty: {pullsRemaining} block{pullsRemaining === 1 ? '' : 's'} left • No Power-Ups!
+                    </span>
+                  )}
+                  {pullsRemaining > 1 && !roomState.activeTurnNoPowerUpPickup && (
                     <span className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/75 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
                       ✌️ Double Pull ({pullsRemaining} blocks left)
                     </span>
@@ -1293,11 +1323,15 @@ export function GameHUD({
                 myActiveBlockId === null;
               const requiresPulledOutBlock =
                 myPowerUp === 'THIS_AINT_MINE' && floatingBlockId === null;
+              const standoffEligibleOpponents = roomState.players.filter(
+                (p) =>
+                  p.id !== activePlayer?.id &&
+                  !p.eliminated &&
+                  (mode === 'LOCAL' || p.connected)
+              );
               const needsAnotherPlayer =
-                myPowerUp === 'THIS_AINT_MINE' &&
-                roomState.players.filter(
-                  (p) => p.id !== activePlayer?.id && !p.eliminated && (mode === 'LOCAL' || p.connected)
-                ).length === 0;
+                (myPowerUp === 'THIS_AINT_MINE' || myPowerUp === 'STANDOFF') &&
+                standoffEligibleOpponents.length === 0;
               const requiresUnpulledBlock =
                 (myPowerUp === 'KARATE_FLICK' ||
                   myPowerUp === 'EASY_EXTRACT' ||
@@ -1308,6 +1342,7 @@ export function GameHUD({
                   myPowerUp === 'THE_RAPTURE' ||
                   myPowerUp === 'LAW_AND_ORDER' ||
                   myPowerUp === 'PERFECT_ALIGNMENT' ||
+                  myPowerUp === 'STANDOFF' ||
                   ((myPowerUp === 'DIVINE_INTERVENTION' || myPowerUp === 'DIVINE_PROTECTION') &&
                     isMyTurn)) &&
                 myActiveBlockId !== null;
@@ -1383,6 +1418,29 @@ export function GameHUD({
                       ))}
                     </div>
                   )}
+                  {myPowerUp === 'STANDOFF' &&
+                    standoffPickerOpen &&
+                    isMyTurn &&
+                    roomState.status === 'PLAYING' && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-amber-400/80 bg-stone-950/95 px-3 py-2 shadow-xl backdrop-blur-md">
+                        <span className="mr-1 text-[11px] font-bold text-amber-200">
+                          🔫 Choose Opponent for 1v1 Standoff:
+                        </span>
+                        {standoffEligibleOpponents.map((opp) => (
+                          <button
+                            key={opp.id}
+                            type="button"
+                            onClick={() => {
+                              setStandoffPickerOpen(false);
+                              onSelectStandoffTarget(opp.id);
+                            }}
+                            className="rounded-lg border border-red-400/70 bg-gradient-to-r from-red-600/90 to-amber-600/90 px-2.5 py-1 text-xs font-extrabold text-white transition hover:brightness-110"
+                          >
+                            🔫 {opp.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   {isHighRisk && (
                     <div className="max-w-sm rounded-xl border border-red-500/70 bg-red-950/90 px-3 py-1.5 text-center text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md">
                       <span className="mr-1 rounded bg-red-500/80 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
@@ -1393,7 +1451,7 @@ export function GameHUD({
                   )}
                   <div
                     className={`relative flex items-center gap-3 overflow-hidden rounded-2xl border px-3 py-2 shadow-xl backdrop-blur-md transition ${
-                      powerUpTargeting || zonePickerOpen
+                      powerUpTargeting || zonePickerOpen || standoffPickerOpen
                         ? 'border-violet-400/90 bg-violet-950/90 shadow-violet-500/35'
                         : isSuper
                           ? 'border-purple-400/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/90 to-indigo-950/95 shadow-[0_0_26px_rgba(168,85,247,0.55)]'
@@ -1426,7 +1484,30 @@ export function GameHUD({
                             ★ SUPER
                           </span>
                         )}
-                        {isHighRisk && (
+                        {myPowerUp === 'STANDOFF' &&
+                    standoffPickerOpen &&
+                    isMyTurn &&
+                    roomState.status === 'PLAYING' && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-amber-400/80 bg-stone-950/95 px-3 py-2 shadow-xl backdrop-blur-md">
+                        <span className="mr-1 text-[11px] font-bold text-amber-200">
+                          🔫 Choose Opponent for 1v1 Standoff:
+                        </span>
+                        {standoffEligibleOpponents.map((opp) => (
+                          <button
+                            key={opp.id}
+                            type="button"
+                            onClick={() => {
+                              setStandoffPickerOpen(false);
+                              onSelectStandoffTarget(opp.id);
+                            }}
+                            className="rounded-lg border border-red-400/70 bg-gradient-to-r from-red-600/90 to-amber-600/90 px-2.5 py-1 text-xs font-extrabold text-white transition hover:brightness-110"
+                          >
+                            🔫 {opp.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  {isHighRisk && (
                           <span className="rounded bg-red-600/85 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white">
                             High Risk
                           </span>
@@ -1467,6 +1548,10 @@ export function GameHUD({
                             setZonePickerOpen((prev) => !prev);
                             return;
                           }
+                          if (myPowerUp === 'STANDOFF') {
+                            setStandoffPickerOpen((prev) => !prev);
+                            return;
+                          }
                           onTogglePowerUpTargeting();
                         }}
                         title={
@@ -1481,7 +1566,7 @@ export function GameHUD({
                                   : meta.highRiskWarning || `Use ${meta.name}`
                         }
                         className={`relative rounded-xl px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                          powerUpTargeting || zonePickerOpen
+                          powerUpTargeting || zonePickerOpen || standoffPickerOpen
                             ? 'bg-red-500/80 text-white hover:bg-red-500'
                             : isSuper
                               ? 'bg-gradient-to-r from-purple-500 via-fuchsia-500 to-violet-500 text-white shadow-lg shadow-purple-500/40 hover:brightness-110'
@@ -1490,7 +1575,7 @@ export function GameHUD({
                                 : 'bg-gradient-to-r from-amber-400 to-orange-400 text-stone-950 hover:brightness-110'
                         }`}
                       >
-                        {powerUpTargeting || zonePickerOpen
+                        {powerUpTargeting || zonePickerOpen || standoffPickerOpen
                           ? 'Cancel'
                           : isHighRisk
                             ? 'Gamble'
