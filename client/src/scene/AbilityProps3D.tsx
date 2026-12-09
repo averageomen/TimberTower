@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Html, RoundedBox, Sparkles } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
@@ -1006,9 +1006,61 @@ export function RowCallHighlight3D({
   );
 }
 
+function PendingChainedBlockMesh({
+  blockId,
+  position,
+  quaternion,
+}: {
+  blockId: number;
+  position: Vec3;
+  quaternion?: Quat;
+}) {
+  const woodMaps = useMemo(() => getBlockWoodMaps(blockId % 6), [blockId]);
+  const tint = useMemo(() => getBlockTintColor(blockId), [blockId]);
+  const matRef = useRef<THREE.MeshStandardMaterial>(null);
+
+  useFrame(({ clock }) => {
+    if (!matRef.current) return;
+    const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 34 + blockId);
+    matRef.current.emissiveIntensity = 0.45 + 0.95 * pulse;
+  });
+
+  return (
+    <RigidBody
+      type="fixed"
+      position={position}
+      quaternion={quaternion ?? [0, 0, 0, 1]}
+      colliders={false}
+    >
+      <CuboidCollider args={[BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, BLOCK_LENGTH / 2]} />
+      <RoundedBox
+        args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
+        radius={0.04}
+        smoothness={2}
+        castShadow
+        receiveShadow
+        raycast={() => null}
+      >
+        <meshStandardMaterial
+          ref={matRef}
+          map={woodMaps.map}
+          bumpMap={woodMaps.bumpMap}
+          bumpScale={0.012}
+          color={tint}
+          emissive="#c026d3"
+          emissiveIntensity={0.85}
+          roughness={0.45}
+        />
+      </RoundedBox>
+    </RigidBody>
+  );
+}
+
 /**
- * Smite 3D Pinpoint Lightning Strike + Puff of Ash:
- * Fires a jagged miniature lightning bolt onto the targeted block and vaporizes it into an expanding ash cloud.
+ * Smite / Super-Smite 3D Pinpoint Lightning Strike + Sequential Visible Chain Lightning:
+ * - Standard Smite: single sky-to-block cyan lightning bolt + ash puff.
+ * - Super-Smite: 3 sequential strikes (t=0.00s Sky->#1, t=0.48s visible chain #1->#2, t=0.96s visible chain #2->#3),
+ *   with chained target blocks remaining physically solid until their lightning bolt hits and vaporizes them!
  */
 export function SmiteLightning3D({
   smite,
@@ -1017,37 +1069,71 @@ export function SmiteLightning3D({
   smite: SmiteEffectState;
   towerTopY: number;
 }) {
-  const boltGroupRef = useRef<THREE.Group>(null);
+  const skyBoltGroupRef = useRef<THREE.Group>(null);
+  const chain1GroupRef = useRef<THREE.Group>(null);
+  const chain2GroupRef = useRef<THREE.Group>(null);
+  const travelOrb1Ref = useRef<THREE.Mesh>(null);
+  const travelOrb2Ref = useRef<THREE.Mesh>(null);
   const ashGroupRef = useRef<THREE.Group>(null);
   const shockRingsRef = useRef<THREE.Group>(null);
   const lightRef = useRef<THREE.PointLight>(null);
   const spawnedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(smite.id);
 
+  const isSuperSmite = Boolean(smite.isSuper);
+  const chainedTargets = smite.chainedTargets ?? [];
+  const [struckChainCount, setStruckChainCount] = useState<number>(isSuperSmite ? 0 : chainedTargets.length);
+
   useEffect(() => {
     if (smite.id !== prevIdRef.current) {
       prevIdRef.current = smite.id;
       spawnedPerfRef.current = performance.now();
     }
-  }, [smite.id]);
+    if (!isSuperSmite || chainedTargets.length === 0) {
+      setStruckChainCount(chainedTargets.length);
+      return;
+    }
+    setStruckChainCount(0);
+    const t1 = window.setTimeout(() => setStruckChainCount(1), 480);
+    const t2 =
+      chainedTargets.length >= 2
+        ? window.setTimeout(() => setStruckChainCount(2), 960)
+        : null;
+    return () => {
+      window.clearTimeout(t1);
+      if (t2 !== null) window.clearTimeout(t2);
+    };
+  }, [smite.id, isSuperSmite, chainedTargets.length]);
 
-  const isSuperSmite = Boolean(smite.isSuper);
-  const chainedTargets = smite.chainedTargets ?? [];
+  // Build jagged lightning polyline + segments between two 3D points (with optional outward arc bow so chains read clearly around the tower)
+  const buildBolt = (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    steps: number,
+    seed: number,
+    jitterAmp: number,
+    outwardBow = 0
+  ) => {
+    const midCenter = from.clone().add(to).multiplyScalar(0.5);
+    const radialOut = new THREE.Vector3(midCenter.x, 0, midCenter.z);
+    if (radialOut.lengthSq() < 0.05) {
+      radialOut.set(Math.cos(seed), 0, Math.sin(seed));
+    }
+    radialOut.normalize();
 
-  // Build jagged lightning segments between two 3D points
-  const buildBolt = (from: THREE.Vector3, to: THREE.Vector3, steps: number, seed: number, jitterAmp: number) => {
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i <= steps; i++) {
       const f = i / steps;
-      const jitter = i === 0 || i === steps ? 0 : (1 - Math.abs(f - 0.5)) * jitterAmp;
+      const arcWeight = Math.sin(f * Math.PI);
+      const jitter = i === 0 || i === steps ? 0 : arcWeight * jitterAmp;
       const jx = i === 0 || i === steps ? 0 : Math.sin(i * 4.3 + seed) * jitter;
       const jy = i === 0 || i === steps ? 0 : Math.cos(i * 6.1 + seed) * (jitter * 0.45);
       const jz = i === 0 || i === steps ? 0 : Math.cos(i * 5.7 + seed) * jitter;
       pts.push(
         new THREE.Vector3(
-          THREE.MathUtils.lerp(from.x, to.x, f) + jx,
+          THREE.MathUtils.lerp(from.x, to.x, f) + radialOut.x * outwardBow * arcWeight + jx,
           THREE.MathUtils.lerp(from.y, to.y, f) + jy,
-          THREE.MathUtils.lerp(from.z, to.z, f) + jz
+          THREE.MathUtils.lerp(from.z, to.z, f) + radialOut.z * outwardBow * arcWeight + jz
         )
       );
     }
@@ -1067,47 +1153,54 @@ export function SmiteLightning3D({
         len,
       });
     }
-    return segs;
+    return { pts, segs };
   };
 
-  // Pre-build main sky-to-target bolt plus Super-Smite chain arcs jumping to the 2 random chained blocks
-  const boltSegments = useMemo(() => {
+  // Pre-build Sky -> Target 1, Chain 1 (Target 1 -> Target 2), and Chain 2 (Target 2 -> Target 3)
+  const { skySegs, chain1, chain2 } = useMemo(() => {
     const startY = Math.max(towerTopY + 14, smite.position[1] + 16);
-    const mainTarget = new THREE.Vector3(...smite.position);
-    const segs = buildBolt(
+    const target1 = new THREE.Vector3(...smite.position);
+    const sky = buildBolt(
       new THREE.Vector3(smite.position[0], startY, smite.position[2]),
-      mainTarget,
+      target1,
       10,
       smite.id,
-      0.95
+      0.95,
+      0
     );
-    chainedTargets.forEach((ct, cIdx) => {
-      const chainSegs = buildBolt(
-        mainTarget,
-        new THREE.Vector3(...ct.position),
-        7,
-        smite.id + (cIdx + 1) * 31,
-        0.85
-      );
-      segs.push(...chainSegs);
-    });
-    return segs;
+    const target2 = chainedTargets[0] ? new THREE.Vector3(...chainedTargets[0].position) : null;
+    const target3 = chainedTargets[1] ? new THREE.Vector3(...chainedTargets[1].position) : null;
+    const c1 = target2
+      ? buildBolt(target1, target2, 10, smite.id + 31, 0.72, 1.45)
+      : { pts: [] as THREE.Vector3[], segs: [] as Array<{ pos: Vec3; quat: Quat; len: number }> };
+    const c2 =
+      target2 && target3
+        ? buildBolt(target2, target3, 10, smite.id + 67, 0.72, 1.55)
+        : { pts: [] as THREE.Vector3[], segs: [] as Array<{ pos: Vec3; quat: Quat; len: number }> };
+    return { skySegs: sky.segs, chain1: c1, chain2: c2 };
   }, [smite.id, smite.position, chainedTargets, towerTopY]);
 
-  const ashOrigins = useMemo<Vec3[]>(
-    () => [smite.position, ...chainedTargets.map((ct) => ct.position)],
-    [smite.position, chainedTargets]
+  const strikeOrigins = useMemo<Array<{ pos: Vec3; strikeAtSec: number }>>(
+    () => [
+      { pos: smite.position, strikeAtSec: 0 },
+      ...chainedTargets.map((ct, idx) => ({
+        pos: ct.position,
+        strikeAtSec: isSuperSmite ? (idx + 1) * 0.48 : 0,
+      })),
+    ],
+    [smite.position, chainedTargets, isSuperSmite]
   );
 
   const ashPuffs = useMemo(
     () =>
-      ashOrigins.flatMap((origin, oIdx) =>
-        Array.from({ length: oIdx === 0 ? 14 : 10 }, (_, i) => {
-          const count = oIdx === 0 ? 14 : 10;
+      strikeOrigins.flatMap((entry, oIdx) =>
+        Array.from({ length: oIdx === 0 ? 14 : 12 }, (_, i) => {
+          const count = oIdx === 0 ? 14 : 12;
           const angle = (i / count) * Math.PI * 2 + oIdx * 0.7;
           const speed = 0.65 + (i % 4) * 0.35;
           return {
-            origin,
+            origin: entry.pos,
+            strikeAtSec: entry.strikeAtSec,
             vx: Math.cos(angle) * speed,
             vy: 0.35 + (i % 3) * 0.32,
             vz: Math.sin(angle) * speed,
@@ -1116,99 +1209,280 @@ export function SmiteLightning3D({
           };
         })
       ),
-    [ashOrigins]
+    [strikeOrigins]
   );
+
+  const samplePolyline = (pts: THREE.Vector3[], frac: number): THREE.Vector3 | null => {
+    if (pts.length < 2) return null;
+    const clamped = THREE.MathUtils.clamp(frac, 0, 1);
+    const scaled = clamped * (pts.length - 1);
+    const i0 = Math.min(pts.length - 2, Math.floor(scaled));
+    const t = scaled - i0;
+    return pts[i0].clone().lerp(pts[i0 + 1], t);
+  };
 
   useFrame(({ clock }) => {
     const ageSec = (performance.now() - spawnedPerfRef.current) / 1000;
-    const boltDur = isSuperSmite ? 0.85 : 0.55;
-    const showBolt = ageSec < boltDur;
-    if (boltGroupRef.current) {
-      boltGroupRef.current.visible = showBolt && Math.sin(clock.elapsedTime * 80) > -0.35;
+    const flicker = Math.sin(clock.elapsedTime * 78) > -0.45;
+
+    // 1. Sky-to-Target-1 Bolt
+    const skyDur = isSuperSmite ? 0.92 : 0.55;
+    if (skyBoltGroupRef.current) {
+      skyBoltGroupRef.current.visible = ageSec < skyDur && flicker;
     }
+
+    // 2. Super-Smite Chain Arc #1 (Target 1 -> Target 2): travels 0.20s -> 0.48s, crackles through 1.48s
+    if (chain1GroupRef.current && isSuperSmite && chain1.segs.length > 0) {
+      const startT = 0.2;
+      const arriveT = 0.48;
+      const endT = 1.48;
+      const visible = ageSec >= startT && ageSec < endT && flicker;
+      chain1GroupRef.current.visible = visible;
+      if (visible) {
+        const travelFrac = THREE.MathUtils.clamp((ageSec - startT) / (arriveT - startT), 0, 1);
+        const total = chain1GroupRef.current.children.length;
+        chain1GroupRef.current.children.forEach((child, idx) => {
+          child.visible = idx / Math.max(1, total) <= travelFrac;
+        });
+      }
+      if (travelOrb1Ref.current) {
+        const inFlight = ageSec >= startT && ageSec <= arriveT + 0.08;
+        travelOrb1Ref.current.visible = inFlight;
+        if (inFlight) {
+          const frac = THREE.MathUtils.clamp((ageSec - startT) / (arriveT - startT), 0, 1);
+          const p = samplePolyline(chain1.pts, frac);
+          if (p) travelOrb1Ref.current.position.copy(p);
+          const s = 0.34 + Math.sin(clock.elapsedTime * 60) * 0.1;
+          travelOrb1Ref.current.scale.set(s, s, s);
+        }
+      }
+    }
+
+    // 3. Super-Smite Chain Arc #2 (Target 2 -> Target 3): travels 0.68s -> 0.96s, crackles through 1.72s
+    if (chain2GroupRef.current && isSuperSmite && chain2.segs.length > 0) {
+      const startT = 0.68;
+      const arriveT = 0.96;
+      const endT = 1.72;
+      const visible = ageSec >= startT && ageSec < endT && flicker;
+      chain2GroupRef.current.visible = visible;
+      if (visible) {
+        const travelFrac = THREE.MathUtils.clamp((ageSec - startT) / (arriveT - startT), 0, 1);
+        const total = chain2GroupRef.current.children.length;
+        chain2GroupRef.current.children.forEach((child, idx) => {
+          child.visible = idx / Math.max(1, total) <= travelFrac;
+        });
+      }
+      if (travelOrb2Ref.current) {
+        const inFlight = ageSec >= startT && ageSec <= arriveT + 0.08;
+        travelOrb2Ref.current.visible = inFlight;
+        if (inFlight) {
+          const frac = THREE.MathUtils.clamp((ageSec - startT) / (arriveT - startT), 0, 1);
+          const p = samplePolyline(chain2.pts, frac);
+          if (p) travelOrb2Ref.current.position.copy(p);
+          const s = 0.38 + Math.sin(clock.elapsedTime * 60) * 0.12;
+          travelOrb2Ref.current.scale.set(s, s, s);
+        }
+      }
+    }
+
+    // 4. Dynamic Point Light jumps to whichever target was just struck!
     if (lightRef.current) {
-      lightRef.current.intensity = showBolt ? (isSuperSmite ? 62 : 42) * (1 - ageSec / boltDur) : 0;
+      if (!isSuperSmite) {
+        lightRef.current.intensity = ageSec < 0.55 ? 42 * (1 - ageSec / 0.55) : 0;
+      } else {
+        let activeStrikeIdx = 0;
+        for (let i = strikeOrigins.length - 1; i >= 0; i--) {
+          if (ageSec >= strikeOrigins[i].strikeAtSec) {
+            activeStrikeIdx = i;
+            break;
+          }
+        }
+        const activeOrigin = strikeOrigins[activeStrikeIdx];
+        const localAge = ageSec - activeOrigin.strikeAtSec;
+        lightRef.current.position.set(
+          activeOrigin.pos[0],
+          activeOrigin.pos[1],
+          activeOrigin.pos[2]
+        );
+        lightRef.current.intensity =
+          localAge >= 0 && localAge < 0.68 ? (activeStrikeIdx === 2 ? 85 : 68) * (1 - localAge / 0.68) : 0;
+      }
     }
+
+    // 5. Sequential Shockwave Rings (each ring triggers at its own strikeAtSec!)
     if (shockRingsRef.current && isSuperSmite) {
-      const ringFrac = Math.min(1, ageSec / 1.15);
-      shockRingsRef.current.visible = ringFrac < 1;
+      let anyVisible = false;
       shockRingsRef.current.children.forEach((child, idx) => {
-        const s = 0.4 + Math.pow(ringFrac, 0.65) * (idx === 0 ? 4.4 : 3.2);
+        const originEntry = strikeOrigins[idx];
+        if (!originEntry) {
+          child.visible = false;
+          return;
+        }
+        const localAge = ageSec - originEntry.strikeAtSec;
+        const ringDur = idx === 2 ? 1.25 : 1.05;
+        if (localAge < 0 || localAge >= ringDur) {
+          child.visible = false;
+          return;
+        }
+        anyVisible = true;
+        child.visible = true;
+        const ringFrac = localAge / ringDur;
+        const maxScale = idx === 2 ? 4.8 : idx === 0 ? 4.2 : 3.8;
+        const s = 0.35 + Math.pow(ringFrac, 0.62) * maxScale;
         child.scale.set(s, s, s);
         const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
-        mat.opacity = Math.max(0, 0.92 * (1 - ringFrac));
+        mat.opacity = Math.max(0, 0.94 * (1 - ringFrac));
       });
+      shockRingsRef.current.visible = anyVisible;
     }
-    // Expanding puff of ash + embers drifts out over 1.95s
+
+    // 6. Sequential Ash & Ember Bursts (each target explodes into ash at its own strikeAtSec!)
     if (ashGroupRef.current) {
-      const ashFrac = Math.min(1, ageSec / 1.95);
-      ashGroupRef.current.visible = ashFrac < 1;
+      let anyAshVisible = false;
       ashGroupRef.current.children.forEach((child, idx) => {
         const p = ashPuffs[idx];
-        if (!p) return;
+        if (!p) {
+          child.visible = false;
+          return;
+        }
+        const localAge = ageSec - p.strikeAtSec;
+        if (localAge < 0 || localAge >= 1.95) {
+          child.visible = false;
+          return;
+        }
+        anyAshVisible = true;
+        child.visible = true;
+        const ashFrac = localAge / 1.95;
         const spread = 1 - Math.pow(1 - ashFrac, 2);
         child.position.set(
-          p.origin[0] + p.vx * spread * 2.1,
-          p.origin[1] + p.vy * spread * 1.9,
-          p.origin[2] + p.vz * spread * 2.1
+          p.origin[0] + p.vx * spread * 2.15,
+          p.origin[1] + p.vy * spread * 1.95,
+          p.origin[2] + p.vz * spread * 2.15
         );
         const s = p.size * (0.65 + spread * 1.45) * Math.max(0.01, 1 - ashFrac * 0.75);
         child.scale.set(s, s, s);
       });
+      ashGroupRef.current.visible = anyAshVisible;
     }
   });
 
+  const renderBoltSeg = (
+    seg: { pos: Vec3; quat: Quat; len: number },
+    key: string,
+    coreRadius: number,
+    glowRadius: number,
+    glowColor: string
+  ) => (
+    <group key={key} position={seg.pos} quaternion={seg.quat}>
+      <mesh raycast={() => null}>
+        <cylinderGeometry args={[coreRadius, coreRadius, seg.len + 0.08, 8]} />
+        <meshBasicMaterial color="#ffffff" />
+      </mesh>
+      <mesh raycast={() => null}>
+        <cylinderGeometry args={[glowRadius, glowRadius, seg.len + 0.08, 8]} />
+        <meshBasicMaterial
+          color={glowColor}
+          transparent
+          opacity={isSuperSmite ? 0.76 : 0.48}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
+
   return (
     <group>
+      {/* Keep chained target blocks physically solid & crackling until their chain bolt strikes them! */}
+      {isSuperSmite &&
+        chainedTargets.map((ct, idx) =>
+          idx >= struckChainCount ? (
+            <PendingChainedBlockMesh
+              key={`pending-chain-${smite.id}-${ct.blockId}`}
+              blockId={ct.blockId}
+              position={ct.position}
+              quaternion={ct.quaternion}
+            />
+          ) : null
+        )}
+
       <pointLight
         ref={lightRef}
         position={smite.position}
-        color={isSuperSmite ? '#c084fc' : '#7dd3fc'}
-        intensity={isSuperSmite ? 62 : 42}
-        distance={isSuperSmite ? 22 : 14}
+        color={isSuperSmite ? '#e879f9' : '#7dd3fc'}
+        intensity={isSuperSmite ? 68 : 42}
+        distance={isSuperSmite ? 24 : 14}
       />
-      <group ref={boltGroupRef}>
-        {boltSegments.map((seg, idx) => (
-          <group key={idx} position={seg.pos} quaternion={seg.quat}>
-            <mesh raycast={() => null}>
-              <cylinderGeometry args={[isSuperSmite ? 0.11 : 0.075, isSuperSmite ? 0.11 : 0.075, seg.len + 0.08, 8]} />
-              <meshBasicMaterial color="#ffffff" />
-            </mesh>
-            <mesh raycast={() => null}>
-              <cylinderGeometry args={[isSuperSmite ? 0.34 : 0.2, isSuperSmite ? 0.34 : 0.2, seg.len + 0.08, 8]} />
-              <meshBasicMaterial
-                color={isSuperSmite ? '#c026d3' : '#38bdf8'}
-                transparent
-                opacity={isSuperSmite ? 0.68 : 0.48}
-                depthWrite={false}
-              />
-            </mesh>
-          </group>
-        ))}
+
+      {/* Strike #1: Sky -> Target 1 */}
+      <group ref={skyBoltGroupRef}>
+        {skySegs.map((seg, idx) =>
+          renderBoltSeg(
+            seg,
+            `sky-${idx}`,
+            isSuperSmite ? 0.12 : 0.075,
+            isSuperSmite ? 0.36 : 0.2,
+            isSuperSmite ? '#c026d3' : '#38bdf8'
+          )
+        )}
       </group>
+
+      {/* Strike #2: Visible Chain Arc (Target 1 -> Target 2) */}
+      {isSuperSmite && chain1.segs.length > 0 && (
+        <>
+          <group ref={chain1GroupRef} visible={false}>
+            {chain1.segs.map((seg, idx) =>
+              renderBoltSeg(seg, `c1-${idx}`, 0.11, 0.34, '#e879f9')
+            )}
+          </group>
+          <mesh ref={travelOrb1Ref} visible={false} raycast={() => null}>
+            <sphereGeometry args={[1, 12, 10]} />
+            <meshBasicMaterial color="#fdf4ff" />
+          </mesh>
+        </>
+      )}
+
+      {/* Strike #3: Visible Chain Arc (Target 2 -> Target 3) */}
+      {isSuperSmite && chain2.segs.length > 0 && (
+        <>
+          <group ref={chain2GroupRef} visible={false}>
+            {chain2.segs.map((seg, idx) =>
+              renderBoltSeg(seg, `c2-${idx}`, 0.13, 0.4, '#a855f7')
+            )}
+          </group>
+          <mesh ref={travelOrb2Ref} visible={false} raycast={() => null}>
+            <sphereGeometry args={[1, 12, 10]} />
+            <meshBasicMaterial color="#ffffff" />
+          </mesh>
+        </>
+      )}
+
+      {/* Sequential Shockwave Rings at each struck target */}
       {isSuperSmite && (
         <group ref={shockRingsRef}>
-          {ashOrigins.map((origin, idx) => (
+          {strikeOrigins.map((entry, idx) => (
             <mesh
               key={`super-ring-${idx}`}
-              position={origin}
+              position={entry.pos}
               rotation={[Math.PI / 2, 0, 0]}
+              visible={false}
               raycast={() => null}
             >
-              <torusGeometry args={[1, 0.085, 10, 32]} />
+              <torusGeometry args={[1, 0.095, 10, 32]} />
               <meshBasicMaterial
-                color={idx === 0 ? '#e879f9' : '#a855f7'}
+                color={idx === 2 ? '#f0abfc' : idx === 1 ? '#e879f9' : '#a855f7'}
                 transparent
-                opacity={0.92}
+                opacity={0.94}
                 depthWrite={false}
               />
             </mesh>
           ))}
         </group>
       )}
+
+      {/* Sequential Ash & Ember Bursts */}
       <group ref={ashGroupRef}>
         {ashPuffs.map((p, idx) => (
-          <mesh key={idx} raycast={() => null}>
+          <mesh key={idx} visible={false} raycast={() => null}>
             <sphereGeometry args={[1, 10, 8]} />
             <meshStandardMaterial
               color={p.isEmber ? (isSuperSmite ? '#e879f9' : '#fb923c') : '#57534e'}

@@ -1314,9 +1314,77 @@ class SoundEngine {
       this.broadcaster({ type: 'ABILITY', ability });
     }
     if (this.muted) return;
+    if (ability === 'SUPER_SMITE') {
+      this.playSuperSmiteChainSfx();
+      return;
+    }
     const entry = ABILITY_MEME_MAP[ability];
     if (!entry || entry.volume <= 0) return;
     this.playBuffer(entry.key, entry.volume, 1.0, 0, entry.maxDur);
+  }
+
+  /**
+   * 3 distinct sequential lightning strike sounds timed to match Super-Smite's visible chain:
+   * - Strike 1 (0.00s): Crisp sky thunderbolt crack
+   * - Strike 2 (0.48s): High-voltage electric arc whip & crackle
+   * - Strike 3 (0.96s): Heavy supercharged resonant thunderclap finisher
+   */
+  private playSuperSmiteChainSfx(): void {
+    // 1. Strike #1 (t = 0.00s) — Sky Bolt Crack
+    this.playBuffer('meme_smite', 0.86, 0.96, 0, 0.95);
+    // 2. Strike #2 (t = 0.48s) — Higher-pitched Electric Chain Arc Zap
+    this.playBuffer('meme_smite', 0.82, 1.28, 0.48, 0.82);
+    // 3. Strike #3 (t = 0.96s) — Deep Overloaded Resonant Thunderclap Finisher
+    this.playBuffer('meme_smite', 0.96, 0.76, 0.96, 1.95);
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const base = ctx.currentTime;
+    const noise = this.getNoiseBuffer(ctx);
+
+    const scheduleNoiseBurst = (
+      offsetSec: number,
+      durationSec: number,
+      filterType: BiquadFilterType,
+      freqStart: number,
+      freqEnd: number,
+      qVal: number,
+      peakGain: number
+    ) => {
+      const src = ctx.createBufferSource();
+      src.buffer = noise;
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.Q.value = qVal;
+      filter.frequency.setValueAtTime(freqStart, base + offsetSec);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.max(40, freqEnd),
+        base + offsetSec + durationSec
+      );
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, base + offsetSec);
+      gain.gain.linearRampToValueAtTime(peakGain, base + offsetSec + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, base + offsetSec + durationSec);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(base + offsetSec);
+      src.stop(base + offsetSec + durationSec + 0.04);
+    };
+
+    // Strike 1 layer (0.00s): sharp sky snap + sub punch
+    this.playTone(ctx, 135, 42, 0.34, 0.24, 'sine', 0);
+    scheduleNoiseBurst(0, 0.36, 'bandpass', 3600, 820, 1.4, 0.26);
+
+    // Strike 2 layer (0.48s): high-voltage electric chain whip + sizzling spark crackle
+    this.playTone(ctx, 1680, 310, 0.24, 0.14, 'sawtooth', 0.48);
+    this.playTone(ctx, 920, 1940, 0.14, 0.1, 'square', 0.46);
+    scheduleNoiseBurst(0.48, 0.3, 'highpass', 2900, 1400, 1.2, 0.24);
+
+    // Strike 3 layer (0.96s): overloaded plasma surge + massive deep rolling thunderclap
+    this.playTone(ctx, 480, 1820, 0.11, 0.12, 'sawtooth', 0.93);
+    this.playTone(ctx, 98, 26, 0.72, 0.32, 'sine', 0.96);
+    scheduleNoiseBurst(0.96, 0.85, 'lowpass', 2200, 260, 1.1, 0.32);
   }
 }
 

@@ -95,6 +95,7 @@ interface JengaTowerProps {
   mirageHellMist?: MirageHellMistState | null;
   discoFeverActive?: boolean;
   babyOilPuddle?: BabyOilPuddleState | null;
+  isSettlingPaused?: boolean;
   raptureState?: RaptureState | null;
   divineInterventionArmed?: boolean;
   divineProtectionActive?: boolean;
@@ -628,6 +629,7 @@ function TowerPhysicsContent({
   mirageHellMist = null,
   discoFeverActive = false,
   babyOilPuddle = null,
+  isSettlingPaused = false,
   raptureState = null,
   divineInterventionArmed = false,
   divineProtectionActive = false,
@@ -745,8 +747,12 @@ function TowerPhysicsContent({
   const bouncyBounceCooldownRef = useRef<Map<number, { lastAt: number; hops: number }>>(new Map());
   const settlingEnteredAtRef = useRef<number>(0);
   const settlingPausedRef = useRef<boolean>(false);
+  const settlingMovingSinceRef = useRef<number | null>(null);
   const settlingStillSinceRef = useRef<number | null>(null);
   const settlingLastToggleAtRef = useRef<number>(0);
+  const settlingSampleAtRef = useRef<number>(0);
+  const settlingSamplePosRef = useRef<Map<number, { x: number; y: number; z: number }>>(new Map());
+  const settlingNoDispSinceRef = useRef<number | null>(null);
   const placementWatchdogRef = useRef<number | null>(null);
   const hostCoopClearanceRef = useRef<
     Map<
@@ -1156,11 +1162,19 @@ function TowerPhysicsContent({
     if (status === 'SETTLING') {
       settlingEnteredAtRef.current = performance.now();
       settlingPausedRef.current = false;
+      settlingMovingSinceRef.current = null;
       settlingStillSinceRef.current = null;
       settlingLastToggleAtRef.current = 0;
+      settlingSampleAtRef.current = 0;
+      settlingSamplePosRef.current.clear();
+      settlingNoDispSinceRef.current = null;
     } else {
       settlingPausedRef.current = false;
+      settlingMovingSinceRef.current = null;
       settlingStillSinceRef.current = null;
+      settlingSampleAtRef.current = 0;
+      settlingSamplePosRef.current.clear();
+      settlingNoDispSinceRef.current = null;
     }
   }, [status, matchResetVersion]);
 
@@ -4062,9 +4076,13 @@ function TowerPhysicsContent({
       onSettlingStabilityChange
     ) {
       const nowMs = performance.now();
-      if (nowMs - settlingEnteredAtRef.current >= 180) {
+      if (nowMs - settlingEnteredAtRef.current >= 220) {
         let maxLin = 0;
         let maxAng = 0;
+        const shouldSampleDisp =
+          settlingSampleAtRef.current === 0 || nowMs - settlingSampleAtRef.current >= 180;
+        let maxDisp = 0;
+
         for (const block of blocks) {
           if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
           const b = getLiveBody(block.id);
@@ -4078,37 +4096,96 @@ function TowerPhysicsContent({
             const ang = Math.hypot(w.x, w.y, w.z);
             if (lin > maxLin) maxLin = lin;
             if (ang > maxAng) maxAng = ang;
+
+            if (shouldSampleDisp) {
+              const t = b.translation();
+              const prevPos = settlingSamplePosRef.current.get(block.id);
+              if (prevPos) {
+                const disp = discoFeverActive
+                  ? Math.hypot(t.x - prevPos.x, t.z - prevPos.z)
+                  : Math.hypot(t.x - prevPos.x, t.y - prevPos.y, t.z - prevPos.z);
+                if (disp > maxDisp) maxDisp = disp;
+              }
+              settlingSamplePosRef.current.set(block.id, { x: t.x, y: t.y, z: t.z });
+            }
           } catch {
             bodyRefs.current.delete(block.id);
           }
         }
 
-        const moveLinThresh = discoFeverActive ? 0.28 : 0.16;
-        const moveAngThresh = discoFeverActive ? 0.34 : 0.24;
-        const stillLinThresh = discoFeverActive ? 0.14 : 0.09;
-        const stillAngThresh = discoFeverActive ? 0.2 : 0.15;
-
-        if (!settlingPausedRef.current) {
-          if (maxLin > moveLinThresh || maxAng > moveAngThresh) {
-            settlingPausedRef.current = true;
-            settlingStillSinceRef.current = null;
-            settlingLastToggleAtRef.current = nowMs;
-            onSettlingStabilityChange(false);
+        if (shouldSampleDisp) {
+          const hadPrevSample = settlingSampleAtRef.current > 0;
+          settlingSampleAtRef.current = nowMs;
+          if (hadPrevSample) {
+            if (maxDisp < 0.025) {
+              if (settlingNoDispSinceRef.current === null) {
+                settlingNoDispSinceRef.current = nowMs;
+              }
+            } else {
+              settlingNoDispSinceRef.current = null;
+            }
           }
-        } else if (maxLin < stillLinThresh && maxAng < stillAngThresh) {
-          if (settlingStillSinceRef.current === null) {
-            settlingStillSinceRef.current = nowMs;
-          } else if (
-            nowMs - settlingStillSinceRef.current >= 220 &&
-            nowMs - settlingLastToggleAtRef.current >= 260
+        }
+
+        const moveLinThresh = discoFeverActive ? 0.36 : 0.24;
+        const moveAngThresh = discoFeverActive ? 0.44 : 0.34;
+        const stillLinThresh = discoFeverActive ? 0.24 : 0.15;
+        const stillAngThresh = discoFeverActive ? 0.32 : 0.22;
+
+        const isMovingNow = maxLin > moveLinThresh || maxAng > moveAngThresh;
+        const isBigMotion = maxLin > 0.5 || maxAng > 0.65;
+        const isVelocityStill = maxLin < stillLinThresh && maxAng < stillAngThresh;
+        const isDisplacementStill =
+          settlingNoDispSinceRef.current !== null &&
+          nowMs - settlingNoDispSinceRef.current >= 420;
+
+        // Reconcile against actual UI/DB pause state so a raced pause can never stay stuck!
+        const currentlyPausedInState = settlingPausedRef.current || isSettlingPaused;
+
+        if (!currentlyPausedInState) {
+          if (isMovingNow) {
+            if (settlingMovingSinceRef.current === null) {
+              settlingMovingSinceRef.current = nowMs;
+            }
+            if (
+              (isBigMotion || nowMs - settlingMovingSinceRef.current >= 110) &&
+              nowMs - settlingLastToggleAtRef.current >= 320
+            ) {
+              settlingPausedRef.current = true;
+              settlingMovingSinceRef.current = null;
+              settlingStillSinceRef.current = null;
+              settlingNoDispSinceRef.current = null;
+              settlingLastToggleAtRef.current = nowMs;
+              onSettlingStabilityChange(false);
+            }
+          } else {
+            settlingMovingSinceRef.current = null;
+          }
+        } else {
+          settlingMovingSinceRef.current = null;
+          if (isVelocityStill) {
+            if (settlingStillSinceRef.current === null) {
+              settlingStillSinceRef.current = nowMs;
+            }
+          } else {
+            settlingStillSinceRef.current = null;
+          }
+
+          const readyByVelocity =
+            settlingStillSinceRef.current !== null &&
+            nowMs - settlingStillSinceRef.current >= 220;
+          const minToggleWait = settlingPausedRef.current ? 260 : 450;
+
+          if (
+            (readyByVelocity || isDisplacementStill) &&
+            nowMs - settlingLastToggleAtRef.current >= minToggleWait
           ) {
             settlingPausedRef.current = false;
             settlingStillSinceRef.current = null;
+            settlingNoDispSinceRef.current = null;
             settlingLastToggleAtRef.current = nowMs;
             onSettlingStabilityChange(true);
           }
-        } else {
-          settlingStillSinceRef.current = null;
         }
       }
     }

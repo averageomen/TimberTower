@@ -60,7 +60,6 @@ import {
   maybeSpawnMysteryBlock,
   MIRAGE_HELL_MIST_DURATION_MS,
   PERFECT_ALIGNMENT_DURATION_MS,
-  pickDivineReplacementSlot,
   pickRandomPowerUp,
   POWER_UP_META,
   PowerUpType,
@@ -2362,15 +2361,27 @@ export default function App() {
             chainedBlocks.push(...shuffled.slice(0, 2));
           }
           const destroyedIds = new Set<number>([blockId, ...chainedBlocks.map((b) => b.id)]);
+          const liveTargetTransform = latestLocalSimTransformsRef.current.get(blockId);
+          const smiteTargetPos: Vec3 = liveTargetTransform
+            ? [...liveTargetTransform.position]
+            : [...smiteTarget.position];
+          const chainedTargetEntries = chainedBlocks.map((b) => {
+            const live = latestLocalSimTransformsRef.current.get(b.id);
+            return {
+              blockId: b.id,
+              position: (live ? [...live.position] : [...b.position]) as Vec3,
+              quaternion: (live ? [...live.quaternion] : [...b.quaternion]) as Quat,
+            };
+          });
           const notice = makeNotice(
             powerUp,
             isSuper
-              ? `Vaporized Block #${blockId + 1} & chained to ${chainedBlocks.length} random blocks (replacements spawned in empty gaps)!`
+              ? `Unleashed triple chain lightning — vaporized Block #${blockId + 1} and chained to ${chainedBlocks.length} more block${chainedBlocks.length === 1 ? '' : 's'}!`
               : `Called down pinpoint lightning and vaporized Block #${blockId + 1} into ash!`
           );
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING') return prev;
-            let nextBlocks = prev.blocks.map((b) =>
+            const nextBlocks = prev.blocks.map((b) =>
               destroyedIds.has(b.id)
                 ? {
                     ...b,
@@ -2381,30 +2392,6 @@ export default function App() {
                   }
                 : b
             );
-            const existingMirages = getActiveMirageBlocks(prev);
-            let nextNewId = nextBlocks.reduce((max, b) => Math.max(max, b.id), -1) + 1;
-            for (const chained of chainedBlocks) {
-              const slot = pickDivineReplacementSlot(nextBlocks, chained, existingMirages);
-              const replacement: BlockState = {
-                id: nextNewId++,
-                layer: slot.layer,
-                slot: slot.slot,
-                position: [...slot.position],
-                quaternion: [...slot.quaternion],
-                isRemoved: false,
-                hasMysteryPowerUp: false,
-                effect: null,
-                burnTurnsRemaining: null,
-                isHeavy: false,
-                isTungsten: false,
-                isGlued: false,
-                gluedToBlockIds: [],
-                isBouncy: false,
-                isPooped: false,
-                heavenlyTurnsRemaining: null,
-              };
-              nextBlocks = [...nextBlocks, replacement];
-            }
             const smitedWasActive =
               prev.activeBlockId !== null && destroyedIds.has(prev.activeBlockId);
             return {
@@ -2431,16 +2418,13 @@ export default function App() {
               smiteEffect: {
                 id: Date.now() + Math.floor(Math.random() * 1000),
                 blockId,
-                position: [...smiteTarget.position],
+                position: smiteTargetPos,
                 triggeredAt: now,
                 activatedOnOpponentTurn: false,
                 protectionExpiresAt: now + SMITE_PROTECTION_DURATION_MS,
                 triggeredByName: actorName,
                 isSuper,
-                chainedTargets: chainedBlocks.map((b) => ({
-                  blockId: b.id,
-                  position: [...b.position],
-                })),
+                chainedTargets: chainedTargetEntries,
               },
               abilityNotice: notice,
               lastEliminatedPlayerId: null,
@@ -3814,6 +3798,9 @@ export default function App() {
             mirageHellMist={activeRoomState?.mirageHellMist ?? null}
             discoFeverActive={discoFeverActive}
             babyOilPuddle={activeRoomState?.babyOilPuddle ?? null}
+            isSettlingPaused={Boolean(
+              activeRoomState?.status === 'SETTLING' && activeRoomState.settlingStartedAt === null
+            )}
             raptureState={activeRoomState?.raptureState ?? null}
             divineInterventionArmed={Boolean(activeRoomState?.divineIntervention)}
             divineProtectionActive={Boolean(

@@ -1,5 +1,15 @@
 # Timber Stack Changelog
 
+## v1.0.43
+### Fixed Stuck "Tower Still Moving!" Pause & Reworked Super-Smite Chain Lightning
+- **⏱️ Fixed Stuck "TOWER STILL MOVING! Paused" Popup**:
+  - Serialized online `setSettlingPaused` DB commits so an in-flight pause can never overwrite a subsequent resume and leave the settling countdown permanently paused after the tower stops moving.
+  - Added sustained-motion filtering, actual block-displacement stillness detection (`< 0.025u` over `420ms` to ignore tall-tower Rapier solver micro-jitter), and direct reconciliation against `isSettlingPaused` so the popup self-heals if ever desynced.
+- **⚡ Reworked Super-Smite (`SUPER_SMITE`)**:
+  - **No Replacement Blocks**: Removed replacement block spawning — all 3 struck blocks are permanently destroyed.
+  - **Visible Sequential Chain Lightning**: Sky bolt vaporizes Target #1 at `0.00s`, then an arched purple plasma chain bolt + traveling energy orb visibly leaps from **#1 → #2** (`0.48s`) and **#2 → #3** (`0.96s`), keeping chained targets physically solid and crackling until each chain strike hits and explodes them into shockwave rings & ash.
+  - **3 Distinct Sequential Lightning Sounds**: Synced 3 distinct thunder & electric-arc sound effects one after another (`0.00s` sky thunderbolt, `0.48s` high-voltage chain whip, `0.96s` heavy resonant thunderclap finisher).
+
 ## v1.0.42
 ### Two New Super Power-Ups ("Diddy Party" & "Perfect Alignment") & 1:3 Super Chance
 - **🪩 New Super Power-Up — Diddy Party (`BABY_OIL` → `DIDDY_PARTY`)**:

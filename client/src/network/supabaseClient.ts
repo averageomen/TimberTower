@@ -59,7 +59,6 @@ import {
   maybeSpawnMysteryBlock,
   MIRAGE_HELL_MIST_DURATION_MS,
   PERFECT_ALIGNMENT_DURATION_MS,
-  pickDivineReplacementSlot,
   pickRandomPowerUp,
   Player,
   POWER_UP_META,
@@ -320,6 +319,8 @@ class SupabaseRoomController {
   private burnTimeoutId: number | null = null;
   private disconnectTimers = new Map<string, number>();
   private lastRestoreOrCollapseAt = 0;
+  private desiredSettlingPaused: boolean | null = null;
+  private settlingPauseInFlight = false;
   private serverTimeOffsetMs = 0;
   private hasSyncedServerClock = false;
   private unloadListenerAttached = false;
@@ -1179,6 +1180,9 @@ class SupabaseRoomController {
       return;
     }
     const normalized: RoomState = { ...nextState };
+    if (normalized.status !== 'SETTLING') {
+      this.desiredSettlingPaused = null;
+    }
     const serverNow = this.getServerNow();
 
     // Ensure freshly transitioned timers never have future start timestamps due to residual clock skew
@@ -3572,7 +3576,7 @@ class SupabaseRoomController {
       }
       const destroyedIds = new Set<number>([blockId, ...chainedBlocks.map((b) => b.id)]);
 
-      let nextBlocks = this.roomState.blocks.map((b) =>
+      const nextBlocks = this.roomState.blocks.map((b) =>
         destroyedIds.has(b.id)
           ? {
               ...b,
@@ -3583,32 +3587,6 @@ class SupabaseRoomController {
             }
           : b
       );
-
-      // Spawn replacement blocks in empty tower spaces for the 2 chained random blocks!
-      const existingMirages = getActiveMirageBlocks(this.roomState);
-      let nextNewId = nextBlocks.reduce((max, b) => Math.max(max, b.id), -1) + 1;
-      for (const chained of chainedBlocks) {
-        const slot = pickDivineReplacementSlot(nextBlocks, chained, existingMirages);
-        const replacement: BlockState = {
-          id: nextNewId++,
-          layer: slot.layer,
-          slot: slot.slot,
-          position: [...slot.position],
-          quaternion: [...slot.quaternion],
-          isRemoved: false,
-          hasMysteryPowerUp: false,
-          effect: null,
-          burnTurnsRemaining: null,
-          isHeavy: false,
-          isTungsten: false,
-          isGlued: false,
-          gluedToBlockIds: [],
-          isBouncy: false,
-          isPooped: false,
-          heavenlyTurnsRemaining: null,
-        };
-        nextBlocks = [...nextBlocks, replacement];
-      }
 
       const smitedWasActive =
         this.roomState.activeBlockId !== null && destroyedIds.has(this.roomState.activeBlockId);
@@ -3643,13 +3621,14 @@ class SupabaseRoomController {
           chainedTargets: chainedBlocks.map((b) => ({
             blockId: b.id,
             position: [...b.position],
+            quaternion: [...b.quaternion],
           })),
         },
         abilityNotice: makeNotice(
           powerUp,
           me.name,
           isSuper
-            ? `Vaporized Block #${blockId + 1} & chained to ${chainedBlocks.length} random blocks (replacements spawned in empty gaps)!`
+            ? `Unleashed triple chain lightning — vaporized Block #${blockId + 1} and chained to ${chainedBlocks.length} more block${chainedBlocks.length === 1 ? '' : 's'}!`
             : `Called down pinpoint lightning and vaporized Block #${blockId + 1} into ash!`
         ),
         lastEliminatedPlayerId: null,
@@ -4574,22 +4553,70 @@ class SupabaseRoomController {
   }
 
   public async setSettlingPaused(paused: boolean): Promise<void> {
-    if (!this.roomState || this.roomState.status !== 'SETTLING') return;
-    if (Date.now() - this.lastRestoreOrCollapseAt < 2500) return;
+    if (!this.roomState || this.roomState.status !== 'SETTLING') {
+      this.desiredSettlingPaused = null;
+      return;
+    }
+    if (paused && Date.now() - this.lastRestoreOrCollapseAt < 2500) return;
     if (this.roomState.presetMode === 'GROUP_EFFORT') {
       if (!this.isCoordinator()) return;
     } else {
       const active = this.roomState.players[this.roomState.currentTurnIndex];
       if (active?.id !== this.clientId) return;
     }
-    const currentlyPaused = this.roomState.settlingStartedAt === null;
-    if (paused === currentlyPaused) return;
 
-    const nextState: RoomState = {
-      ...this.roomState,
-      settlingStartedAt: paused ? null : this.getServerNow(),
-    };
-    await this.commitAndBroadcastState(nextState, false, 'SETTLING');
+    this.desiredSettlingPaused = paused;
+    if (this.settlingPauseInFlight) return;
+
+    this.settlingPauseInFlight = true;
+    try {
+      while (this.desiredSettlingPaused !== null) {
+        if (!this.roomState || this.roomState.status !== 'SETTLING') {
+          this.desiredSettlingPaused = null;
+          break;
+        }
+        const targetPaused: boolean = this.desiredSettlingPaused;
+        const currentlyPaused = this.roomState.settlingStartedAt === null;
+        if (targetPaused === currentlyPaused) {
+          this.desiredSettlingPaused = null;
+          break;
+        }
+        const nextState: RoomState = {
+          ...this.roomState,
+          settlingStartedAt: targetPaused ? null : this.getServerNow(),
+        };
+        const authoritativeState = await this.persistStateIfStatus(
+          nextState,
+          'SETTLING',
+          false
+        );
+        if (!authoritativeState) {
+          this.desiredSettlingPaused = null;
+          break;
+        }
+        if (!this.roomState || this.roomState.status !== 'SETTLING') {
+          this.desiredSettlingPaused = null;
+          break;
+        }
+        const latestDesired: boolean | null = this.desiredSettlingPaused;
+        if (latestDesired !== null && latestDesired !== targetPaused) {
+          continue;
+        }
+        this.applyLocalRoomState(authoritativeState);
+        if (this.channel) {
+          await this.channel.send({
+            type: 'broadcast',
+            event: 'room:state',
+            payload: authoritativeState,
+          });
+        }
+        if (this.desiredSettlingPaused === targetPaused) {
+          this.desiredSettlingPaused = null;
+        }
+      }
+    } finally {
+      this.settlingPauseInFlight = false;
+    }
   }
 
   public async completeKarateFlick(blockId: number): Promise<void> {

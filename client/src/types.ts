@@ -178,7 +178,7 @@ export interface SmiteEffectState {
   protectionExpiresAt: number;
   triggeredByName: string;
   isSuper?: boolean;
-  chainedTargets?: Array<{ blockId: number; position: Vec3 }>;
+  chainedTargets?: Array<{ blockId: number; position: Vec3; quaternion?: Quat }>;
 }
 
 export interface KarateSmashState {
@@ -605,7 +605,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '⚡',
     iconPath: './icons/super_smite.png',
     description:
-      'SUPER: Vaporizes your target AND chains lightning to 2 random blocks (spawning replacements in empty tower gaps!)',
+      'SUPER: Vaporizes your target block and visibly chains sequential lightning to 2 more random blocks — destroying all 3 with no replacements!',
     targetPrompt: 'SUPER-SMITE: Click any block to unleash triple chain lightning!',
     requiresTarget: true,
     isSuper: true,
