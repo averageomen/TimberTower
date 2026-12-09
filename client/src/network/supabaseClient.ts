@@ -4389,7 +4389,7 @@ class SupabaseRoomController {
         abilityNotice: makeNotice(
           'STANDOFF',
           active.name,
-          `Challenged ${opponent.name} to a 1v1 rooftop AR Standoff!`
+          `Challenged ${opponent.name} to a 1v1 rooftop Revolver Standoff!`
         ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,

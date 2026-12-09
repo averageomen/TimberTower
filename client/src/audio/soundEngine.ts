@@ -1345,32 +1345,77 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const volScale = isLocal ? 1.0 : 0.48;
-    const pitchJitter = 0.94 + Math.random() * 0.12;
+    const volScale = isLocal ? 1.0 : 0.52;
+    const pitchJitter = 0.95 + Math.random() * 0.1;
 
-    // Punchy AR low-mid thump
-    this.playTone(ctx, 195 * pitchJitter, 48, 0.085, 0.26 * volScale, 'triangle', 0);
-    // Crisp bolt mechanical transient
-    this.playTone(ctx, 1650 * pitchJitter, 620, 0.032, 0.09 * volScale, 'square', 0.004);
+    // Heavy six-shooter revolver boom (deep punch + hammer metallic snap + crisp canyon tail)
+    this.playTone(ctx, 165 * pitchJitter, 38, 0.18, 0.34 * volScale, 'triangle', 0);
+    this.playTone(ctx, 88 * pitchJitter, 28, 0.24, 0.22 * volScale, 'sine', 0);
+    this.playTone(ctx, 2100 * pitchJitter, 780, 0.045, 0.13 * volScale, 'square', 0.003);
 
-    // High-energy gunshot muzzle crack noise
+    // High-impact revolver gunpowder crack + echoing tail
     const noise = this.getNoiseBuffer(ctx);
     const src = ctx.createBufferSource();
     src.buffer = noise;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1900 * pitchJitter, now);
-    filter.frequency.exponentialRampToValueAtTime(420, now + 0.11);
-    filter.Q.value = 0.85;
+    filter.frequency.setValueAtTime(1650 * pitchJitter, now);
+    filter.frequency.exponentialRampToValueAtTime(290, now + 0.24);
+    filter.Q.value = 0.72;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.38 * volScale, now + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    gain.gain.linearRampToValueAtTime(0.46 * volScale, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
     src.start(now);
-    src.stop(now + 0.15);
+    src.stop(now + 0.3);
+  }
+
+  /** Iconic Fortnite-style dimensional Rift crack, shimmer & resonant spatial whoosh */
+  public playStandoffRift(isCameraWarp = false): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const vol = isCameraWarp ? 1.0 : 0.85;
+
+    // 1. Crystalline glass-crack rift tear
+    this.playTone(ctx, 1850, 2950, 0.09, 0.14 * vol, 'triangle', 0);
+    this.playTone(ctx, 2420, 1480, 0.14, 0.11 * vol, 'sine', 0.04);
+    this.playTone(ctx, 3120, 4200, 0.18, 0.08 * vol, 'sine', 0.07);
+
+    // 2. Dimensional spatial chord hum (ethereal cyan energy shimmer)
+    this.playTone(ctx, 220, 440, 0.58, 0.18 * vol, 'sine', 0.03);
+    this.playTone(ctx, 329.63, 659.25, 0.62, 0.14 * vol, 'triangle', 0.06);
+    if (isCameraWarp) {
+      // Extra warp acceleration sweep as the camera dives into the rift
+      this.playTone(ctx, 140, 920, 0.68, 0.22, 'sawtooth', 0.1);
+      this.playTone(ctx, 90, 32, 0.55, 0.3, 'sine', 0.52);
+    } else {
+      this.playTone(ctx, 110, 40, 0.48, 0.24 * vol, 'sine', 0.12);
+    }
+
+    // 3. Dimensional air whoosh noise burst
+    const noise = this.getNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isCameraWarp ? 500 : 1200, now);
+    filter.frequency.exponentialRampToValueAtTime(isCameraWarp ? 3600 : 2800, now + 0.32);
+    filter.frequency.exponentialRampToValueAtTime(320, now + 0.78);
+    filter.Q.value = 2.2;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.28 * vol, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + 0.85);
   }
 
   public playStandoffHit(isHeadshot: boolean): void {
@@ -1394,6 +1439,18 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     this.playTone(ctx, 1180, 720, 0.025, 0.12, 'square', 0);
+  }
+
+  public playStandoffCountdownTick(isGo: boolean): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (isGo) {
+      this.playTone(ctx, 880, 1174.66, 0.24, 0.22, 'triangle', 0);
+      this.playTone(ctx, 587.33, 880, 0.26, 0.18, 'sawtooth', 0.02);
+    } else {
+      this.playTone(ctx, 660, 520, 0.11, 0.18, 'triangle', 0);
+    }
   }
 
   public playStandoffReload(stage: 'MAG_OUT' | 'MAG_IN' | 'BOLT', delaySec = 0): void {

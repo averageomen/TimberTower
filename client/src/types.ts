@@ -255,6 +255,7 @@ export interface StandoffPosePayload {
   ammo: number;
   reloading: boolean;
   walking: boolean;
+  crouching: boolean;
   ts: number;
 }
 
@@ -291,10 +292,15 @@ export interface StandoffHudSnapshot {
   reloading: boolean;
   enemyReloading: boolean;
   reloadProgress: number;
+  crouching: boolean;
+  riftFlashOpacity: number;
   pointerLocked: boolean;
   hitMarker: { isHeadshot: boolean; id: number } | null;
   damageFlashId: number;
-  phase: 'INTRO' | 'ACTIVE' | 'OUTRO';
+  phase: 'INTRO' | 'COUNTDOWN' | 'ACTIVE' | 'OUTRO';
+  introStage?: 'ZOOM_OUT' | 'RIFTS_SPAWN' | 'RIFT_WARP';
+  countdownSec?: number;
+  fightFlash?: boolean;
   isParticipant: boolean;
   winnerName?: string | null;
   loserName?: string | null;
@@ -682,7 +688,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🔫',
     iconPath: './icons/standoff.png',
     description:
-      'Challenge another player to a 1st-person 1v1 AR gunfight on top of the anchored tower! Loser loses their power-up & must place 5 blocks in a row with no power-ups!',
+      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on top of the anchored tower! Loser loses their power-up & must place 5 blocks in a row with no power-ups!',
     requiresTarget: false,
   },
   SUPER_SMITE: {
@@ -970,11 +976,12 @@ export const LAW_AND_ORDER_DURATION_MS = 2_200;
 export const PERFECT_ALIGNMENT_DURATION_MS = 2_600;
 export const MIRAGE_HELL_MIST_DURATION_MS = 3_000;
 export const STANDOFF_MAX_HP = 150;
-export const STANDOFF_MAG_SIZE = 30;
+export const STANDOFF_MAG_SIZE = 6;
 export const STANDOFF_BODY_DAMAGE = 25;
 export const STANDOFF_HEADSHOT_DAMAGE = 42;
 export const STANDOFF_RELOAD_MS = 3_000;
-export const STANDOFF_INTRO_MS = 1_350;
+export const STANDOFF_INTRO_MS = 4_400;
+export const STANDOFF_COUNTDOWN_MS = 3_000;
 export const STANDOFF_OUTRO_MS = 2_200;
 export const STANDOFF_PENALTY_PULLS = 5;
 

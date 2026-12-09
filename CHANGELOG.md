@@ -1,5 +1,18 @@
 # Timber Stack Changelog
 
+## v1.0.45
+### Standoff Overhaul — Fortnite Rift Intro, 6-Shot Revolver, Crouching, Smaller Soldiers & 3-2-1 Countdown
+- **⚡ Fortnite Rift Cinematic Intro**:
+  - Cameras first zoom out to a panoramic view overlooking the Jenga tower, then twin electric cyan-white **Fortnite Dimensional Rifts** tear open above opposite ends of the tower (with Rift crack & spatial whoosh SFX) to teleport the 2 miniature toy soldiers down onto the blocks.
+  - Each duelist's camera then dives straight into its own glowing sky Rift with a bright cyan-white warp flash, emerging seamlessly inside the soldier's 1st-person view.
+- **🔫 6-Shot Revolver (Replaces AR)**:
+  - Detailed chrome-steel & walnut 3D first-person **6-Shot Revolver** with octagonal ribbed barrel, orange fiber-optic front sight, animated hammer, heavy gunshot boom SFX, and a **6-chamber cylinder that rotates `60°` per shot and swings open sideways** during the 3-second reload (`R`). Same `25` body / `42` headshot damage, with 6 brass chamber indicators on the HUD and matching miniature revolvers on the 3D soldiers.
+- **🧍 Crouching & Smaller Toy Soldiers**:
+  - Scaled miniature toy soldiers down to `0.58×` (`EYE_HEIGHT = 0.52`, proportionally scaled hitboxes & tracers) so the tower top feels even more spacious.
+  - Added smooth crouching (`Ctrl`, `C`, or `Shift`) that lowers camera eye height (`0.52 → 0.34`), shrinks/drops head & body hitboxes to duck behind top-layer Jenga blocks, displays a `CROUCHED` HUD badge, and visibly bends the miniature soldier's legs/torso for opponents and spectators.
+- **⏱️ Pre-Fight `3 — 2 — 1 — FIGHT!` Countdown**:
+  - Added a 3-second freeze countdown with synced audio beeps right after emerging from the Rift — players can lock mouse aim, but cannot move or shoot until **FIGHT!**.
+
 ## v1.0.44
 ### New Power-Up — "Standoff" (1st-Person 1v1 AR Gunfight on Top of the Tower)
 - **🔫 New Power-Up — Standoff (`STANDOFF`)**:

@@ -6,7 +6,7 @@ interface StandoffHUDProps {
   isLocalMode: boolean;
 }
 
-/** Dedicated Spectator Broadcast UI showing both fighters' live 150 HP bars & ammo status. */
+/** Dedicated Spectator Broadcast UI showing both fighters' live 150 HP bars & 6-shot Revolver ammo. */
 function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
   const leftHpPct = Math.max(0, Math.min(100, (snapshot.myHp / STANDOFF_MAX_HP) * 100));
   const rightHpPct = Math.max(0, Math.min(100, (snapshot.enemyHp / STANDOFF_MAX_HP) * 100));
@@ -23,22 +23,48 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
 
       {/* Intro Banner for Spectators */}
       {snapshot.phase === 'INTRO' && (
-        <div className="fixed inset-x-0 top-1/3 flex justify-center">
-          <div className="animate-pulse rounded-2xl border border-amber-400/80 bg-stone-950/92 px-7 py-4 text-center shadow-2xl backdrop-blur-md">
-            <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
-              🔫 ROOFTOP 1v1 STANDOFF
+        <div className="fixed inset-x-0 top-1/4 flex justify-center">
+          <div className="rounded-2xl border border-cyan-400/80 bg-stone-950/90 px-7 py-4 text-center shadow-[0_0_35px_rgba(56,189,248,0.3)] backdrop-blur-md">
+            <div className="text-xs font-black uppercase tracking-[0.28em] text-cyan-300">
+              {snapshot.introStage === 'RIFTS_SPAWN' || snapshot.introStage === 'RIFT_WARP'
+                ? '⚡ RIFTING SOLDIERS IN!'
+                : '🔫 ROOFTOP 1v1 STANDOFF'}
             </div>
             <div className="mt-1 text-2xl font-black text-white">
               {snapshot.myName} vs {snapshot.enemyName}
             </div>
             <div className="mt-1 text-xs text-stone-300">
-              Tower anchored — loser drops their power-up &amp; must place 5 blocks in a row!
+              6-Shot Revolvers • Tower anchored — loser loses their power-up &amp; places 5 blocks in a row!
             </div>
           </div>
         </div>
       )}
 
-      {/* Bottom Center: Dedicated Dual-Fighter Spectator HP & Ammo Panel */}
+      {/* 3-2-1 Countdown Overlay for Spectators */}
+      {snapshot.phase === 'COUNTDOWN' && (snapshot.countdownSec ?? 0) > 0 && (
+        <div className="fixed inset-x-0 top-1/3 flex justify-center">
+          <div className="rounded-3xl border-2 border-amber-400/85 bg-stone-950/90 px-9 py-5 text-center shadow-[0_0_45px_rgba(251,191,36,0.35)] backdrop-blur-md">
+            <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
+              GET READY
+            </div>
+            <div className="mt-1 font-mono text-6xl font-black text-white drop-shadow-[0_0_16px_rgba(250,204,21,0.75)]">
+              {snapshot.countdownSec}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {snapshot.fightFlash && (
+        <div className="fixed inset-x-0 top-1/3 flex justify-center">
+          <div className="rounded-2xl border-2 border-red-400/90 bg-red-950/90 px-8 py-3 text-center shadow-[0_0_40px_rgba(239,68,68,0.65)]">
+            <div className="text-4xl font-black uppercase tracking-[0.22em] text-amber-200">
+              FIGHT!
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Center: Dedicated Dual-Fighter Spectator HP & Revolver Panel */}
       {snapshot.phase !== 'OUTRO' && (
         <div className="fixed bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-4 rounded-2xl border border-stone-700/80 bg-stone-950/92 px-5 py-3.5 shadow-2xl backdrop-blur-md">
           {/* Fighter 1 (Emerald Tactical) */}
@@ -62,7 +88,7 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
               />
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-stone-400">
-              <span>{snapshot.reloading ? '🔄 Reloading...' : '🔫 Assault Rifle'}</span>
+              <span>{snapshot.reloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
               <span className="font-mono text-stone-300">
                 {snapshot.ammo}/{snapshot.maxAmmo}
               </span>
@@ -99,7 +125,7 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
               <span className="font-mono text-stone-300">
                 {snapshot.enemyAmmo}/{snapshot.maxAmmo}
               </span>
-              <span>{snapshot.enemyReloading ? '🔄 Reloading...' : '🔫 Assault Rifle'}</span>
+              <span>{snapshot.enemyReloading ? '🔄 Reloading...' : '🔫 Revolver'}</span>
             </div>
           </div>
         </div>
@@ -141,15 +167,27 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
     return () => window.clearTimeout(t);
   }, [snapshot.damageFlashId]);
 
-  // Spectators get their own separate dual-HP broadcast UI
   if (!snapshot.isParticipant) {
     return <StandoffSpectatorHUD snapshot={snapshot} />;
   }
 
   const myHpPct = Math.max(0, Math.min(100, (snapshot.myHp / STANDOFF_MAX_HP) * 100));
+  const showCombatHud = snapshot.phase === 'COUNTDOWN' || snapshot.phase === 'ACTIVE';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-40 select-none">
+      {/* Electric Cyan-White Fortnite Rift Warp Flash when diving into the camera rift */}
+      {snapshot.riftFlashOpacity > 0.01 && (
+        <div
+          className="fixed inset-0"
+          style={{
+            opacity: snapshot.riftFlashOpacity,
+            background:
+              'radial-gradient(circle at 50% 50%, #ffffff 0%, #a5f3fc 42%, #0284c7 100%)',
+          }}
+        />
+      )}
+
       {/* Red Hit Vignette when taking bullet damage */}
       {redFlash && (
         <div
@@ -161,7 +199,7 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
         />
       )}
 
-      {/* Top Center: Compact Duel Match Pill (Participant View — own HP is on bottom-left HUD) */}
+      {/* Top Center: Compact Duel Match Pill */}
       <div className="fixed left-1/2 top-4 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-amber-400/55 bg-stone-950/90 px-4 py-1.5 shadow-xl backdrop-blur-md">
         <span className="rounded bg-gradient-to-r from-amber-500 to-red-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-stone-950">
           🔫 STANDOFF
@@ -174,14 +212,22 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
         </span>
       </div>
 
-      {/* Intro Banner */}
-      {snapshot.phase === 'INTRO' && (
-        <div className="fixed inset-x-0 top-1/3 flex justify-center">
-          <div className="animate-pulse rounded-2xl border border-amber-400/80 bg-stone-950/92 px-7 py-4 text-center shadow-2xl backdrop-blur-md">
-            <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
-              🔫 ROOFTOP 1v1 STANDOFF
+      {/* Cinematic Intro Stage Banner */}
+      {snapshot.phase === 'INTRO' && snapshot.riftFlashOpacity < 0.35 && (
+        <div className="fixed inset-x-0 top-1/4 flex justify-center">
+          <div className="rounded-2xl border border-cyan-400/80 bg-stone-950/90 px-7 py-4 text-center shadow-[0_0_35px_rgba(56,189,248,0.32)] backdrop-blur-md">
+            <div className="text-xs font-black uppercase tracking-[0.28em] text-cyan-300">
+              {snapshot.introStage === 'RIFT_WARP'
+                ? '⚡ ENTERING RIFT...'
+                : snapshot.introStage === 'RIFTS_SPAWN'
+                  ? '⚡ RIFTS OPENING ON TOWER!'
+                  : '🔫 ROOFTOP 1v1 STANDOFF'}
             </div>
-            <div className="mt-1 text-2xl font-black text-white">DROP IN — GET READY!</div>
+            <div className="mt-1 text-2xl font-black text-white">
+              {snapshot.introStage === 'RIFT_WARP'
+                ? 'WARPING TO SOLDIER!'
+                : '6-SHOT REVOLVER SHOWDOWN'}
+            </div>
             <div className="mt-1 text-xs text-stone-300">
               Tower anchored • 25 Body / 42 Headshot • Don&apos;t fall off!
             </div>
@@ -189,8 +235,36 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
         </div>
       )}
 
-      {/* Active FPS Center Crosshair + Hitmarker + Reload Progress Bar */}
-      {snapshot.phase === 'ACTIVE' && (
+      {/* Pre-Fight 3-2-1 Freeze Countdown */}
+      {snapshot.phase === 'COUNTDOWN' && (snapshot.countdownSec ?? 0) > 0 && (
+        <div className="fixed inset-x-0 top-1/4 flex justify-center">
+          <div className="rounded-3xl border-2 border-amber-400/90 bg-stone-950/90 px-9 py-4 text-center shadow-[0_0_45px_rgba(251,191,36,0.4)] backdrop-blur-md">
+            <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
+              HOLD POSITION — WEAPONS LOCKED
+            </div>
+            <div className="mt-1 font-mono text-6xl font-black text-white drop-shadow-[0_0_16px_rgba(250,204,21,0.8)]">
+              {snapshot.countdownSec}
+            </div>
+            <div className="mt-1 text-[11px] font-semibold text-stone-300">
+              Click to lock mouse aim before the fight starts!
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Brief FIGHT! Flash */}
+      {snapshot.fightFlash && (
+        <div className="fixed inset-x-0 top-1/4 flex justify-center">
+          <div className="rounded-2xl border-2 border-red-400/95 bg-red-950/90 px-8 py-2.5 text-center shadow-[0_0_40px_rgba(239,68,68,0.7)]">
+            <div className="text-4xl font-black uppercase tracking-[0.22em] text-amber-200">
+              FIGHT!
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active FPS Center Crosshair + Hitmarker + Reload Bar */}
+      {showCombatHud && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
           <div className="relative h-10 w-10">
             <div className="absolute left-1/2 top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-white shadow-[0_0_4px_rgba(0,0,0,0.9)]" />
@@ -199,7 +273,6 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
             <div className="absolute right-0.5 top-1/2 h-0.5 w-2.5 -translate-y-1/2 rounded-full bg-white shadow-[0_0_4px_rgba(0,0,0,0.9)]" />
             <div className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-400" />
 
-            {/* Crisp Hitmarker X (Gold on Headshot, White on Body Hit) */}
             {snapshot.hitMarker && (
               <div className="absolute inset-0 flex items-center justify-center">
                 <div
@@ -223,7 +296,7 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
           {snapshot.reloading && (
             <div className="mt-2 flex flex-col items-center">
               <div className="text-[10px] font-black uppercase tracking-wider text-amber-300 drop-shadow">
-                Reloading... {Math.max(0.1, (1 - snapshot.reloadProgress) * 3).toFixed(1)}s
+                Reloading Cylinder... {Math.max(0.1, (1 - snapshot.reloadProgress) * 3).toFixed(1)}s
               </div>
               <div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full border border-amber-400/50 bg-stone-950/85">
                 <div
@@ -236,22 +309,29 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
         </div>
       )}
 
-      {/* Pointer Lock Prompt if aim isn't locked yet */}
-      {snapshot.phase === 'ACTIVE' && !snapshot.pointerLocked && (
+      {/* Pointer Lock Prompt */}
+      {showCombatHud && !snapshot.pointerLocked && (
         <div className="fixed left-1/2 top-16 -translate-x-1/2 rounded-full border border-amber-400/75 bg-stone-950/90 px-4 py-1.5 text-xs font-bold text-amber-200 shadow-lg">
-          🎯 Click anywhere on the game to lock mouse aim • WASD Move • Space Jump • Left-Click Shoot • R Reload
+          🎯 Click anywhere to lock mouse aim • WASD Move • Ctrl/C Crouch • Space Jump • LMB Shoot • R Reload
         </div>
       )}
 
-      {/* Bottom FPS HUD: Player HP Bar (left) + Controls Hint (center) + 30-Round AR Ammo Counter (right) */}
-      {snapshot.phase !== 'OUTRO' && (
+      {/* Bottom FPS HUD: Own 150 HP Bar + Controls + 6-Shot Revolver Chamber Counter */}
+      {showCombatHud && (
         <div className="fixed inset-x-6 bottom-6 flex items-end justify-between">
           {/* Player 150 HP Bar */}
           <div className="rounded-2xl border border-emerald-400/50 bg-stone-950/90 px-4 py-2.5 shadow-xl backdrop-blur-md">
             <div className="flex items-baseline justify-between gap-4">
-              <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300">
-                HEALTH
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                  HEALTH
+                </span>
+                {snapshot.crouching && (
+                  <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-cyan-200">
+                    CROUCHED
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-2xl font-black text-white">
                 {snapshot.myHp}
                 <span className="text-xs font-bold text-stone-400"> / {STANDOFF_MAX_HP}</span>
@@ -273,23 +353,40 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
 
           {/* Controls Pill */}
           <div className="hidden rounded-full border border-stone-700/70 bg-stone-950/80 px-4 py-1.5 text-[11px] font-semibold text-stone-300 backdrop-blur-md md:block">
-            WASD Move • Space Jump • LMB Shoot (25 / 42 Headshot) • R Reload (3s) • Don&apos;t Fall!
+            WASD Move • Ctrl/C Crouch • Space Jump • LMB Shoot (25 / 42 Head) • R Reload (3s)
           </div>
 
-          {/* AR Magazine Counter */}
+          {/* 6-Shot Revolver Chamber Counter */}
           <div className="rounded-2xl border border-amber-400/50 bg-stone-950/90 px-4 py-2.5 text-right shadow-xl backdrop-blur-md">
             <div className="text-[10px] font-black uppercase tracking-widest text-amber-300">
-              ASSAULT RIFLE {snapshot.reloading ? '• RELOADING' : ''}
+              REVOLVER {snapshot.reloading ? '• RELOADING' : ''}
             </div>
-            <div className="mt-0.5 flex items-baseline justify-end gap-1 font-mono">
-              <span
-                className={`text-3xl font-black ${
-                  snapshot.ammo <= 6 ? 'text-red-400' : 'text-white'
-                }`}
-              >
-                {snapshot.ammo}
-              </span>
-              <span className="text-sm font-bold text-stone-400">/ {snapshot.maxAmmo}</span>
+            <div className="mt-1 flex items-center justify-end gap-2">
+              <div className="flex items-center gap-1">
+                {Array.from({ length: snapshot.maxAmmo }, (_, i) => {
+                  const loaded = i < snapshot.ammo;
+                  return (
+                    <span
+                      key={i}
+                      className={`h-3.5 w-2 rounded-t-full border transition ${
+                        loaded
+                          ? 'border-amber-200 bg-gradient-to-t from-amber-500 to-yellow-200 shadow-[0_0_6px_rgba(251,191,36,0.7)]'
+                          : 'border-stone-700 bg-stone-800/70'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <div className="font-mono">
+                <span
+                  className={`text-2xl font-black ${
+                    snapshot.ammo <= 1 ? 'text-red-400' : 'text-white'
+                  }`}
+                >
+                  {snapshot.ammo}
+                </span>
+                <span className="text-xs font-bold text-stone-400">/{snapshot.maxAmmo}</span>
+              </div>
             </div>
             <div className="mt-0.5 text-[10px] font-semibold text-stone-400">
               Press <span className="rounded bg-stone-800 px-1 py-0.5 text-amber-200">R</span> to reload

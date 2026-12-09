@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Html } from '@react-three/drei';
+import { Html, Sparkles } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -11,6 +11,7 @@ import {
   BlockState,
   sampleStandoffTowerFloorY,
   STANDOFF_BODY_DAMAGE,
+  STANDOFF_COUNTDOWN_MS,
   STANDOFF_HEADSHOT_DAMAGE,
   STANDOFF_INTRO_MS,
   STANDOFF_MAG_SIZE,
@@ -25,17 +26,29 @@ import {
   Vec3,
 } from '../types';
 
-const EYE_HEIGHT = 0.88;
-const SOLDIER_HEIGHT = 1.06;
-const HEAD_CENTER_Y = 0.9;
-const HEAD_RADIUS = 0.21;
-const BODY_RADIUS = 0.27;
-const BODY_MIN_Y = 0.05;
-const BODY_MAX_Y = 0.78;
-const MOVE_SPEED = 2.65;
-const JUMP_VELOCITY = 5.45;
+const SOLDIER_SCALE = 0.58;
+const STAND_EYE_HEIGHT = 0.52;
+const CROUCH_EYE_HEIGHT = 0.34;
+const SOLDIER_HEIGHT = 0.62;
+const STAND_HEAD_CENTER_Y = 0.52;
+const CROUCH_HEAD_CENTER_Y = 0.36;
+const HEAD_RADIUS = 0.135;
+const BODY_RADIUS = 0.165;
+const BODY_MIN_Y = 0.03;
+const STAND_BODY_MAX_Y = 0.45;
+const CROUCH_BODY_MAX_Y = 0.31;
+const MOVE_SPEED = 2.15;
+const CROUCH_MOVE_MULT = 0.58;
+const JUMP_VELOCITY = 4.65;
 const GRAVITY = 15.2;
-const FIRE_INTERVAL_MS = 108; // ~9.25 rounds/sec AR cadence
+const FIRE_INTERVAL_MS = 380; // Crisp 6-shot revolver cadence
+
+// Intro timeline milestones (ms) within STANDOFF_INTRO_MS (4400ms)
+const INTRO_ZOOM_OUT_END = 1350;
+const INTRO_RIFTS_OPEN = 1350;
+const INTRO_SOLDIERS_DROP = 1700;
+const INTRO_CAM_RIFT_START = 2900;
+const INTRO_CAM_RIFT_ENTER = 3650;
 
 interface TracerVisual {
   id: number;
@@ -63,6 +76,8 @@ interface SoldierRuntime {
   reloading: boolean;
   reloadStartedAt: number;
   walking: boolean;
+  crouching: boolean;
+  crouchBlend: number;
   lastShotAt: number;
   grounded: boolean;
 }
@@ -200,7 +215,7 @@ function resolveHorizontalBlockCollision(
 ): [number, number] {
   let outX = x;
   let outZ = z;
-  const pad = 0.2;
+  const pad = 0.13;
   const hx = BLOCK_WIDTH / 2 + pad;
   const hz = BLOCK_LENGTH / 2 + pad;
 
@@ -209,8 +224,7 @@ function resolveHorizontalBlockCollision(
     const [bx, by, bz] = b.position;
     const topY = by + BLOCK_HEIGHT / 2;
     const botY = by - BLOCK_HEIGHT / 2;
-    // Only collide horizontally with blocks taller than our step-up threshold
-    if (topY <= feetY + 0.36 || botY >= feetY + SOLDIER_HEIGHT) continue;
+    if (topY <= feetY + 0.24 || botY >= feetY + SOLDIER_HEIGHT) continue;
     const [qx, qy, qz, qw] = b.quaternion;
     const yaw = Math.atan2(2 * (qw * qy + qx * qz), 1 - 2 * (qy * qy + qz * qz));
     const cos = Math.cos(yaw);
@@ -229,7 +243,6 @@ function resolveHorizontalBlockCollision(
       } else {
         nlz = lz >= 0 ? hz : -hz;
       }
-      // Rotate back to world (+yaw)
       outX = bx + nlx * cos + nlz * sin;
       outZ = bz - nlx * sin + nlz * cos;
     }
@@ -238,34 +251,144 @@ function resolveHorizontalBlockCollision(
 }
 
 /**
- * Detailed First-Person Assault Rifle Viewmodel attached to the duelist's camera.
- * Features tactical receiver, Picatinny handguard, red-dot optic, foregrip, animated 30-rd magazine,
- * reciprocating bolt, gloved soldier hands, muzzle flash starburst, walk bob, recoil & 3s reload animation.
+ * Fortnite-style Dimensional Spatial Rift Portal (jagged electric cyan-white crack + swirling halos + sparks).
  */
-function FirstPersonAssaultRifle({
+function FortniteRift3D({
+  position,
+  scale = 1,
+  active,
+  faceCamera = false,
+}: {
+  position: Vec3;
+  scale?: number;
+  active: boolean;
+  faceCamera?: boolean;
+}) {
+  const { camera } = useThree();
+  const rootRef = useRef<THREE.Group>(null);
+  const ringARef = useRef<THREE.Mesh>(null);
+  const ringBRef = useRef<THREE.Mesh>(null);
+  const shardsRef = useRef<THREE.Group>(null);
+  const curScaleRef = useRef<number>(0.001);
+
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const targetScale = active ? scale : 0.001;
+    curScaleRef.current = THREE.MathUtils.lerp(
+      curScaleRef.current,
+      targetScale,
+      Math.min(1, dt * (active ? 10 : 12))
+    );
+    if (rootRef.current) {
+      rootRef.current.visible = curScaleRef.current > 0.015;
+      rootRef.current.scale.setScalar(curScaleRef.current);
+      if (faceCamera) {
+        rootRef.current.lookAt(camera.position);
+      } else {
+        rootRef.current.rotation.y = clock.elapsedTime * 1.4;
+      }
+    }
+    const t = clock.elapsedTime;
+    if (ringARef.current) {
+      ringARef.current.rotation.z = t * 3.8;
+    }
+    if (ringBRef.current) {
+      ringBRef.current.rotation.z = -t * 5.2;
+      ringBRef.current.rotation.x = Math.sin(t * 3) * 0.35;
+    }
+    if (shardsRef.current) {
+      const jitter = 1 + Math.sin(t * 28) * 0.06;
+      shardsRef.current.scale.set(jitter, jitter, 1);
+    }
+  });
+
+  return (
+    <group ref={rootRef} position={position} visible={false}>
+      <pointLight color="#67e8f9" intensity={26} distance={10} />
+      {/* Blinding White-Cyan Spatial Core */}
+      <mesh raycast={() => null}>
+        <octahedronGeometry args={[0.38, 1]} />
+        <meshBasicMaterial color="#ffffff" transparent opacity={0.95} />
+      </mesh>
+      {/* Jagged Fortnite Rift Fracture Shards (iconic butterfly/crack burst) */}
+      <group ref={shardsRef}>
+        <mesh position={[0, 0, 0]} rotation={[0, 0, 0.15]} raycast={() => null}>
+          <boxGeometry args={[0.14, 1.85, 0.06]} />
+          <meshBasicMaterial color="#e0f2fe" />
+        </mesh>
+        <mesh position={[0.22, 0.25, 0]} rotation={[0, 0, -0.58]} raycast={() => null}>
+          <boxGeometry args={[0.11, 1.35, 0.05]} />
+          <meshBasicMaterial color="#38bdf8" transparent opacity={0.92} />
+        </mesh>
+        <mesh position={[-0.24, -0.22, 0]} rotation={[0, 0, -0.52]} raycast={() => null}>
+          <boxGeometry args={[0.1, 1.25, 0.05]} />
+          <meshBasicMaterial color="#38bdf8" transparent opacity={0.92} />
+        </mesh>
+        <mesh position={[-0.25, 0.28, 0]} rotation={[0, 0, 0.66]} raycast={() => null}>
+          <boxGeometry args={[0.09, 1.15, 0.05]} />
+          <meshBasicMaterial color="#7dd3fc" transparent opacity={0.9} />
+        </mesh>
+        <mesh position={[0.25, -0.28, 0]} rotation={[0, 0, 0.62]} raycast={() => null}>
+          <boxGeometry args={[0.09, 1.15, 0.05]} />
+          <meshBasicMaterial color="#818cf8" transparent opacity={0.85} />
+        </mesh>
+      </group>
+      {/* Swirling Cyan Energy Rings */}
+      <mesh ref={ringARef} raycast={() => null}>
+        <torusGeometry args={[0.78, 0.055, 10, 32]} />
+        <meshBasicMaterial color="#38bdf8" transparent opacity={0.85} depthWrite={false} />
+      </mesh>
+      <mesh ref={ringBRef} raycast={() => null}>
+        <torusGeometry args={[1.05, 0.032, 8, 32]} />
+        <meshBasicMaterial color="#a5f3fc" transparent opacity={0.68} depthWrite={false} />
+      </mesh>
+      <Sparkles count={24} scale={[2.2, 2.4, 2.2]} size={3.2} speed={1.4} color="#67e8f9" />
+    </group>
+  );
+}
+
+/**
+ * Detailed First-Person 6-Shot Revolver Viewmodel attached to the duelist's camera.
+ * Features chrome/blued-steel frame, heavy ribbed barrel, fiber-optic front sight, walnut wood grip,
+ * rotating 6-chamber fluted cylinder (rotates 60° every shot & swings out sideways during 3s reload),
+ * animated hammer, recoil flip, muzzle flash starburst, walk bob & crouch tilt.
+ */
+function FirstPersonRevolver({
   teamColor,
   recoilRef,
+  cylinderAngleRef,
   walkPhaseRef,
   walkingRef,
+  crouchBlendRef,
   reloadProgressRef,
   muzzleFlashUntilRef,
 }: {
   teamColor: string;
   recoilRef: React.MutableRefObject<number>;
+  cylinderAngleRef: React.MutableRefObject<number>;
   walkPhaseRef: React.MutableRefObject<number>;
   walkingRef: React.MutableRefObject<boolean>;
+  crouchBlendRef: React.MutableRefObject<number>;
   reloadProgressRef: React.MutableRefObject<number>;
   muzzleFlashUntilRef: React.MutableRefObject<number>;
 }) {
   const { camera } = useThree();
   const rootRef = useRef<THREE.Group>(null);
   const gunPivotRef = useRef<THREE.Group>(null);
-  const magRef = useRef<THREE.Group>(null);
-  const boltRef = useRef<THREE.Mesh>(null);
+  const cylinderSwingRef = useRef<THREE.Group>(null);
+  const cylinderSpinRef = useRef<THREE.Group>(null);
+  const hammerRef = useRef<THREE.Mesh>(null);
   const flashRef = useRef<THREE.Group>(null);
   const flashLightRef = useRef<THREE.PointLight>(null);
+  const smoothCylAngleRef = useRef<number>(0);
 
-  useFrame(({ clock }) => {
+  const chamberAngles = useMemo(
+    () => Array.from({ length: 6 }, (_, i) => (i / 6) * Math.PI * 2),
+    []
+  );
+
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
     const root = rootRef.current;
     const pivot = gunPivotRef.current;
     if (!root || !pivot) return;
@@ -275,78 +398,76 @@ function FirstPersonAssaultRifle({
 
     const t = clock.elapsedTime;
     const recoil = recoilRef.current;
-    const reloadP = reloadProgressRef.current; // 0 = not reloading, >0..1 = reloading
+    const reloadP = reloadProgressRef.current;
     const walkBob = walkingRef.current ? 1 : 0;
     const wp = walkPhaseRef.current;
+    const crouchB = crouchBlendRef.current;
 
-    const bobX = Math.cos(wp) * 0.012 * walkBob + Math.sin(t * 1.6) * 0.002;
-    const bobY = Math.abs(Math.sin(wp)) * -0.014 * walkBob + Math.cos(t * 2.1) * 0.002;
+    const bobX = Math.cos(wp) * 0.011 * walkBob + Math.sin(t * 1.7) * 0.002;
+    const bobY = Math.abs(Math.sin(wp)) * -0.013 * walkBob + Math.cos(t * 2.1) * 0.002;
 
-    // 3-second reload choreography
+    // 3.0s Revolver Reload Choreography (tilt sideways -> swing cylinder open -> load 6 shells -> snap shut)
     let relRoll = 0;
     let relPitch = 0;
     let relY = 0;
-    let relZ = 0;
-    let magDropY = 0;
-    let magRotX = 0;
-    let boltPullZ = 0;
+    let cylSwing = 0;
+    let extraCylSpin = 0;
 
     if (reloadP > 0 && reloadP < 1) {
       if (reloadP < 0.16) {
         const u = reloadP / 0.16;
-        relRoll = u * 0.52;
-        relPitch = u * 0.24;
-        relY = -u * 0.03;
-      } else if (reloadP < 0.34) {
-        const u = (reloadP - 0.16) / 0.18;
-        relRoll = 0.52;
-        relPitch = 0.24;
-        relY = -0.03;
-        magDropY = -u * 0.22;
-        magRotX = u * 0.25;
-      } else if (reloadP < 0.62) {
-        relRoll = 0.54 + Math.sin(t * 5) * 0.03;
-        relPitch = 0.24;
-        relY = -0.035;
-        magDropY = -0.24;
-        magRotX = 0.25;
-      } else if (reloadP < 0.78) {
-        const u = (reloadP - 0.62) / 0.16;
-        relRoll = 0.52 * (1 - u * 0.35);
-        relPitch = 0.24 + (u > 0.75 ? (1 - u) * 0.18 : 0);
-        relY = -0.035 + u * 0.02;
-        magDropY = -0.24 * (1 - u);
-        magRotX = 0.25 * (1 - u);
-      } else if (reloadP < 0.92) {
-        const u = (reloadP - 0.78) / 0.14;
-        relRoll = 0.34 * (1 - u);
-        relPitch = 0.14 * (1 - u);
-        boltPullZ = Math.sin(u * Math.PI) * 0.055;
-        relZ = Math.sin(u * Math.PI) * 0.014;
+        relRoll = -u * 0.62;
+        relPitch = u * 0.22;
+        relY = -u * 0.025;
+        cylSwing = u;
+      } else if (reloadP < 0.72) {
+        const u = (reloadP - 0.16) / 0.56;
+        relRoll = -0.62 + Math.sin(t * 7) * 0.04;
+        relPitch = 0.22 + Math.sin(u * Math.PI * 6) * 0.035;
+        relY = -0.028;
+        cylSwing = 1;
+        extraCylSpin = u * Math.PI * 4;
+      } else if (reloadP < 0.88) {
+        const u = (reloadP - 0.72) / 0.16;
+        relRoll = -0.62 * (1 - u);
+        relPitch = 0.22 * (1 - u) + Math.sin(u * Math.PI) * 0.08;
+        relY = -0.028 * (1 - u);
+        cylSwing = 1 - u;
       } else {
-        const u = (reloadP - 0.92) / 0.08;
-        relRoll = 0;
-        relPitch = 0.04 * (1 - u);
+        const u = (reloadP - 0.88) / 0.12;
+        relRoll = 0.08 * Math.sin(u * Math.PI);
+        relPitch = 0;
       }
     }
 
     pivot.position.set(
-      0.225 + bobX,
-      -0.2 + bobY + relY - recoil * 0.018,
-      -0.44 + recoil * 0.075 + relZ
+      0.19 - crouchB * 0.025 + bobX,
+      -0.175 - crouchB * 0.01 + bobY + relY - recoil * 0.015,
+      -0.41 + recoil * 0.08
     );
     pivot.rotation.set(
-      0.015 + recoil * 0.15 + relPitch,
-      -0.045,
-      relRoll + recoil * 0.04
+      0.01 + recoil * 0.38 + relPitch,
+      -0.035,
+      relRoll - crouchB * 0.08 + recoil * 0.06
     );
 
-    if (magRef.current) {
-      magRef.current.position.y = -0.085 + magDropY;
-      magRef.current.rotation.x = 0.18 + magRotX;
+    if (cylinderSwingRef.current) {
+      cylinderSwingRef.current.position.x = -cylSwing * 0.058;
+      cylinderSwingRef.current.position.y = 0.015 - cylSwing * 0.012;
+      cylinderSwingRef.current.rotation.z = cylSwing * 0.95;
     }
-    if (boltRef.current) {
-      boltRef.current.position.z = -0.015 + Math.max(recoil * 0.042, boltPullZ);
+
+    smoothCylAngleRef.current = THREE.MathUtils.lerp(
+      smoothCylAngleRef.current,
+      cylinderAngleRef.current + extraCylSpin,
+      Math.min(1, dt * 18)
+    );
+    if (cylinderSpinRef.current) {
+      cylinderSpinRef.current.rotation.z = smoothCylAngleRef.current;
+    }
+
+    if (hammerRef.current) {
+      hammerRef.current.rotation.x = -0.15 - recoil * 0.65;
     }
 
     const nowMs = performance.now();
@@ -354,37 +475,100 @@ function FirstPersonAssaultRifle({
     if (flashRef.current) {
       flashRef.current.visible = showFlash;
       if (showFlash) {
-        flashRef.current.rotation.z = t * 47;
-        const s = 0.85 + Math.random() * 0.45;
+        flashRef.current.rotation.z = t * 55;
+        const s = 0.95 + Math.random() * 0.45;
         flashRef.current.scale.set(s, s, s);
       }
     }
     if (flashLightRef.current) {
-      flashLightRef.current.intensity = showFlash ? 16 : 0;
+      flashLightRef.current.intensity = showFlash ? 20 : 0;
     }
   });
 
   return (
     <group ref={rootRef}>
-      <group ref={gunPivotRef} position={[0.225, -0.2, -0.44]}>
-        {/* Upper & Lower Receiver */}
-        <mesh position={[0, 0.01, -0.02]} renderOrder={50}>
-          <boxGeometry args={[0.058, 0.078, 0.24]} />
-          <meshStandardMaterial color="#1f2937" roughness={0.35} metalness={0.78} />
+      <group ref={gunPivotRef} position={[0.19, -0.175, -0.41]}>
+        {/* Sculpted Chrome-Steel Revolver Frame */}
+        <mesh position={[0, 0.008, -0.02]} renderOrder={50}>
+          <boxGeometry args={[0.036, 0.068, 0.145]} />
+          <meshStandardMaterial color="#cbd5e1" roughness={0.22} metalness={0.92} />
         </mesh>
-        {/* Top Picatinny Rail */}
-        <mesh position={[0, 0.053, -0.07]} renderOrder={50}>
-          <boxGeometry args={[0.032, 0.012, 0.34]} />
-          <meshStandardMaterial color="#111827" roughness={0.4} metalness={0.85} />
+        {/* Top Strap Bridge over Cylinder */}
+        <mesh position={[0, 0.046, -0.045]} renderOrder={50}>
+          <boxGeometry args={[0.028, 0.012, 0.12]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.2} metalness={0.94} />
         </mesh>
-        {/* Tactical Slotted Handguard */}
-        <mesh position={[0, 0.016, -0.23]} renderOrder={50}>
-          <boxGeometry args={[0.052, 0.058, 0.22]} />
-          <meshStandardMaterial color="#27272a" roughness={0.42} metalness={0.72} />
+        {/* Heavy Ribbed Octagonal Revolver Barrel */}
+        <mesh position={[0, 0.028, -0.195]} rotation={[Math.PI / 2, 0, 0]} renderOrder={50}>
+          <cylinderGeometry args={[0.016, 0.018, 0.22, 8]} />
+          <meshStandardMaterial color="#e2e8f0" roughness={0.18} metalness={0.95} />
         </mesh>
-        {/* Team Accent Stripe along Handguard */}
-        <mesh position={[-0.027, 0.022, -0.22]} renderOrder={50}>
-          <boxGeometry args={[0.004, 0.014, 0.17]} />
+        {/* Under-Barrel Ejector Shroud */}
+        <mesh position={[0, 0.008, -0.175]} renderOrder={50}>
+          <boxGeometry args={[0.022, 0.022, 0.18]} />
+          <meshStandardMaterial color="#64748b" roughness={0.28} metalness={0.88} />
+        </mesh>
+        {/* Ventilated Top Rib + Glowing Fiber-Optic Front Sight */}
+        <mesh position={[0, 0.047, -0.19]} renderOrder={50}>
+          <boxGeometry args={[0.014, 0.01, 0.21]} />
+          <meshStandardMaterial color="#334155" roughness={0.32} metalness={0.85} />
+        </mesh>
+        <mesh position={[0, 0.058, -0.29]} renderOrder={50}>
+          <boxGeometry args={[0.008, 0.016, 0.018]} />
+          <meshStandardMaterial
+            color="#f97316"
+            emissive="#fb923c"
+            emissiveIntensity={0.85}
+            roughness={0.2}
+          />
+        </mesh>
+        {/* Rear Sight Notch */}
+        <mesh position={[0, 0.056, 0.032]} renderOrder={50}>
+          <boxGeometry args={[0.024, 0.01, 0.014]} />
+          <meshStandardMaterial color="#1e293b" roughness={0.3} metalness={0.85} />
+        </mesh>
+
+        {/* Swing-Out 6-Chamber Revolving Cylinder */}
+        <group ref={cylinderSwingRef} position={[0, 0.015, -0.05]}>
+          <group ref={cylinderSpinRef}>
+            <mesh rotation={[Math.PI / 2, 0, 0]} renderOrder={50}>
+              <cylinderGeometry args={[0.033, 0.033, 0.086, 18]} />
+              <meshStandardMaterial color="#94a3b8" roughness={0.24} metalness={0.92} />
+            </mesh>
+            {/* 6 Brass Cartridge Rims visible at rear of cylinder */}
+            {chamberAngles.map((ang, idx) => (
+              <mesh
+                key={idx}
+                position={[Math.cos(ang) * 0.019, Math.sin(ang) * 0.019, 0.044]}
+                rotation={[Math.PI / 2, 0, 0]}
+                renderOrder={50}
+              >
+                <cylinderGeometry args={[0.0065, 0.0065, 0.006, 8]} />
+                <meshStandardMaterial color="#eab308" roughness={0.28} metalness={0.88} />
+              </mesh>
+            ))}
+          </group>
+        </group>
+
+        {/* Animated Hammer */}
+        <mesh ref={hammerRef} position={[0, 0.044, 0.055]} rotation={[-0.15, 0, 0]} renderOrder={50}>
+          <boxGeometry args={[0.012, 0.034, 0.024]} />
+          <meshStandardMaterial color="#475569" roughness={0.25} metalness={0.9} />
+        </mesh>
+
+        {/* Trigger Guard & Trigger */}
+        <mesh position={[0, -0.034, -0.01]} renderOrder={50}>
+          <torusGeometry args={[0.024, 0.0045, 6, 14]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.25} metalness={0.9} />
+        </mesh>
+
+        {/* Walnut Wood Revolver Grip + Team Medallion */}
+        <mesh position={[0, -0.068, 0.055]} rotation={[-0.36, 0, 0]} renderOrder={50}>
+          <boxGeometry args={[0.038, 0.115, 0.052]} />
+          <meshStandardMaterial color="#78350f" roughness={0.58} metalness={0.12} />
+        </mesh>
+        <mesh position={[-0.02, -0.062, 0.056]} rotation={[-0.36, 0, 0]} renderOrder={50}>
+          <boxGeometry args={[0.004, 0.024, 0.024]} />
           <meshStandardMaterial
             color={teamColor}
             emissive={teamColor}
@@ -392,123 +576,52 @@ function FirstPersonAssaultRifle({
             roughness={0.3}
           />
         </mesh>
-        {/* Fluted Barrel & Compensator */}
-        <mesh position={[0, 0.018, -0.41]} rotation={[Math.PI / 2, 0, 0]} renderOrder={50}>
-          <cylinderGeometry args={[0.012, 0.014, 0.19, 12]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.28} metalness={0.92} />
-        </mesh>
-        <mesh position={[0, 0.018, -0.51]} rotation={[Math.PI / 2, 0, 0]} renderOrder={50}>
-          <cylinderGeometry args={[0.018, 0.015, 0.048, 12]} />
-          <meshStandardMaterial color="#334155" roughness={0.3} metalness={0.9} />
-        </mesh>
-        {/* Holographic Red-Dot Sight Housing + Glowing Reticle */}
-        <group position={[0, 0.082, -0.03]}>
-          <mesh position={[0, -0.018, 0]} renderOrder={50}>
-            <boxGeometry args={[0.044, 0.018, 0.088]} />
-            <meshStandardMaterial color="#111827" roughness={0.38} metalness={0.8} />
-          </mesh>
-          <mesh position={[-0.021, 0.008, 0]} renderOrder={50}>
-            <boxGeometry args={[0.007, 0.044, 0.072]} />
-            <meshStandardMaterial color="#1e293b" roughness={0.35} metalness={0.82} />
-          </mesh>
-          <mesh position={[0.021, 0.008, 0]} renderOrder={50}>
-            <boxGeometry args={[0.007, 0.044, 0.072]} />
-            <meshStandardMaterial color="#1e293b" roughness={0.35} metalness={0.82} />
-          </mesh>
-          <mesh position={[0, 0.028, 0]} renderOrder={50}>
-            <boxGeometry args={[0.048, 0.007, 0.072]} />
-            <meshStandardMaterial color="#1e293b" roughness={0.35} metalness={0.82} />
-          </mesh>
-          {/* Sight Glass + Glowing Red Dot */}
-          <mesh position={[0, 0.008, 0]} renderOrder={51}>
-            <planeGeometry args={[0.036, 0.034]} />
-            <meshBasicMaterial color="#38bdf8" transparent opacity={0.14} depthWrite={false} />
-          </mesh>
-          <mesh position={[0, 0.008, -0.005]} renderOrder={52}>
-            <sphereGeometry args={[0.0032, 8, 8]} />
-            <meshBasicMaterial color="#ef4444" />
-          </mesh>
-        </group>
-        {/* Reciprocating Charging Bolt */}
-        <mesh ref={boltRef} position={[0.032, 0.024, -0.015]} renderOrder={50}>
-          <boxGeometry args={[0.014, 0.018, 0.052]} />
-          <meshStandardMaterial color="#94a3b8" roughness={0.22} metalness={0.92} />
-        </mesh>
-        {/* Curved 30-Round Magazine (animates out & in on reload!) */}
-        <group ref={magRef} position={[0, -0.085, -0.09]} rotation={[0.18, 0, 0]}>
-          <mesh renderOrder={50}>
-            <boxGeometry args={[0.036, 0.14, 0.062]} />
-            <meshStandardMaterial color="#18181b" roughness={0.5} metalness={0.62} />
-          </mesh>
-          <mesh position={[0, -0.03, 0]} renderOrder={50}>
-            <boxGeometry args={[0.039, 0.014, 0.065]} />
-            <meshStandardMaterial color={teamColor} roughness={0.4} metalness={0.3} />
-          </mesh>
-        </group>
-        {/* Pistol Grip */}
-        <mesh position={[0, -0.072, 0.048]} rotation={[-0.28, 0, 0]} renderOrder={50}>
-          <boxGeometry args={[0.04, 0.105, 0.048]} />
-          <meshStandardMaterial color="#1c1917" roughness={0.75} metalness={0.2} />
-        </mesh>
-        {/* Angled Tactical Foregrip */}
-        <mesh position={[0, -0.042, -0.23]} rotation={[0.25, 0, 0]} renderOrder={50}>
-          <boxGeometry args={[0.034, 0.068, 0.036]} />
-          <meshStandardMaterial color="#1c1917" roughness={0.72} metalness={0.25} />
-        </mesh>
-        {/* Buttstock */}
-        <mesh position={[0, 0.002, 0.16]} renderOrder={50}>
-          <boxGeometry args={[0.046, 0.088, 0.16]} />
-          <meshStandardMaterial color="#27272a" roughness={0.55} metalness={0.45} />
-        </mesh>
-        {/* Gloved Left Support Hand & Tactical Sleeve */}
-        <mesh position={[-0.025, -0.055, -0.22]} rotation={[0.2, 0.35, -0.25]} renderOrder={50}>
-          <boxGeometry args={[0.056, 0.055, 0.085]} />
+
+        {/* Gloved Right Grip Hand & Tactical Wrist */}
+        <mesh position={[0.006, -0.072, 0.062]} renderOrder={50}>
+          <boxGeometry args={[0.052, 0.06, 0.064]} />
           <meshStandardMaterial color="#292524" roughness={0.82} />
         </mesh>
-        <mesh position={[-0.09, -0.12, -0.14]} rotation={[0.45, 0.55, -0.35]} renderOrder={50}>
-          <cylinderGeometry args={[0.034, 0.04, 0.22, 10]} />
+        <mesh position={[0.045, -0.14, 0.16]} rotation={[0.55, -0.25, 0.15]} renderOrder={50}>
+          <cylinderGeometry args={[0.034, 0.04, 0.2, 10]} />
           <meshStandardMaterial color={teamColor} roughness={0.7} />
         </mesh>
-        {/* Gloved Right Trigger Hand */}
-        <mesh position={[0.012, -0.075, 0.055]} renderOrder={50}>
-          <boxGeometry args={[0.054, 0.058, 0.068]} />
-          <meshStandardMaterial color="#292524" roughness={0.82} />
-        </mesh>
-        {/* Muzzle Flash Starburst + Dynamic Flash Light */}
+
+        {/* Muzzle Flash Starburst + Warm Flash Light */}
         <pointLight
           ref={flashLightRef}
-          position={[0, 0.02, -0.56]}
+          position={[0, 0.028, -0.34]}
           color="#fbbf24"
           intensity={0}
-          distance={6}
+          distance={6.5}
         />
-        <group ref={flashRef} position={[0, 0.018, -0.56]} visible={false}>
+        <group ref={flashRef} position={[0, 0.028, -0.34]} visible={false}>
           <mesh renderOrder={53}>
-            <planeGeometry args={[0.24, 0.06]} />
+            <planeGeometry args={[0.26, 0.068]} />
             <meshBasicMaterial
               color="#fef08a"
               transparent
-              opacity={0.94}
+              opacity={0.95}
               side={THREE.DoubleSide}
               depthWrite={false}
             />
           </mesh>
           <mesh rotation={[0, 0, Math.PI / 3]} renderOrder={53}>
-            <planeGeometry args={[0.22, 0.055]} />
+            <planeGeometry args={[0.24, 0.06]} />
             <meshBasicMaterial
               color="#fb923c"
               transparent
-              opacity={0.9}
+              opacity={0.92}
               side={THREE.DoubleSide}
               depthWrite={false}
             />
           </mesh>
           <mesh rotation={[0, 0, -Math.PI / 3]} renderOrder={53}>
-            <planeGeometry args={[0.22, 0.055]} />
+            <planeGeometry args={[0.24, 0.06]} />
             <meshBasicMaterial
               color="#fde047"
               transparent
-              opacity={0.9}
+              opacity={0.92}
               side={THREE.DoubleSide}
               depthWrite={false}
             />
@@ -520,8 +633,8 @@ function FirstPersonAssaultRifle({
 }
 
 /**
- * Miniature Toy Soldier 3D Figurine rendered on top of the Jenga tower:
- * Visible to the opposing FPS player AND to all spectators watching from the orbital camera!
+ * Miniature Toy Soldier 3D Figurine rendered on top of the Jenga tower (scaled 0.58x):
+ * Supports animated walking legs, tactical crouching, pitch-tracking 6-shot Revolver, and rift drop-in!
  */
 function MiniatureSoldierMesh({
   name,
@@ -529,6 +642,8 @@ function MiniatureSoldierMesh({
   helmetColor,
   runtimeRef,
   isDefeated,
+  visible,
+  dropOffsetYRef,
   showSpectatorName,
   damagePopup,
 }: {
@@ -537,11 +652,14 @@ function MiniatureSoldierMesh({
   helmetColor: string;
   runtimeRef: React.MutableRefObject<SoldierRuntime>;
   isDefeated: boolean;
+  visible: boolean;
+  dropOffsetYRef: React.MutableRefObject<number>;
   showSpectatorName: boolean;
   damagePopup: FloatingDamageState | null;
 }) {
   const rootRef = useRef<THREE.Group>(null);
   const bodyTiltRef = useRef<THREE.Group>(null);
+  const upperBodyRef = useRef<THREE.Group>(null);
   const aimPivotRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Group>(null);
   const rightLegRef = useRef<THREE.Group>(null);
@@ -550,9 +668,13 @@ function MiniatureSoldierMesh({
   useFrame(({ clock }) => {
     const rt = runtimeRef.current;
     if (rootRef.current) {
-      rootRef.current.position.copy(rt.pos);
+      rootRef.current.visible = visible;
+      rootRef.current.position.set(rt.pos.x, rt.pos.y + dropOffsetYRef.current, rt.pos.z);
       rootRef.current.rotation.y = rt.yaw + Math.PI;
     }
+    if (!visible) return;
+
+    const crouchAmt = rt.crouchBlend;
     if (bodyTiltRef.current) {
       const targetFall = isDefeated ? -Math.PI / 2 : 0;
       bodyTiltRef.current.rotation.x = THREE.MathUtils.lerp(
@@ -561,26 +683,31 @@ function MiniatureSoldierMesh({
         0.16
       );
     }
+    if (upperBodyRef.current) {
+      upperBodyRef.current.position.y = -crouchAmt * 0.26;
+    }
     if (aimPivotRef.current) {
       aimPivotRef.current.rotation.x = -rt.pitch;
     }
-    const stride = rt.walking && !isDefeated ? Math.sin(clock.elapsedTime * 13) * 0.55 : 0;
+    const stride = rt.walking && !isDefeated ? Math.sin(clock.elapsedTime * 13) * 0.52 : 0;
     if (leftLegRef.current) {
+      leftLegRef.current.position.y = 0.36 - crouchAmt * 0.14;
       leftLegRef.current.rotation.x = THREE.MathUtils.lerp(
         leftLegRef.current.rotation.x,
-        stride,
+        stride + crouchAmt * 0.52,
         0.25
       );
     }
     if (rightLegRef.current) {
+      rightLegRef.current.position.y = 0.36 - crouchAmt * 0.14;
       rightLegRef.current.rotation.x = THREE.MathUtils.lerp(
         rightLegRef.current.rotation.x,
-        -stride,
+        -stride - crouchAmt * 0.42,
         0.25
       );
     }
     if (muzzleFlashRef.current) {
-      const show = performance.now() - rt.lastShotAt < 70;
+      const show = performance.now() - rt.lastShotAt < 75;
       muzzleFlashRef.current.visible = show;
       if (show) {
         muzzleFlashRef.current.rotation.z = clock.elapsedTime * 50;
@@ -589,12 +716,12 @@ function MiniatureSoldierMesh({
   });
 
   const nowMs = performance.now();
-  const showDmg = Boolean(damagePopup && nowMs - damagePopup.lastHitAt < 1550);
+  const showDmg = Boolean(visible && damagePopup && nowMs - damagePopup.lastHitAt < 1550);
 
   return (
-    <group ref={rootRef}>
-      <group ref={bodyTiltRef}>
-        {/* Miniature Toy Soldier Base Ring (subtle tactical stance highlight) */}
+    <group ref={rootRef} visible={visible}>
+      <group ref={bodyTiltRef} scale={[SOLDIER_SCALE, SOLDIER_SCALE, SOLDIER_SCALE]}>
+        {/* Miniature Toy Soldier Base Ring */}
         <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
           <ringGeometry args={[0.17, 0.25, 20]} />
           <meshBasicMaterial
@@ -630,93 +757,85 @@ function MiniatureSoldierMesh({
           </mesh>
         </group>
 
-        {/* Armored Tactical Torso + Plate Carrier Vest */}
-        <mesh position={[0, 0.56, 0]} castShadow raycast={() => null}>
-          <boxGeometry args={[0.32, 0.36, 0.2]} />
-          <meshStandardMaterial color={teamColor} roughness={0.58} metalness={0.18} />
-        </mesh>
-        {/* Plate Carrier + Ammo Pouches */}
-        <mesh position={[0, 0.57, 0.095]} castShadow raycast={() => null}>
-          <boxGeometry args={[0.25, 0.25, 0.05]} />
-          <meshStandardMaterial color="#1f2937" roughness={0.68} />
-        </mesh>
-        {/* Tactical Backpack */}
-        <mesh position={[0, 0.57, -0.12]} castShadow raycast={() => null}>
-          <boxGeometry args={[0.22, 0.26, 0.09]} />
-          <meshStandardMaterial color="#27272a" roughness={0.72} />
-        </mesh>
-
-        {/* Head (Exact Headshot Hitbox Target!) */}
-        <mesh position={[0, 0.86, 0]} castShadow raycast={() => null}>
-          <sphereGeometry args={[0.135, 14, 12]} />
-          <meshStandardMaterial color="#f5cba7" roughness={0.6} />
-        </mesh>
-        {/* Tactical Visor Goggles */}
-        <mesh position={[0, 0.87, 0.11]} raycast={() => null}>
-          <boxGeometry args={[0.19, 0.065, 0.065]} />
-          <meshStandardMaterial
-            color="#0f172a"
-            emissive={teamColor}
-            emissiveIntensity={0.45}
-            roughness={0.15}
-            metalness={0.85}
-          />
-        </mesh>
-        {/* Tactical Combat Helmet Dome + Brim */}
-        <mesh position={[0, 0.915, -0.005]} castShadow raycast={() => null}>
-          <sphereGeometry args={[0.162, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
-          <meshStandardMaterial color={helmetColor} roughness={0.45} metalness={0.25} />
-        </mesh>
-        <mesh position={[0, 0.91, 0.04]} rotation={[0.12, 0, 0]} raycast={() => null}>
-          <cylinderGeometry args={[0.166, 0.172, 0.035, 16]} />
-          <meshStandardMaterial color={helmetColor} roughness={0.48} metalness={0.22} />
-        </mesh>
-
-        {/* Pitch-Tracking Arms + Miniature Assault Rifle */}
-        <group ref={aimPivotRef} position={[0, 0.66, 0.05]}>
-          {/* Right Arm */}
-          <mesh position={[0.18, -0.02, 0.12]} rotation={[Math.PI / 2, 0, 0.18]} castShadow raycast={() => null}>
-            <capsuleGeometry args={[0.048, 0.18, 6, 8]} />
-            <meshStandardMaterial color={teamColor} roughness={0.62} />
+        {/* Upper Body (lowers smoothly when crouching!) */}
+        <group ref={upperBodyRef}>
+          <mesh position={[0, 0.56, 0]} castShadow raycast={() => null}>
+            <boxGeometry args={[0.32, 0.36, 0.2]} />
+            <meshStandardMaterial color={teamColor} roughness={0.58} metalness={0.18} />
           </mesh>
-          {/* Left Support Arm */}
-          <mesh position={[-0.12, -0.03, 0.22]} rotation={[Math.PI / 2, 0, -0.45]} castShadow raycast={() => null}>
-            <capsuleGeometry args={[0.046, 0.2, 6, 8]} />
-            <meshStandardMaterial color={teamColor} roughness={0.62} />
+          <mesh position={[0, 0.57, 0.095]} castShadow raycast={() => null}>
+            <boxGeometry args={[0.25, 0.25, 0.05]} />
+            <meshStandardMaterial color="#1f2937" roughness={0.68} />
           </mesh>
-          {/* Miniature 3D Assault Rifle */}
-          <group position={[0.11, -0.02, 0.28]}>
-            <mesh castShadow raycast={() => null}>
-              <boxGeometry args={[0.065, 0.085, 0.42]} />
-              <meshStandardMaterial color="#18181b" roughness={0.35} metalness={0.8} />
+          <mesh position={[0, 0.57, -0.12]} castShadow raycast={() => null}>
+            <boxGeometry args={[0.22, 0.26, 0.09]} />
+            <meshStandardMaterial color="#27272a" roughness={0.72} />
+          </mesh>
+
+          {/* Head & Combat Helmet */}
+          <mesh position={[0, 0.86, 0]} castShadow raycast={() => null}>
+            <sphereGeometry args={[0.135, 14, 12]} />
+            <meshStandardMaterial color="#f5cba7" roughness={0.6} />
+          </mesh>
+          <mesh position={[0, 0.87, 0.11]} raycast={() => null}>
+            <boxGeometry args={[0.19, 0.065, 0.065]} />
+            <meshStandardMaterial
+              color="#0f172a"
+              emissive={teamColor}
+              emissiveIntensity={0.45}
+              roughness={0.15}
+              metalness={0.85}
+            />
+          </mesh>
+          <mesh position={[0, 0.915, -0.005]} castShadow raycast={() => null}>
+            <sphereGeometry args={[0.162, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
+            <meshStandardMaterial color={helmetColor} roughness={0.45} metalness={0.25} />
+          </mesh>
+          <mesh position={[0, 0.91, 0.04]} rotation={[0.12, 0, 0]} raycast={() => null}>
+            <cylinderGeometry args={[0.166, 0.172, 0.035, 16]} />
+            <meshStandardMaterial color={helmetColor} roughness={0.48} metalness={0.22} />
+          </mesh>
+
+          {/* Pitch-Tracking Arms + Miniature Chrome-and-Walnut 6-Shot Revolver */}
+          <group ref={aimPivotRef} position={[0, 0.66, 0.05]}>
+            <mesh position={[0.17, -0.01, 0.15]} rotation={[Math.PI / 2, 0, 0.12]} castShadow raycast={() => null}>
+              <capsuleGeometry args={[0.048, 0.2, 6, 8]} />
+              <meshStandardMaterial color={teamColor} roughness={0.62} />
             </mesh>
-            {/* Barrel */}
-            <mesh position={[0, 0.01, 0.28]} rotation={[Math.PI / 2, 0, 0]} castShadow raycast={() => null}>
-              <cylinderGeometry args={[0.016, 0.018, 0.2, 8]} />
-              <meshStandardMaterial color="#0f172a" roughness={0.25} metalness={0.92} />
+            <mesh position={[-0.1, -0.03, 0.18]} rotation={[Math.PI / 2, 0, -0.42]} castShadow raycast={() => null}>
+              <capsuleGeometry args={[0.044, 0.18, 6, 8]} />
+              <meshStandardMaterial color={teamColor} roughness={0.62} />
             </mesh>
-            {/* Magazine */}
-            <mesh position={[0, -0.09, 0.04]} rotation={[-0.15, 0, 0]} raycast={() => null}>
-              <boxGeometry args={[0.042, 0.12, 0.065]} />
-              <meshStandardMaterial color="#27272a" roughness={0.5} metalness={0.65} />
-            </mesh>
-            {/* Red-dot optic */}
-            <mesh position={[0, 0.065, -0.02]} raycast={() => null}>
-              <boxGeometry args={[0.045, 0.04, 0.085]} />
-              <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.8} />
-            </mesh>
-            {/* Live Muzzle Flash */}
-            <mesh ref={muzzleFlashRef} position={[0, 0.01, 0.41]} visible={false} raycast={() => null}>
-              <octahedronGeometry args={[0.11, 0]} />
-              <meshBasicMaterial color="#fde047" transparent opacity={0.95} />
-            </mesh>
+            {/* Miniature 3D Revolver */}
+            <group position={[0.12, 0.0, 0.28]}>
+              <mesh castShadow raycast={() => null}>
+                <boxGeometry args={[0.05, 0.07, 0.18]} />
+                <meshStandardMaterial color="#cbd5e1" roughness={0.22} metalness={0.92} />
+              </mesh>
+              <mesh position={[0, 0.012, 0.16]} rotation={[Math.PI / 2, 0, 0]} castShadow raycast={() => null}>
+                <cylinderGeometry args={[0.018, 0.02, 0.2, 8]} />
+                <meshStandardMaterial color="#e2e8f0" roughness={0.2} metalness={0.95} />
+              </mesh>
+              <mesh position={[0, 0.005, 0.02]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+                <cylinderGeometry args={[0.036, 0.036, 0.08, 12]} />
+                <meshStandardMaterial color="#94a3b8" roughness={0.25} metalness={0.92} />
+              </mesh>
+              <mesh position={[0, -0.06, -0.05]} rotation={[0.35, 0, 0]} raycast={() => null}>
+                <boxGeometry args={[0.042, 0.095, 0.052]} />
+                <meshStandardMaterial color="#78350f" roughness={0.6} />
+              </mesh>
+              <mesh ref={muzzleFlashRef} position={[0, 0.012, 0.28]} visible={false} raycast={() => null}>
+                <octahedronGeometry args={[0.12, 0]} />
+                <meshBasicMaterial color="#fde047" transparent opacity={0.95} />
+              </mesh>
+            </group>
           </group>
         </group>
       </group>
 
-      {/* Spectator Nametag Only (HP bars are shown solely in the UI) */}
-      {showSpectatorName && (
-        <Html position={[0, 1.32, 0]} center distanceFactor={11} zIndexRange={[18, 0]}>
+      {/* Spectator Nametag Only */}
+      {visible && showSpectatorName && (
+        <Html position={[0, 0.82, 0]} center distanceFactor={11} zIndexRange={[18, 0]}>
           <div className="pointer-events-none whitespace-nowrap rounded bg-stone-950/85 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-100 shadow">
             {name}
           </div>
@@ -727,7 +846,7 @@ function MiniatureSoldierMesh({
       {showDmg && damagePopup && (
         <Html
           key={`dmg-${damagePopup.seq}`}
-          position={[0.18, 1.24, 0]}
+          position={[0.12, 0.78, 0]}
           center
           distanceFactor={8.5}
           zIndexRange={[35, 0]}
@@ -759,7 +878,7 @@ function MiniatureSoldierMesh({
   );
 }
 
-/** Fast glowing 3D bullet tracer streak from muzzle to impact point (visible to both fighters & spectators). */
+/** Fast glowing 3D bullet tracer streak from muzzle to impact point. */
 function BulletTracerMesh({ tracer }: { tracer: TracerVisual }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
 
@@ -789,7 +908,7 @@ function BulletTracerMesh({ tracer }: { tracer: TracerVisual }) {
   return (
     <group position={mid} quaternion={quat}>
       <mesh raycast={() => null}>
-        <cylinderGeometry args={[0.012, 0.012, len, 6]} />
+        <cylinderGeometry args={[0.0085, 0.0085, len, 6]} />
         <meshBasicMaterial
           ref={matRef}
           color={tracer.isHeadshot ? '#facc15' : '#fef08a'}
@@ -872,6 +991,8 @@ export function StandoffArena3D({
     reloading: false,
     reloadStartedAt: 0,
     walking: false,
+    crouching: false,
+    crouchBlend: 0,
     lastShotAt: 0,
     grounded: true,
   });
@@ -885,13 +1006,32 @@ export function StandoffArena3D({
     reloading: false,
     reloadStartedAt: 0,
     walking: false,
+    crouching: false,
+    crouchBlend: 0,
     lastShotAt: 0,
     grounded: true,
   });
 
+  const overviewCamPos = useMemo<THREE.Vector3>(
+    () => new THREE.Vector3(0, standoff.towerTopY + 7.4, 9.6),
+    [standoff.towerTopY]
+  );
+  const overviewLookTarget = useMemo<THREE.Vector3>(
+    () => new THREE.Vector3(0, standoff.towerTopY + 0.35, 0),
+    [standoff.towerTopY]
+  );
+  // Personal sky rift placed directly in front of the panoramic overview camera
+  const cameraRiftPos = useMemo<Vec3>(() => {
+    const dir = overviewLookTarget.clone().sub(overviewCamPos).normalize();
+    const p = overviewCamPos.clone().addScaledVector(dir, 3.6);
+    return [p.x, p.y, p.z];
+  }, [overviewCamPos, overviewLookTarget]);
+
   const savedCamPosRef = useRef<THREE.Vector3>(camera.position.clone());
   const savedTargetRef = useRef<THREE.Vector3>(
-    controlsRef.current ? controlsRef.current.target.clone() : new THREE.Vector3(0, standoff.towerTopY * 0.5, 0)
+    controlsRef.current
+      ? controlsRef.current.target.clone()
+      : new THREE.Vector3(0, standoff.towerTopY * 0.5, 0)
   );
   const outroStartCamPosRef = useRef<THREE.Vector3 | null>(null);
   const outroStartCamQuatRef = useRef<THREE.Quaternion | null>(null);
@@ -904,30 +1044,39 @@ export function StandoffArena3D({
   const mouseDownRef = useRef<boolean>(false);
   const pointerLockedRef = useRef<boolean>(false);
   const recoilRef = useRef<number>(0);
+  const cylinderAngleRef = useRef<number>(0);
   const walkPhaseRef = useRef<number>(0);
   const walkingRef = useRef<boolean>(false);
+  const crouchBlendRef = useRef<number>(0);
   const reloadProgressRef = useRef<number>(0);
   const reloadStageFiredRef = useRef<number>(0);
   const muzzleFlashUntilRef = useRef<number>(0);
-  const consecutiveShotsRef = useRef<number>(0);
   const lastPoseSentRef = useRef<number>(0);
   const lastHudSentRef = useRef<number>(0);
   const hitMarkerRef = useRef<{ isHeadshot: boolean; id: number } | null>(null);
   const damageFlashIdRef = useRef<number>(0);
-  const localPhaseRef = useRef<'INTRO' | 'ACTIVE' | 'OUTRO'>('INTRO');
+  const localPhaseRef = useRef<'INTRO' | 'COUNTDOWN' | 'ACTIVE' | 'OUTRO'>('INTRO');
+  const lastCountdownBeepRef = useRef<number | null>(null);
+  const goBeepPlayedRef = useRef<boolean>(false);
+  const soldierRiftSfxPlayedRef = useRef<boolean>(false);
+  const camRiftSfxPlayedRef = useRef<boolean>(false);
+  const dropOffsetYRef = useRef<number>(1.35);
 
-  // Local AI bot state (when testing in Local Mode)
+  const [soldierRiftsOpen, setSoldierRiftsOpen] = useState(false);
+  const [soldiersVisible, setSoldiersVisible] = useState(false);
+  const [camRiftOpen, setCamRiftOpen] = useState(false);
+  const [inFirstPerson, setInFirstPerson] = useState(false);
+
+  // Local AI bot state
   const botStrafeDirRef = useRef<number>(1);
   const botNextChangeRef = useRef<number>(0);
-  const botBurstRemainingRef = useRef<number>(4);
-  const botNextBurstAtRef = useRef<number>(0);
+  const botCrouchUntilRef = useRef<number>(0);
 
   const [tracers, setTracers] = useState<TracerVisual[]>([]);
   const [damageByPlayer, setDamageByPlayer] = useState<Record<string, FloatingDamageState>>({});
   const damageMapRef = useRef<Record<string, FloatingDamageState>>({});
   const tracerIdRef = useRef<number>(1);
 
-  // Reset per-standoff state when standoff.id changes
   useEffect(() => {
     mountedAtRef.current = performance.now();
     outroStartedPerfRef.current = null;
@@ -936,6 +1085,17 @@ export function StandoffArena3D({
     outroDoneSentRef.current = false;
     resolvedSentRef.current = false;
     localPhaseRef.current = 'INTRO';
+    lastCountdownBeepRef.current = null;
+    goBeepPlayedRef.current = false;
+    soldierRiftSfxPlayedRef.current = false;
+    camRiftSfxPlayedRef.current = false;
+    dropOffsetYRef.current = 1.35;
+    cylinderAngleRef.current = 0;
+    setSoldierRiftsOpen(false);
+    setSoldiersVisible(false);
+    setCamRiftOpen(false);
+    setInFirstPerson(false);
+
     savedCamPosRef.current.copy(camera.position);
     if (controlsRef.current) {
       savedTargetRef.current.copy(controlsRef.current.target);
@@ -950,6 +1110,8 @@ export function StandoffArena3D({
       reloading: false,
       reloadStartedAt: 0,
       walking: false,
+      crouching: false,
+      crouchBlend: 0,
       lastShotAt: 0,
       grounded: true,
     };
@@ -963,6 +1125,8 @@ export function StandoffArena3D({
       reloading: false,
       reloadStartedAt: 0,
       walking: false,
+      crouching: false,
+      crouchBlend: 0,
       lastShotAt: 0,
       grounded: true,
     };
@@ -971,7 +1135,6 @@ export function StandoffArena3D({
     setTracers([]);
   }, [standoff.id]);
 
-  // Trigger outro transition when standoff.phase flips to OUTRO
   useEffect(() => {
     if (standoff.phase === 'OUTRO') {
       localPhaseRef.current = 'OUTRO';
@@ -979,6 +1142,9 @@ export function StandoffArena3D({
       outroStartCamPosRef.current = camera.position.clone();
       outroStartCamQuatRef.current = camera.quaternion.clone();
       mouseDownRef.current = false;
+      setInFirstPerson(false);
+      setSoldierRiftsOpen(false);
+      setCamRiftOpen(false);
       if (isParticipant && document.pointerLockElement === gl.domElement) {
         try {
           document.exitPointerLock();
@@ -992,7 +1158,7 @@ export function StandoffArena3D({
     }
   }, [standoff.phase, standoff.winnerId, isParticipant, myPlayerId, camera, gl.domElement]);
 
-  // FPS Input Listeners (WASD, Space, R reload, Pointer Lock mouse look, Left-Click fire)
+  // FPS Input Listeners (WASD, Space, Ctrl/C/Shift Crouch, R Reload, Pointer Lock mouse look, LMB Fire)
   useEffect(() => {
     if (!isParticipant) return;
     const canvas = gl.domElement;
@@ -1036,7 +1202,7 @@ export function StandoffArena3D({
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (localPhaseRef.current !== 'ACTIVE') return;
+      if (localPhaseRef.current !== 'ACTIVE' && localPhaseRef.current !== 'COUNTDOWN') return;
       const locked = document.pointerLockElement === canvas;
       if (!locked && (e.buttons & 2) === 0) return;
       const myRt = isChallenger ? challengerRef.current : opponentRef.current;
@@ -1066,7 +1232,6 @@ export function StandoffArena3D({
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 0) {
         mouseDownRef.current = false;
-        consecutiveShotsRef.current = 0;
       }
     };
 
@@ -1105,7 +1270,6 @@ export function StandoffArena3D({
     };
   }, [isParticipant, isChallenger, gl.domElement]);
 
-  // Helper to record accumulating Fortnite-style damage popup over a hit soldier
   const recordDamagePopup = (
     targetId: string,
     damage: number,
@@ -1142,13 +1306,115 @@ export function StandoffArena3D({
     const dt = Math.min(rawDelta, 0.05);
     const now = performance.now();
 
-    // 1. Prune expired tracers & damage popups cleanly
+    // 1. Advance local phase: INTRO (Zoom Out -> Fortnite Rifts Spawn Soldiers -> Dive Into Camera Rift) -> COUNTDOWN -> ACTIVE -> OUTRO
     const elapsedSinceMount = now - mountedAtRef.current;
+    const countdownEndMs = STANDOFF_INTRO_MS + STANDOFF_COUNTDOWN_MS;
+    let countdownSec = 0;
+    let fightFlash = false;
+    let riftFlashOpacity = 0;
+    let introStage: 'ZOOM_OUT' | 'RIFTS_SPAWN' | 'RIFT_WARP' = 'ZOOM_OUT';
+
     if (standoff.phase !== 'OUTRO') {
-      localPhaseRef.current = elapsedSinceMount < STANDOFF_INTRO_MS ? 'INTRO' : 'ACTIVE';
+      if (elapsedSinceMount < STANDOFF_INTRO_MS) {
+        localPhaseRef.current = 'INTRO';
+
+        if (elapsedSinceMount < INTRO_ZOOM_OUT_END) {
+          introStage = 'ZOOM_OUT';
+        } else if (elapsedSinceMount < INTRO_CAM_RIFT_START) {
+          introStage = 'RIFTS_SPAWN';
+        } else {
+          introStage = 'RIFT_WARP';
+        }
+
+        // Open tower-top Fortnite Rifts at 1.35s & play Rift crack SFX
+        const shouldOpenTowerRifts =
+          elapsedSinceMount >= INTRO_RIFTS_OPEN && elapsedSinceMount < INTRO_CAM_RIFT_START + 120;
+        if (shouldOpenTowerRifts !== soldierRiftsOpen) {
+          setSoldierRiftsOpen(shouldOpenTowerRifts);
+        }
+        if (elapsedSinceMount >= INTRO_RIFTS_OPEN && !soldierRiftSfxPlayedRef.current) {
+          soldierRiftSfxPlayedRef.current = true;
+          soundEngine.playStandoffRift(false);
+        }
+
+        // Teleport miniature soldiers out of the twin rifts at 1.70s with smooth drop onto tower top
+        if (elapsedSinceMount >= INTRO_SOLDIERS_DROP) {
+          if (!soldiersVisible) setSoldiersVisible(true);
+          const dropU = THREE.MathUtils.clamp((elapsedSinceMount - INTRO_SOLDIERS_DROP) / 420, 0, 1);
+          const dropEase = 1 - Math.pow(1 - dropU, 3);
+          dropOffsetYRef.current = 1.35 * (1 - dropEase);
+        } else {
+          dropOffsetYRef.current = 1.35;
+        }
+
+        // Open personal camera rift at 2.90s & dive camera straight into it
+        if (isParticipant) {
+          const shouldOpenCamRift =
+            elapsedSinceMount >= INTRO_CAM_RIFT_START &&
+            elapsedSinceMount < INTRO_CAM_RIFT_ENTER + 120;
+          if (shouldOpenCamRift !== camRiftOpen) {
+            setCamRiftOpen(shouldOpenCamRift);
+          }
+          if (elapsedSinceMount >= INTRO_CAM_RIFT_START && !camRiftSfxPlayedRef.current) {
+            camRiftSfxPlayedRef.current = true;
+            soundEngine.playStandoffRift(true);
+          }
+          const isNowFp = elapsedSinceMount >= INTRO_CAM_RIFT_ENTER;
+          if (isNowFp !== inFirstPerson) {
+            setInFirstPerson(isNowFp);
+          }
+          // Cyan-white Rift Warp Flash peaks right as camera pierces the rift at 3.65s!
+          if (elapsedSinceMount >= INTRO_CAM_RIFT_ENTER - 220) {
+            const distFromPeak = Math.abs(elapsedSinceMount - INTRO_CAM_RIFT_ENTER);
+            if (elapsedSinceMount < INTRO_CAM_RIFT_ENTER) {
+              riftFlashOpacity = THREE.MathUtils.clamp(1 - distFromPeak / 220, 0, 1);
+            } else {
+              riftFlashOpacity = THREE.MathUtils.clamp(1 - distFromPeak / 680, 0, 1);
+            }
+          }
+        }
+      } else if (elapsedSinceMount < countdownEndMs) {
+        localPhaseRef.current = 'COUNTDOWN';
+        dropOffsetYRef.current = 0;
+        if (!soldiersVisible) setSoldiersVisible(true);
+        if (soldierRiftsOpen) setSoldierRiftsOpen(false);
+        if (camRiftOpen) setCamRiftOpen(false);
+        if (isParticipant && !inFirstPerson) setInFirstPerson(true);
+
+        const remMs = Math.max(0, countdownEndMs - elapsedSinceMount);
+        countdownSec = Math.max(1, Math.ceil(remMs / 1000));
+        if (lastCountdownBeepRef.current !== countdownSec) {
+          lastCountdownBeepRef.current = countdownSec;
+          soundEngine.playStandoffCountdownTick(false);
+        }
+      } else {
+        localPhaseRef.current = 'ACTIVE';
+        dropOffsetYRef.current = 0;
+        if (!soldiersVisible) setSoldiersVisible(true);
+        if (isParticipant && !inFirstPerson) setInFirstPerson(true);
+        if (!goBeepPlayedRef.current) {
+          goBeepPlayedRef.current = true;
+          soundEngine.playStandoffCountdownTick(true);
+        }
+        fightFlash = elapsedSinceMount - countdownEndMs < 750;
+      }
     } else {
       localPhaseRef.current = 'OUTRO';
+      dropOffsetYRef.current = 0;
+      if (!soldiersVisible) setSoldiersVisible(true);
     }
+
+    // Smoothly blend crouch animation for both soldiers every frame
+    challengerRef.current.crouchBlend = THREE.MathUtils.lerp(
+      challengerRef.current.crouchBlend,
+      challengerRef.current.crouching ? 1 : 0,
+      Math.min(1, dt * 14)
+    );
+    opponentRef.current.crouchBlend = THREE.MathUtils.lerp(
+      opponentRef.current.crouchBlend,
+      opponentRef.current.crouching ? 1 : 0,
+      Math.min(1, dt * 14)
+    );
 
     // 2. Consume incoming online poses, shots, and hits
     if (!isLocalMode) {
@@ -1162,6 +1428,7 @@ export function StandoffArena3D({
         rt.ammo = cPose.ammo;
         rt.reloading = cPose.reloading;
         rt.walking = cPose.walking;
+        rt.crouching = Boolean(cPose.crouching);
       }
       const oPose = incomingPoseRef.current.get(standoff.opponentId);
       if (oPose && oPose.standoffId === standoff.id && !isOpponent) {
@@ -1173,6 +1440,7 @@ export function StandoffArena3D({
         rt.ammo = oPose.ammo;
         rt.reloading = oPose.reloading;
         rt.walking = oPose.walking;
+        rt.crouching = Boolean(oPose.crouching);
       }
 
       if (incomingShotsRef.current.length > 0) {
@@ -1212,15 +1480,14 @@ export function StandoffArena3D({
       }
     }
 
-    // 3. Local Mode Tactical Bot Opponent (so Standoff is fully playable & testable in Local Mode!)
+    // 3. Local Mode Tactical Bot Opponent (revolver bursts + occasional tactical crouch!)
     if (isLocalMode && localPhaseRef.current === 'ACTIVE' && !resolvedSentRef.current) {
       const bot = opponentRef.current;
       const player = challengerRef.current;
       if (bot.hp > 0 && player.hp > 0) {
         const dx = player.pos.x - bot.pos.x;
         const dz = player.pos.z - bot.pos.z;
-        const targetYaw = Math.atan2(-dx, -dz);
-        bot.yaw = targetYaw;
+        bot.yaw = Math.atan2(-dx, -dz);
         const horizDist = Math.max(0.4, Math.hypot(dx, dz));
         bot.pitch = THREE.MathUtils.clamp(
           Math.atan2(player.pos.y - bot.pos.y, horizDist),
@@ -1231,13 +1498,19 @@ export function StandoffArena3D({
         if (now > botNextChangeRef.current) {
           botStrafeDirRef.current = Math.random() < 0.5 ? -1 : 1;
           botNextChangeRef.current = now + 750 + Math.random() * 900;
+          if (Math.random() < 0.35) {
+            botCrouchUntilRef.current = now + 700 + Math.random() * 600;
+          }
         }
+        bot.crouching = now < botCrouchUntilRef.current;
+
         const rightX = Math.cos(bot.yaw);
         const rightZ = -Math.sin(bot.yaw);
-        const candX = bot.pos.x + rightX * botStrafeDirRef.current * 1.45 * dt;
-        const candZ = bot.pos.z + rightZ * botStrafeDirRef.current * 1.45 * dt;
-        const candFloor = sampleStandoffTowerFloorY(candX, candZ, bot.pos.y, topBlocks, 0.02, 0.36);
-        if (Number.isFinite(candFloor) && Math.abs(candFloor - bot.pos.y) < 0.4) {
+        const botSpeed = bot.crouching ? 0.72 : 1.18;
+        const candX = bot.pos.x + rightX * botStrafeDirRef.current * botSpeed * dt;
+        const candZ = bot.pos.z + rightZ * botStrafeDirRef.current * botSpeed * dt;
+        const candFloor = sampleStandoffTowerFloorY(candX, candZ, bot.pos.y, topBlocks, 0.02, 0.24);
+        if (Number.isFinite(candFloor) && Math.abs(candFloor - bot.pos.y) < 0.26) {
           bot.pos.x = candX;
           bot.pos.z = candZ;
           bot.pos.y = candFloor;
@@ -1252,23 +1525,30 @@ export function StandoffArena3D({
             bot.reloading = false;
             bot.ammo = STANDOFF_MAG_SIZE;
           }
-        } else if (now >= botNextBurstAtRef.current && now - bot.lastShotAt >= 185) {
+        } else if (now - bot.lastShotAt >= 680 + Math.random() * 140) {
           bot.lastShotAt = now;
           bot.ammo = Math.max(0, bot.ammo - 1);
-          const originVec = new THREE.Vector3(bot.pos.x, bot.pos.y + 0.72, bot.pos.z);
+          const botMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
+          const originVec = new THREE.Vector3(bot.pos.x, botMuzzleY, bot.pos.z);
+          const playerHeadY =
+            player.pos.y +
+            THREE.MathUtils.lerp(STAND_HEAD_CENTER_Y, CROUCH_HEAD_CENTER_Y, player.crouchBlend);
+          const playerBodyMaxY =
+            player.pos.y +
+            THREE.MathUtils.lerp(STAND_BODY_MAX_Y, CROUCH_BODY_MAX_Y, player.crouchBlend);
           const aimVec = new THREE.Vector3(
-            player.pos.x - originVec.x + (Math.random() - 0.5) * 0.55,
-            player.pos.y + 0.65 - originVec.y + (Math.random() - 0.5) * 0.45,
-            player.pos.z - originVec.z + (Math.random() - 0.5) * 0.55
+            player.pos.x - originVec.x + (Math.random() - 0.5) * 0.42,
+            playerHeadY - 0.08 - originVec.y + (Math.random() - 0.5) * 0.28,
+            player.pos.z - originVec.z + (Math.random() - 0.5) * 0.42
           ).normalize();
           const distToPlayer = originVec.distanceTo(
-            new THREE.Vector3(player.pos.x, player.pos.y + 0.65, player.pos.z)
+            new THREE.Vector3(player.pos.x, playerHeadY - 0.08, player.pos.z)
           );
           const blockHit = raycastTopBlocks(originVec, aimVec, topBlocks, distToPlayer);
           const headHit = raySphereDist(
             originVec,
             aimVec,
-            new THREE.Vector3(player.pos.x, player.pos.y + HEAD_CENTER_Y, player.pos.z),
+            new THREE.Vector3(player.pos.x, playerHeadY, player.pos.z),
             HEAD_RADIUS * 0.8
           );
           const bodyHit = rayCylinderDist(
@@ -1277,7 +1557,7 @@ export function StandoffArena3D({
             player.pos.x,
             player.pos.z,
             player.pos.y + BODY_MIN_Y,
-            player.pos.y + BODY_MAX_Y,
+            playerBodyMaxY,
             BODY_RADIUS * 0.85
           );
           let hitDist: number | null = null;
@@ -1313,40 +1593,97 @@ export function StandoffArena3D({
               onStandoffResolve(standoff.opponentId, standoff.challengerId, 'ELIMINATED');
             }
           }
-          botBurstRemainingRef.current -= 1;
           if (bot.ammo <= 0) {
             bot.reloading = true;
             bot.reloadStartedAt = now;
-          } else if (botBurstRemainingRef.current <= 0) {
-            botBurstRemainingRef.current = 3 + Math.floor(Math.random() * 4);
-            botNextBurstAtRef.current = now + 520 + Math.random() * 550;
           }
         }
       }
     }
 
-    // 4. Local Participant FPS Simulation, Shooting, Reloading & Camera Control
+    // 4. Local Participant FPS Simulation, Crouching, 6-Shot Revolver & Fortnite Rift Camera Intro
     if (isParticipant && localRoleId && enemyRoleId) {
       const myRt = isChallenger ? challengerRef.current : opponentRef.current;
       const enemyRt = isChallenger ? opponentRef.current : challengerRef.current;
 
-      // Decay weapon recoil smoothly
-      recoilRef.current = THREE.MathUtils.lerp(recoilRef.current, 0, Math.min(1, dt * 16));
+      recoilRef.current = THREE.MathUtils.lerp(recoilRef.current, 0, Math.min(1, dt * 12));
+      crouchBlendRef.current = myRt.crouchBlend;
 
       if (localPhaseRef.current === 'INTRO') {
-        const u = THREE.MathUtils.clamp(elapsedSinceMount / STANDOFF_INTRO_MS, 0, 1);
-        const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-        const targetEye = new THREE.Vector3(myRt.pos.x, myRt.pos.y + EYE_HEIGHT, myRt.pos.z);
-        camera.position.lerpVectors(savedCamPosRef.current, targetEye, ease);
-        const targetLook = new THREE.Vector3(
-          enemyRt.pos.x,
-          enemyRt.pos.y + EYE_HEIGHT * 0.92,
-          enemyRt.pos.z
-        );
-        const curLook = new THREE.Vector3().lerpVectors(savedTargetRef.current, targetLook, ease);
-        camera.lookAt(curLook);
+        if (elapsedSinceMount < INTRO_ZOOM_OUT_END) {
+          // Stage 1: Zoom OUT over the top of the Jenga tower
+          const u = THREE.MathUtils.clamp(elapsedSinceMount / INTRO_ZOOM_OUT_END, 0, 1);
+          const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+          camera.position.lerpVectors(savedCamPosRef.current, overviewCamPos, ease);
+          const lookPt = new THREE.Vector3().lerpVectors(
+            savedTargetRef.current,
+            overviewLookTarget,
+            ease
+          );
+          camera.lookAt(lookPt);
+        } else if (elapsedSinceMount < INTRO_CAM_RIFT_START) {
+          // Stage 2: Hold panoramic overlook with subtle drift as twin Fortnite Rifts teleport the 2 soldiers in
+          const u = (elapsedSinceMount - INTRO_ZOOM_OUT_END) / (INTRO_CAM_RIFT_START - INTRO_ZOOM_OUT_END);
+          camera.position.set(
+            Math.sin(u * Math.PI * 0.4) * 0.85,
+            overviewCamPos.y - u * 0.25,
+            overviewCamPos.z - u * 0.35
+          );
+          camera.lookAt(overviewLookTarget);
+        } else if (elapsedSinceMount < INTRO_CAM_RIFT_ENTER) {
+          // Stage 3a: Accelerate camera straight INTO the glowing personal Fortnite Rift!
+          const u = THREE.MathUtils.clamp(
+            (elapsedSinceMount - INTRO_CAM_RIFT_START) / (INTRO_CAM_RIFT_ENTER - INTRO_CAM_RIFT_START),
+            0,
+            1
+          );
+          const easeIn = u * u * u;
+          const startPos = new THREE.Vector3(
+            Math.sin(Math.PI * 0.4) * 0.85,
+            overviewCamPos.y - 0.25,
+            overviewCamPos.z - 0.35
+          );
+          const riftTarget = new THREE.Vector3(...cameraRiftPos);
+          camera.position.lerpVectors(startPos, riftTarget, easeIn);
+          camera.lookAt(riftTarget);
+        } else {
+          // Stage 3b: Emerged from the Rift directly inside the miniature soldier's 1st-person eyes!
+          camera.position.set(myRt.pos.x, myRt.pos.y + STAND_EYE_HEIGHT, myRt.pos.z);
+          camera.rotation.order = 'YXZ';
+          camera.rotation.y = myRt.yaw;
+          camera.rotation.x = myRt.pitch;
+          camera.rotation.z = 0;
+        }
+      } else if (localPhaseRef.current === 'COUNTDOWN') {
+        // Locked in 1st-person eyes during 3-2-1 countdown: can aim & crouch-peek in place, CANNOT move or shoot!
+        const keys = keysRef.current;
+        myRt.crouching = keys.has('control') || keys.has('c') || keys.has('shift');
+        myRt.walking = false;
+        walkingRef.current = false;
+        const eyeH = THREE.MathUtils.lerp(STAND_EYE_HEIGHT, CROUCH_EYE_HEIGHT, myRt.crouchBlend);
+        camera.position.set(myRt.pos.x, myRt.pos.y + eyeH, myRt.pos.z);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = myRt.yaw;
+        camera.rotation.x = myRt.pitch;
+        camera.rotation.z = 0;
+        if (!isLocalMode && now - lastPoseSentRef.current >= 50) {
+          lastPoseSentRef.current = now;
+          onSendPose({
+            standoffId: standoff.id,
+            playerId: localRoleId,
+            position: [myRt.pos.x, myRt.pos.y, myRt.pos.z],
+            yaw: myRt.yaw,
+            pitch: myRt.pitch,
+            hp: myRt.hp,
+            ammo: myRt.ammo,
+            reloading: false,
+            walking: false,
+            crouching: myRt.crouching,
+            ts: now,
+          });
+        }
       } else if (localPhaseRef.current === 'ACTIVE') {
-        // 4a. Reload timer progression (3.0 seconds)
+        // 4a. 3.0-second 6-Shot Revolver Reload progression
         if (myRt.reloading) {
           const prog = THREE.MathUtils.clamp(
             (now - myRt.reloadStartedAt) / STANDOFF_RELOAD_MS,
@@ -1354,12 +1691,16 @@ export function StandoffArena3D({
             1
           );
           reloadProgressRef.current = prog;
-          if (prog >= 0.64 && reloadStageFiredRef.current < 2) {
+          if (prog >= 0.3 && reloadStageFiredRef.current < 2) {
             reloadStageFiredRef.current = 2;
             soundEngine.playStandoffReload('MAG_IN');
           }
-          if (prog >= 0.8 && reloadStageFiredRef.current < 3) {
+          if (prog >= 0.55 && reloadStageFiredRef.current < 3) {
             reloadStageFiredRef.current = 3;
+            soundEngine.playStandoffReload('MAG_IN');
+          }
+          if (prog >= 0.78 && reloadStageFiredRef.current < 4) {
+            reloadStageFiredRef.current = 4;
             soundEngine.playStandoffReload('BOLT');
           }
           if (prog >= 1) {
@@ -1372,15 +1713,20 @@ export function StandoffArena3D({
           reloadProgressRef.current = 0;
         }
 
-        // 4b. WASD Movement + Gravity + Real Jenga Block Floor & Edge Fall-Off Detection
+        // 4b. WASD Movement + Crouch (Ctrl/C/Shift) + Gravity + Tower Edge Fall-Off
         const keys = keysRef.current;
-        const fwd = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
-        const str = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
+        myRt.crouching = keys.has('control') || keys.has('c') || keys.has('shift');
+        const fwd =
+          (keys.has('w') || keys.has('arrowup') ? 1 : 0) -
+          (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
+        const str =
+          (keys.has('d') || keys.has('arrowright') ? 1 : 0) -
+          (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
         const isMoving = fwd !== 0 || str !== 0;
         myRt.walking = isMoving && myRt.grounded;
         walkingRef.current = myRt.walking;
         if (myRt.walking) {
-          walkPhaseRef.current += dt * 11.5;
+          walkPhaseRef.current += dt * (myRt.crouching ? 7.5 : 11.5);
         }
 
         if (isMoving && myRt.hp > 0) {
@@ -1391,8 +1737,9 @@ export function StandoffArena3D({
           let moveX = forwardX * fwd + rightX * str;
           let moveZ = forwardZ * fwd + rightZ * str;
           const len = Math.hypot(moveX, moveZ) || 1;
-          moveX = (moveX / len) * MOVE_SPEED * dt;
-          moveZ = (moveZ / len) * MOVE_SPEED * dt;
+          const curSpeed = myRt.crouching ? MOVE_SPEED * CROUCH_MOVE_MULT : MOVE_SPEED;
+          moveX = (moveX / len) * curSpeed * dt;
+          moveZ = (moveZ / len) * curSpeed * dt;
 
           const [nextX, nextZ] = resolveHorizontalBlockCollision(
             myRt.pos.x + moveX,
@@ -1404,7 +1751,6 @@ export function StandoffArena3D({
           myRt.pos.z = nextZ;
         }
 
-        // Vertical gravity & support sampling against real top Jenga blocks
         myRt.velY -= GRAVITY * dt;
         const nextY = myRt.pos.y + myRt.velY * dt;
         const floorY = sampleStandoffTowerFloorY(
@@ -1412,8 +1758,8 @@ export function StandoffArena3D({
           myRt.pos.z,
           myRt.pos.y,
           topBlocks,
-          0.14,
-          0.36
+          0.09,
+          0.24
         );
         if (Number.isFinite(floorY) && myRt.velY <= 0 && nextY <= floorY) {
           myRt.pos.y = floorY;
@@ -1424,21 +1770,27 @@ export function StandoffArena3D({
           myRt.grounded = false;
         }
 
-        // Instant fall-off defeat if player drops off the Jenga tower!
         if (myRt.pos.y < standoff.towerTopY - 2.35 && !resolvedSentRef.current) {
           resolvedSentRef.current = true;
           onStandoffResolve(enemyRoleId, localRoleId, 'FELL_OFF');
         }
 
-        // 4c. First-Person Camera Sync (with gentle walk head-bob & recoil kick)
-        const headBobY = myRt.walking ? Math.abs(Math.sin(walkPhaseRef.current)) * 0.032 : 0;
-        camera.position.set(myRt.pos.x, myRt.pos.y + EYE_HEIGHT + headBobY, myRt.pos.z);
+        // 4c. First-Person Camera Sync (standing/crouching eye height + gentle walk bob + revolver recoil)
+        const eyeH = THREE.MathUtils.lerp(STAND_EYE_HEIGHT, CROUCH_EYE_HEIGHT, myRt.crouchBlend);
+        const headBobY = myRt.walking
+          ? Math.abs(Math.sin(walkPhaseRef.current)) * (myRt.crouching ? 0.016 : 0.028)
+          : 0;
+        camera.position.set(myRt.pos.x, myRt.pos.y + eyeH + headBobY, myRt.pos.z);
         camera.rotation.order = 'YXZ';
         camera.rotation.y = myRt.yaw;
-        camera.rotation.x = THREE.MathUtils.clamp(myRt.pitch + recoilRef.current * 0.045, -1.28, 1.28);
+        camera.rotation.x = THREE.MathUtils.clamp(
+          myRt.pitch + recoilRef.current * 0.085,
+          -1.28,
+          1.28
+        );
         camera.rotation.z = 0;
 
-        // 4d. Full-Auto / Tap-Fire AR Shooting (25 body dmg, 42 headshot dmg)
+        // 4d. 6-Shot Revolver Shooting (25 body dmg, 42 headshot dmg)
         if (
           mouseDownRef.current &&
           !myRt.reloading &&
@@ -1449,7 +1801,6 @@ export function StandoffArena3D({
           if (myRt.ammo <= 0) {
             myRt.lastShotAt = now;
             soundEngine.playStandoffDryFire();
-            // Auto-trigger 3s reload when pulling trigger on empty mag
             myRt.reloading = true;
             myRt.reloadStartedAt = now;
             reloadStageFiredRef.current = 1;
@@ -1457,38 +1808,36 @@ export function StandoffArena3D({
           } else {
             myRt.lastShotAt = now;
             myRt.ammo -= 1;
-            consecutiveShotsRef.current += 1;
-            recoilRef.current = Math.min(1, recoilRef.current + 0.42);
-            muzzleFlashUntilRef.current = now + 55;
+            cylinderAngleRef.current += Math.PI / 3; // Rotate 6-shot cylinder 60 degrees
+            recoilRef.current = Math.min(1, recoilRef.current + 0.85);
+            muzzleFlashUntilRef.current = now + 68;
             soundEngine.playStandoffShot(true);
 
-            // Compute aim ray with crisp accuracy (tiny recoil spread on sustained spray)
+            // Crisp dead-accurate revolver aim ray
             const rayOrigin = camera.position.clone();
             const aimDir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
-            const spread = Math.min(0.022, Math.max(0, consecutiveShotsRef.current - 1) * 0.0032);
-            if (spread > 0) {
-              aimDir.x += (Math.random() - 0.5) * spread;
-              aimDir.y += (Math.random() - 0.5) * spread;
-              aimDir.z += (Math.random() - 0.5) * spread;
-              aimDir.normalize();
-            }
-
-            // Compute visual muzzle world origin (right-front of camera) for bullet tracer
-            const muzzleOffset = new THREE.Vector3(0.22, -0.17, -0.95).applyQuaternion(
+            const muzzleOffset = new THREE.Vector3(0.18, -0.14, -0.74).applyQuaternion(
               camera.quaternion
             );
             const muzzlePos = rayOrigin.clone().add(muzzleOffset);
 
-            // Raycast against enemy Headbox (42 dmg), Bodybox (25 dmg), and Top Jenga Block Cover
+            // Dynamic crouching hitboxes on enemy soldier!
+            const enemyHeadY =
+              enemyRt.pos.y +
+              THREE.MathUtils.lerp(STAND_HEAD_CENTER_Y, CROUCH_HEAD_CENTER_Y, enemyRt.crouchBlend);
+            const enemyBodyMaxY =
+              enemyRt.pos.y +
+              THREE.MathUtils.lerp(STAND_BODY_MAX_Y, CROUCH_BODY_MAX_Y, enemyRt.crouchBlend);
+
             const blockDist = raycastTopBlocks(rayOrigin, aimDir, topBlocks, 60);
-            const enemyHeadCenter = new THREE.Vector3(
-              enemyRt.pos.x,
-              enemyRt.pos.y + HEAD_CENTER_Y,
-              enemyRt.pos.z
-            );
             const headDist =
               enemyRt.hp > 0
-                ? raySphereDist(rayOrigin, aimDir, enemyHeadCenter, HEAD_RADIUS)
+                ? raySphereDist(
+                    rayOrigin,
+                    aimDir,
+                    new THREE.Vector3(enemyRt.pos.x, enemyHeadY, enemyRt.pos.z),
+                    HEAD_RADIUS
+                  )
                 : null;
             const bodyDist =
               enemyRt.hp > 0
@@ -1498,7 +1847,7 @@ export function StandoffArena3D({
                     enemyRt.pos.x,
                     enemyRt.pos.z,
                     enemyRt.pos.y + BODY_MIN_Y,
-                    enemyRt.pos.y + BODY_MAX_Y,
+                    enemyBodyMaxY,
                     BODY_RADIUS
                   )
                 : null;
@@ -1520,7 +1869,12 @@ export function StandoffArena3D({
 
             pushTracer(originArr, endArr, isHeadshot);
 
-            const damage = hitDist !== null ? (isHeadshot ? STANDOFF_HEADSHOT_DAMAGE : STANDOFF_BODY_DAMAGE) : 0;
+            const damage =
+              hitDist !== null
+                ? isHeadshot
+                  ? STANDOFF_HEADSHOT_DAMAGE
+                  : STANDOFF_BODY_DAMAGE
+                : 0;
             onSendShot({
               standoffId: standoff.id,
               shooterId: localRoleId,
@@ -1556,7 +1910,6 @@ export function StandoffArena3D({
           }
         }
 
-        // 4e. Broadcast our live FPS soldier pose at ~30 Hz for enemy & spectators
         if (!isLocalMode && now - lastPoseSentRef.current >= 33) {
           lastPoseSentRef.current = now;
           onSendPose({
@@ -1569,15 +1922,16 @@ export function StandoffArena3D({
             ammo: myRt.ammo,
             reloading: myRt.reloading,
             walking: myRt.walking,
+            crouching: myRt.crouching,
             ts: now,
           });
         }
       } else if (localPhaseRef.current === 'OUTRO') {
         const outroStart = outroStartedPerfRef.current ?? now;
         const u = THREE.MathUtils.clamp((now - outroStart) / STANDOFF_OUTRO_MS, 0, 1);
-        // Pause briefly (0..0.3) so loser falls & result banner lands, then swoop smoothly back to sky!
         const swoopU = THREE.MathUtils.clamp((u - 0.28) / 0.72, 0, 1);
-        const ease = swoopU < 0.5 ? 4 * swoopU * swoopU * swoopU : 1 - Math.pow(-2 * swoopU + 2, 3) / 2;
+        const ease =
+          swoopU < 0.5 ? 4 * swoopU * swoopU * swoopU : 1 - Math.pow(-2 * swoopU + 2, 3) / 2;
         if (outroStartCamPosRef.current) {
           camera.position.lerpVectors(outroStartCamPosRef.current, savedCamPosRef.current, ease);
         }
@@ -1599,7 +1953,6 @@ export function StandoffArena3D({
         }
       }
     } else if (localPhaseRef.current === 'OUTRO') {
-      // Spectators also clear Standoff cleanly if coordinator/host finishes outro
       const outroStart = outroStartedPerfRef.current ?? now;
       if (now - outroStart >= STANDOFF_OUTRO_MS + 200 && !outroDoneSentRef.current) {
         outroDoneSentRef.current = true;
@@ -1607,8 +1960,8 @@ export function StandoffArena3D({
       }
     }
 
-    // 5. Push throttled HUD snapshot (~20 Hz)
-    if (now - lastHudSentRef.current >= 50) {
+    // 5. Push throttled HUD snapshot (~30 Hz for smooth rift flash & reload progress)
+    if (now - lastHudSentRef.current >= 33) {
       lastHudSentRef.current = now;
       const leftRt = isOpponent ? opponentRef.current : challengerRef.current;
       const rightRt = isOpponent ? challengerRef.current : opponentRef.current;
@@ -1623,6 +1976,8 @@ export function StandoffArena3D({
         reloading: leftRt.reloading,
         enemyReloading: rightRt.reloading,
         reloadProgress: reloadProgressRef.current,
+        crouching: leftRt.crouching,
+        riftFlashOpacity,
         pointerLocked: pointerLockedRef.current,
         hitMarker:
           hitMarkerRef.current && now - hitMarkerRef.current.id < 180
@@ -1630,6 +1985,9 @@ export function StandoffArena3D({
             : null,
         damageFlashId: damageFlashIdRef.current,
         phase: localPhaseRef.current,
+        introStage,
+        countdownSec,
+        fightFlash,
         isParticipant,
         winnerName: standoff.winnerName ?? null,
         loserName: standoff.loserName ?? null,
@@ -1645,39 +2003,75 @@ export function StandoffArena3D({
 
   return (
     <group>
-      {/* First-Person Assault Rifle Viewmodel (only for the 2 dueling players during ACTIVE phase) */}
-      {isParticipant && localPhaseRef.current === 'ACTIVE' && (
-        <FirstPersonAssaultRifle
+      {/* Twin Fortnite Dimensional Rifts above the Tower spawns (visible to duelists & spectators!) */}
+      <FortniteRift3D
+        position={[
+          standoff.challengerSpawn[0],
+          standoff.challengerSpawn[1] + 1.35,
+          standoff.challengerSpawn[2],
+        ]}
+        scale={0.95}
+        active={soldierRiftsOpen}
+      />
+      <FortniteRift3D
+        position={[
+          standoff.opponentSpawn[0],
+          standoff.opponentSpawn[1] + 1.35,
+          standoff.opponentSpawn[2],
+        ]}
+        scale={0.95}
+        active={soldierRiftsOpen}
+      />
+
+      {/* Personal Camera Fortnite Rift (each duelist dives straight into this rift to enter 1st-person!) */}
+      {isParticipant && (
+        <FortniteRift3D
+          position={cameraRiftPos}
+          scale={1.55}
+          active={camRiftOpen}
+          faceCamera
+        />
+      )}
+
+      {/* First-Person 6-Shot Revolver Viewmodel (shown once emerged from Rift into 1st-person!) */}
+      {isParticipant && inFirstPerson && standoff.phase !== 'OUTRO' && (
+        <FirstPersonRevolver
           teamColor={isChallenger ? '#22c55e' : '#ef4444'}
           recoilRef={recoilRef}
+          cylinderAngleRef={cylinderAngleRef}
           walkPhaseRef={walkPhaseRef}
           walkingRef={walkingRef}
+          crouchBlendRef={crouchBlendRef}
           reloadProgressRef={reloadProgressRef}
           muzzleFlashUntilRef={muzzleFlashUntilRef}
         />
       )}
 
-      {/* Miniature Toy Soldier #1 (Challenger — Emerald Tactical): visible to opponent & all spectators */}
-      {(!isChallenger || localPhaseRef.current !== 'ACTIVE') && (
+      {/* Miniature Toy Soldier #1 (Challenger — Emerald Tactical) */}
+      {(!isChallenger || !inFirstPerson) && (
         <MiniatureSoldierMesh
           name={standoff.challengerName}
           teamColor="#22c55e"
           helmetColor="#166534"
           runtimeRef={challengerRef}
           isDefeated={challengerDefeated}
+          visible={soldiersVisible}
+          dropOffsetYRef={dropOffsetYRef}
           showSpectatorName={!isParticipant}
           damagePopup={damageByPlayer[standoff.challengerId] ?? null}
         />
       )}
 
-      {/* Miniature Toy Soldier #2 (Opponent — Crimson Tactical): visible to challenger & all spectators */}
-      {(!isOpponent || localPhaseRef.current !== 'ACTIVE') && (
+      {/* Miniature Toy Soldier #2 (Opponent — Crimson Tactical) */}
+      {(!isOpponent || !inFirstPerson) && (
         <MiniatureSoldierMesh
           name={standoff.opponentName}
           teamColor="#ef4444"
           helmetColor="#991b1b"
           runtimeRef={opponentRef}
           isDefeated={opponentDefeated}
+          visible={soldiersVisible}
+          dropOffsetYRef={dropOffsetYRef}
           showSpectatorName={!isParticipant}
           damagePopup={damageByPlayer[standoff.opponentId] ?? null}
         />

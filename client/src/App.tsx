@@ -2344,7 +2344,7 @@ export default function App() {
           const now = Date.now();
           const notice = makeNotice(
             'STANDOFF',
-            `Challenged ${opp.name} to a 1v1 rooftop AR Standoff!`
+            `Challenged ${opp.name} to a 1v1 rooftop Revolver Standoff!`
           );
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
