@@ -926,6 +926,7 @@ export interface StandoffArena3DProps {
   blocks: BlockState[];
   myPlayerId: string | null;
   isLocalMode: boolean;
+  mouseSensitivity?: number;
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
   incomingPoseRef: React.MutableRefObject<Map<string, StandoffPosePayload>>;
   incomingShotsRef: React.MutableRefObject<StandoffShotPayload[]>;
@@ -947,6 +948,7 @@ export function StandoffArena3D({
   blocks,
   myPlayerId,
   isLocalMode,
+  mouseSensitivity = 1.0,
   controlsRef,
   incomingPoseRef,
   incomingShotsRef,
@@ -1043,6 +1045,8 @@ export function StandoffArena3D({
   const keysRef = useRef<Set<string>>(new Set());
   const mouseDownRef = useRef<boolean>(false);
   const pointerLockedRef = useRef<boolean>(false);
+  const mouseSensitivityRef = useRef<number>(mouseSensitivity);
+  mouseSensitivityRef.current = mouseSensitivity;
   const recoilRef = useRef<number>(0);
   const cylinderAngleRef = useRef<number>(0);
   const walkPhaseRef = useRef<number>(0);
@@ -1206,7 +1210,7 @@ export function StandoffArena3D({
       const locked = document.pointerLockElement === canvas;
       if (!locked && (e.buttons & 2) === 0) return;
       const myRt = isChallenger ? challengerRef.current : opponentRef.current;
-      const sensitivity = 0.0022;
+      const sensitivity = 0.0022 * Math.max(0.15, Math.min(4, mouseSensitivityRef.current));
       myRt.yaw -= e.movementX * sensitivity;
       myRt.pitch = THREE.MathUtils.clamp(
         myRt.pitch - e.movementY * sensitivity,

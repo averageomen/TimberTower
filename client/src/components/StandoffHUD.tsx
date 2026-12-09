@@ -4,6 +4,8 @@ import { STANDOFF_MAX_HP, StandoffHudSnapshot } from '../types';
 interface StandoffHUDProps {
   snapshot: StandoffHudSnapshot;
   isLocalMode: boolean;
+  mouseSensitivity: number;
+  onChangeMouseSensitivity: (val: number) => void;
 }
 
 /** Dedicated Spectator Broadcast UI showing both fighters' live 150 HP bars & 6-shot Revolver ammo. */
@@ -145,9 +147,8 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
             </div>
             {snapshot.loserName && (
               <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                {snapshot.loserName} loses their power-up and must place{' '}
-                <span className="font-black text-amber-300">5 blocks in a row</span> without
-                picking up power-ups!
+                Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their power-up &amp; must place{' '}
+                <span className="font-black text-amber-300">5 blocks in a row</span> (no power-ups)!
               </div>
             )}
           </div>
@@ -157,7 +158,12 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
   );
 }
 
-export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
+export function StandoffHUD({
+  snapshot,
+  isLocalMode,
+  mouseSensitivity,
+  onChangeMouseSensitivity,
+}: StandoffHUDProps) {
   const [redFlash, setRedFlash] = useState(false);
 
   useEffect(() => {
@@ -309,10 +315,39 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
         </div>
       )}
 
-      {/* Pointer Lock Prompt */}
+      {/* Pointer Lock Prompt + Interactive Mid-Standoff Sensitivity Control (press Esc anytime to tweak!) */}
       {showCombatHud && !snapshot.pointerLocked && (
-        <div className="fixed left-1/2 top-16 -translate-x-1/2 rounded-full border border-amber-400/75 bg-stone-950/90 px-4 py-1.5 text-xs font-bold text-amber-200 shadow-lg">
-          🎯 Click anywhere to lock mouse aim • WASD Move • Ctrl/C Crouch • Space Jump • LMB Shoot • R Reload
+        <div className="fixed left-1/2 top-16 flex -translate-x-1/2 flex-col items-center gap-2">
+          <div className="rounded-full border border-amber-400/75 bg-stone-950/90 px-4 py-1.5 text-xs font-bold text-amber-200 shadow-lg">
+            🎯 Click game to lock aim • WASD Move • Ctrl/C Crouch • Space Jump • LMB Shoot • R Reload • Esc Sensitivity
+          </div>
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-amber-400/45 bg-stone-950/92 px-3.5 py-2 shadow-xl backdrop-blur-md"
+          >
+            <span className="text-[11px] font-bold text-amber-100">Aim Sens:</span>
+            <input
+              type="range"
+              min={0.2}
+              max={3.0}
+              step={0.05}
+              value={mouseSensitivity}
+              onChange={(e) => onChangeMouseSensitivity(Number(e.target.value))}
+              className="h-1.5 w-32 cursor-pointer accent-amber-400"
+            />
+            <span className="w-10 text-right font-mono text-[11px] font-bold text-amber-200">
+              {mouseSensitivity.toFixed(2)}×
+            </span>
+            {Math.abs(mouseSensitivity - 1.0) > 0.01 && (
+              <button
+                type="button"
+                onClick={() => onChangeMouseSensitivity(1.0)}
+                className="rounded border border-stone-700 bg-stone-900 px-1.5 py-0.5 text-[10px] font-semibold text-stone-300 hover:border-amber-400/50 hover:text-amber-200"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -409,9 +444,8 @@ export function StandoffHUD({ snapshot, isLocalMode }: StandoffHUDProps) {
             </div>
             {snapshot.loserName && (
               <div className="mt-1.5 max-w-md text-xs font-semibold text-red-200">
-                {snapshot.loserName} loses their power-up and must place{' '}
-                <span className="font-black text-amber-300">5 blocks in a row</span> without
-                picking up power-ups!
+                Turn skips straight to <span className="font-black text-white">{snapshot.loserName}</span> — loses their power-up &amp; must place{' '}
+                <span className="font-black text-amber-300">5 blocks in a row</span> (no power-ups)!
               </div>
             )}
           </div>

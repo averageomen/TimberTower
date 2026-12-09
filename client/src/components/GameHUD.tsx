@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Copy,
+  Crosshair,
   Flame,
   Layers,
   LogOut,
@@ -50,6 +51,8 @@ interface GameHUDProps {
   }>;
   muted: boolean;
   emoteMuted: boolean;
+  standoffSensitivity: number;
+  onChangeStandoffSensitivity: (val: number) => void;
   powerUpTargeting: PowerUpType | null;
   selectedIceBlockIds: readonly number[];
   loosestPingActive?: boolean;
@@ -76,6 +79,8 @@ export function GameHUD({
   floatingReactions,
   muted,
   emoteMuted,
+  standoffSensitivity,
+  onChangeStandoffSensitivity,
   powerUpTargeting,
   selectedIceBlockIds,
   loosestPingActive = false,
@@ -100,6 +105,7 @@ export function GameHUD({
   const [copiedCode, setCopiedCode] = useState(false);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [standoffPickerOpen, setStandoffPickerOpen] = useState(false);
+  const [sensOpen, setSensOpen] = useState(false);
   const [eliminationBanner, setEliminationBanner] = useState<string | null>(null);
   const [smashOverlayPhase, setSmashOverlayPhase] = useState<'IMPACT' | 'KO' | null>(null);
   const [visibleAbilityNotice, setVisibleAbilityNotice] = useState<AbilityNoticeState | null>(null);
@@ -263,7 +269,11 @@ export function GameHUD({
   const completedCount = participatingStates.filter((ps) => ps.completedRound).length;
   const totalParticipants = participatingStates.length;
 
-  const turnElapsedMs = Math.max(0, nowMs - roomState.turnStartedAt);
+  const effectiveTurnStartedAt = Math.max(
+    roomState.turnStartedAt,
+    roomState.standoffEndedAt ?? 0
+  );
+  const turnElapsedMs = Math.max(0, nowMs - effectiveTurnStartedAt);
   const turnRemainingMs = Math.min(
     roomState.turnDurationMs,
     Math.max(0, roomState.turnDurationMs - turnElapsedMs)
@@ -882,8 +892,54 @@ export function GameHUD({
           <div />
         )}
 
-        {/* Right: Audio, Camera & Exit Controls */}
-        <div className="pointer-events-auto flex items-center gap-2 justify-self-end">
+        {/* Right: Audio, Standoff Sensitivity, Camera & Exit Controls */}
+        <div className="pointer-events-auto relative flex items-center gap-2 justify-self-end">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setSensOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium backdrop-blur-md transition ${
+                sensOpen
+                  ? 'border-amber-400/75 bg-amber-950/85 text-amber-100'
+                  : 'border-stone-700/80 bg-stone-900/85 text-stone-200 hover:bg-stone-800'
+              }`}
+              title="Standoff Mouse Sensitivity"
+            >
+              <Crosshair className="h-4 w-4 text-amber-300" />
+              <span className="hidden lg:inline font-mono">{standoffSensitivity.toFixed(2)}×</span>
+            </button>
+            {sensOpen && (
+              <div className="absolute right-0 top-12 z-30 w-64 rounded-2xl border border-amber-400/45 bg-stone-950/95 p-3.5 shadow-2xl backdrop-blur-md">
+                <div className="flex items-center justify-between text-xs font-bold text-amber-100">
+                  <span>🔫 Standoff Sensitivity</span>
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
+                    {standoffSensitivity.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={3.0}
+                  step={0.05}
+                  value={standoffSensitivity}
+                  onChange={(e) => onChangeStandoffSensitivity(Number(e.target.value))}
+                  className="mt-2.5 h-1.5 w-full cursor-pointer accent-amber-400"
+                />
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-stone-400">
+                  <span>0.2× Slow</span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeStandoffSensitivity(1.0)}
+                    className="rounded border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-semibold text-stone-300 hover:border-amber-400/50 hover:text-amber-200"
+                  >
+                    Reset 1.0×
+                  </button>
+                  <span>3.0× Fast</span>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             onClick={onResetCamera}
             className="flex items-center gap-1.5 rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-2 text-xs font-medium text-stone-200 backdrop-blur-md transition hover:bg-stone-800"

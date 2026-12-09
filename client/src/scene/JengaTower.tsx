@@ -111,6 +111,7 @@ interface JengaTowerProps {
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   standoff?: StandoffState | null;
+  standoffSensitivity?: number;
   isLocalMode?: boolean;
   standoffPosesRef?: React.MutableRefObject<Map<string, StandoffPosePayload>>;
   standoffShotsRef?: React.MutableRefObject<StandoffShotPayload[]>;
@@ -660,6 +661,7 @@ function TowerPhysicsContent({
   lawAndOrder = null,
   thisAintMine = null,
   standoff = null,
+  standoffSensitivity = 1.0,
   isLocalMode = false,
   standoffPosesRef,
   standoffShotsRef,
@@ -4644,6 +4646,7 @@ function TowerPhysicsContent({
           blocks={blocks}
           myPlayerId={myPlayerId}
           isLocalMode={isLocalMode}
+          mouseSensitivity={standoffSensitivity}
           controlsRef={controlsRef}
           incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}
           incomingShotsRef={standoffShotsRef ?? fallbackStandoffShotsRef}

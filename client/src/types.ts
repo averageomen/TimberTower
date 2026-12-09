@@ -688,7 +688,7 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     emoji: '🔫',
     iconPath: './icons/standoff.png',
     description:
-      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on top of the anchored tower! Loser loses their power-up & must place 5 blocks in a row with no power-ups!',
+      'Challenge another player to a 1st-person 1v1 6-shot Revolver duel on top of the anchored tower! Turn skips straight to the loser, who loses their power-up & must place 5 blocks in a row (no power-ups)!',
     requiresTarget: false,
   },
   SUPER_SMITE: {
@@ -905,6 +905,8 @@ export interface RoomState {
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   standoff?: StandoffState | null;
+  /** Timestamp when the most recent Standoff finished on this turn (guarantees a fresh full turn timer). */
+  standoffEndedAt?: number | null;
   dramaticBanner?: DramaticBannerState | null;
   abilityNotice?: AbilityNoticeState | null;
   superPullNotice?: SuperPullNoticeState | null;

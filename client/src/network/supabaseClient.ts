@@ -120,6 +120,7 @@ const CLEAR_TURN_ABILITIES = {
   lawAndOrder: null,
   thisAintMine: null,
   standoff: null,
+  standoffEndedAt: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -654,7 +655,8 @@ class SupabaseRoomController {
     const serverNow = this.getServerNow();
 
     if (state.status === 'PLAYING' && !state.standoff) {
-      const remaining = Math.max(0, state.turnStartedAt + state.turnDurationMs - serverNow);
+      const effectiveTurnStart = Math.max(state.turnStartedAt, state.standoffEndedAt ?? 0);
+      const remaining = Math.max(0, effectiveTurnStart + state.turnDurationMs - serverNow);
       this.turnTimeoutId = window.setTimeout(() => {
         void this.handleTurnTimeout(!isCoord);
       }, remaining + backupDelayMs);
@@ -795,6 +797,7 @@ class SupabaseRoomController {
     if (
       !this.roomState ||
       this.roomState.status !== 'PLAYING' ||
+      Boolean(this.roomState.standoff) ||
       (!this.isCoordinator() && !allowBackup)
     ) {
       return;
@@ -980,6 +983,7 @@ class SupabaseRoomController {
       status: 'PLAYING',
       settlingStartedAt: null,
       turnStartedAt: this.getServerNow(),
+      standoffEndedAt: null,
       turnDurationMs: applySpeedrunNext
         ? SPEEDRUN_WAGER_DURATION_MS
         : applyShotClockNext
@@ -1237,9 +1241,13 @@ class SupabaseRoomController {
         prev.currentTurnIndex !== normalized.currentTurnIndex ||
         (prev.towerRestoreVersion !== normalized.towerRestoreVersion &&
           Boolean(normalized.lastEliminatedPlayerId)) ||
-        (!prev.activeTurnSpeedrunWager && Boolean(normalized.activeTurnSpeedrunWager)));
+        (!prev.activeTurnSpeedrunWager && Boolean(normalized.activeTurnSpeedrunWager)) ||
+        (Boolean(prev.standoff) && !normalized.standoff));
 
     if (normalized.status === 'PLAYING') {
+      if (normalized.standoffEndedAt && normalized.standoffEndedAt > normalized.turnStartedAt) {
+        normalized.turnStartedAt = normalized.standoffEndedAt;
+      }
       if (isFreshTurn) {
         if (!isGroupEffortWheelDelay && Math.abs(serverNow - normalized.turnStartedAt) > 900) {
           normalized.turnStartedAt = serverNow;
@@ -4865,7 +4873,10 @@ class SupabaseRoomController {
     }
 
     const loserId = st.loserId ?? st.opponentId;
-    const loserIsActive = active?.id === loserId;
+    const foundLoserIdx = this.roomState.players.findIndex((p) => p.id === loserId);
+    const targetTurnIndex =
+      foundLoserIdx >= 0 ? foundLoserIdx : this.roomState.currentTurnIndex;
+    const skippedActivatorTurn = targetTurnIndex !== this.roomState.currentTurnIndex;
     const winnerName = st.winnerName ?? 'Winner';
     const loserName = st.loserName ?? 'Loser';
 
@@ -4874,9 +4885,7 @@ class SupabaseRoomController {
       return {
         ...p,
         powerUp: null,
-        standoffPenaltyPulls: loserIsActive
-          ? 0
-          : Math.max(p.standoffPenaltyPulls ?? 0, STANDOFF_PENALTY_PULLS),
+        standoffPenaltyPulls: 0,
       };
     });
 
@@ -4884,22 +4893,43 @@ class SupabaseRoomController {
     const nextState: RoomState = {
       ...this.roomState,
       players: nextPlayers,
+      currentTurnIndex: targetTurnIndex,
+      activeBlockId: null,
+      pieceOnHandBlockId: null,
+      burningBlock: null,
       standoff: null,
+      turnDurationMs: TURN_DURATION_MS,
       turnStartedAt: serverNow,
-      pullsRemainingThisTurn: loserIsActive
-        ? Math.max(this.roomState.pullsRemainingThisTurn ?? 1, STANDOFF_PENALTY_PULLS)
-        : this.roomState.pullsRemainingThisTurn ?? 1,
-      activeTurnNoPowerUpPickup: loserIsActive
-        ? true
-        : Boolean(this.roomState.activeTurnNoPowerUpPickup),
+      standoffEndedAt: serverNow,
+      pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
+      activeTurnNoPowerUpPickup: true,
+      ...(skippedActivatorTurn
+        ? {
+            activeTurnLeadBlock: false,
+            activeTurnTungstenBlock: false,
+            activeTurnBurningHand: false,
+            activeTurnInferno: false,
+            activeTurnShotClock: false,
+            activeTurnSpeedrunWager: false,
+            activeTurnSmokeScreen: false,
+            activeTurnZoneCall: null,
+            activeTurnRowCall: null,
+            superglueArmed: false,
+            bouncyCastleArmed: false,
+            easyExtractActive: false,
+            blinkPlaceArmed: false,
+            divineIntervention: null,
+            divineAscension: null,
+          }
+        : {}),
       abilityNotice: {
         id: Date.now() + Math.floor(Math.random() * 10000),
         powerUp: 'STANDOFF',
         actorName: winnerName,
         summary:
           st.reason === 'FELL_OFF'
-            ? `${loserName} fell off the tower! Lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
-            : `Won the Standoff! ${loserName} loses their power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+            ? `${loserName} fell off! Turn skips to ${loserName} — lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
+            : `Won the Standoff! Turn skips to ${loserName} — loses power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
         isSuper: false,
         createdAt: serverNow,
       },
@@ -4958,6 +4988,7 @@ class SupabaseRoomController {
       status: 'PLAYING',
       settlingStartedAt: null,
       turnStartedAt: this.getServerNow(),
+      standoffEndedAt: null,
       turnDurationMs: applySpeedrunNext
         ? SPEEDRUN_WAGER_DURATION_MS
         : applyShotClockNext

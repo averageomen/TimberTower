@@ -122,6 +122,7 @@ const CLEAR_LOCAL_ABILITIES = {
   lawAndOrder: null,
   thisAintMine: null,
   standoff: null,
+  standoffEndedAt: null,
   dramaticBanner: null,
   abilityNotice: null,
   superPullNotice: null,
@@ -339,6 +340,24 @@ export default function App() {
   const standoffShotsRef = useRef<StandoffShotPayload[]>([]);
   const standoffHitsRef = useRef<StandoffHitPayload[]>([]);
   const [standoffHud, setStandoffHud] = useState<StandoffHudSnapshot | null>(null);
+  const [standoffSensitivity, setStandoffSensitivity] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('jenga_standoff_sensitivity'));
+      if (Number.isFinite(saved) && saved >= 0.2 && saved <= 3.0) return saved;
+    } catch {
+      // ignore
+    }
+    return 1.0;
+  });
+  const handleChangeStandoffSensitivity = useCallback((val: number) => {
+    const clamped = Math.round(Math.max(0.2, Math.min(3.0, val)) * 20) / 20;
+    setStandoffSensitivity(clamped);
+    try {
+      window.localStorage.setItem('jenga_standoff_sensitivity', String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const activeRoomState = mode === 'LOCAL' ? localRoomState : onlineRoomState;
 
@@ -734,9 +753,13 @@ export default function App() {
       if (localTurnTimeoutRef.current !== null) {
         window.clearTimeout(localTurnTimeoutRef.current);
       }
+      const effectiveTurnStart = Math.max(
+        localRoomState.turnStartedAt,
+        localRoomState.standoffEndedAt ?? 0
+      );
       const remaining = Math.max(
         0,
-        localRoomState.turnStartedAt + localRoomState.turnDurationMs - Date.now()
+        effectiveTurnStart + localRoomState.turnDurationMs - Date.now()
       );
       localTurnTimeoutRef.current = window.setTimeout(() => {
         const currentPlayer = localRoomState.players[localRoomState.currentTurnIndex];
@@ -770,7 +793,9 @@ export default function App() {
     localRoomState?.status,
     localRoomState?.currentTurnIndex,
     localRoomState?.turnStartedAt,
+    localRoomState?.standoffEndedAt,
     localRoomState?.turnDurationMs,
+    localRoomState?.standoff?.id,
     clearLocalTimers,
     applyLocalElimination,
   ]);
@@ -2754,6 +2779,7 @@ export default function App() {
           status: 'PLAYING',
           settlingStartedAt: null,
           turnStartedAt: now,
+          standoffEndedAt: null,
           turnDurationMs: continueSamePlayer
             ? prev.turnDurationMs
             : applySpeedrunNext
@@ -3189,6 +3215,7 @@ export default function App() {
             status: 'PLAYING',
             settlingStartedAt: null,
             turnStartedAt: Date.now(),
+            standoffEndedAt: null,
             turnDurationMs: applySpeedrunNext
               ? SPEEDRUN_WAGER_DURATION_MS
               : applyShotClockNext
@@ -3739,9 +3766,10 @@ export default function App() {
       setLocalRoomState((prev) => {
         if (!prev || prev.status !== 'PLAYING' || !prev.standoff) return prev;
         const st = prev.standoff;
-        const active = prev.players[prev.currentTurnIndex];
         const loserId = st.loserId ?? st.opponentId;
-        const loserIsActive = active?.id === loserId;
+        const foundLoserIdx = prev.players.findIndex((p) => p.id === loserId);
+        const targetTurnIndex = foundLoserIdx >= 0 ? foundLoserIdx : prev.currentTurnIndex;
+        const skippedActivatorTurn = targetTurnIndex !== prev.currentTurnIndex;
         const winnerName = st.winnerName ?? 'Winner';
         const loserName = st.loserName ?? 'Loser';
         const now = Date.now();
@@ -3752,27 +3780,46 @@ export default function App() {
             return {
               ...p,
               powerUp: null,
-              standoffPenaltyPulls: loserIsActive
-                ? 0
-                : Math.max(p.standoffPenaltyPulls ?? 0, STANDOFF_PENALTY_PULLS),
+              standoffPenaltyPulls: 0,
             };
           }),
+          currentTurnIndex: targetTurnIndex,
+          activeBlockId: null,
+          pieceOnHandBlockId: null,
+          burningBlock: null,
           standoff: null,
+          turnDurationMs: TURN_DURATION_MS,
           turnStartedAt: now,
-          pullsRemainingThisTurn: loserIsActive
-            ? Math.max(prev.pullsRemainingThisTurn ?? 1, STANDOFF_PENALTY_PULLS)
-            : prev.pullsRemainingThisTurn ?? 1,
-          activeTurnNoPowerUpPickup: loserIsActive
-            ? true
-            : Boolean(prev.activeTurnNoPowerUpPickup),
+          standoffEndedAt: now,
+          pullsRemainingThisTurn: STANDOFF_PENALTY_PULLS,
+          activeTurnNoPowerUpPickup: true,
+          ...(skippedActivatorTurn
+            ? {
+                activeTurnLeadBlock: false,
+                activeTurnTungstenBlock: false,
+                activeTurnBurningHand: false,
+                activeTurnInferno: false,
+                activeTurnShotClock: false,
+                activeTurnSpeedrunWager: false,
+                activeTurnSmokeScreen: false,
+                activeTurnZoneCall: null,
+                activeTurnRowCall: null,
+                superglueArmed: false,
+                bouncyCastleArmed: false,
+                easyExtractActive: false,
+                blinkPlaceArmed: false,
+                divineIntervention: null,
+                divineAscension: null,
+              }
+            : {}),
           abilityNotice: {
             id: now + Math.floor(Math.random() * 10000),
             powerUp: 'STANDOFF',
             actorName: winnerName,
             summary:
               st.reason === 'FELL_OFF'
-                ? `${loserName} fell off the tower! Lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
-                : `Won the Standoff! ${loserName} loses their power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
+                ? `${loserName} fell off! Turn skips to ${loserName} — lost power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`
+                : `Won the Standoff! Turn skips to ${loserName} — loses power-up & must place ${STANDOFF_PENALTY_PULLS} blocks in a row (no power-ups)!`,
             isSuper: false,
             createdAt: now,
           },
@@ -4000,6 +4047,7 @@ export default function App() {
             karateSmash={activeRoomState?.karateSmash ?? null}
             lawAndOrder={activeRoomState?.lawAndOrder ?? null}
             standoff={activeRoomState?.standoff ?? null}
+            standoffSensitivity={standoffSensitivity}
             isLocalMode={mode === 'LOCAL'}
             standoffPosesRef={standoffPosesRef}
             standoffShotsRef={standoffShotsRef}
@@ -4055,6 +4103,8 @@ export default function App() {
           errorMessage={lobbyError}
           serverRequiredUpdate={serverRequiredUpdate}
           muted={muted}
+          standoffSensitivity={standoffSensitivity}
+          onChangeStandoffSensitivity={handleChangeStandoffSensitivity}
           onToggleMute={handleToggleMute}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
           onSetOnlineGameMode={handleSetOnlineGameMode}
@@ -4072,7 +4122,12 @@ export default function App() {
       {activeRoomState?.standoff &&
         activeRoomState.status === 'PLAYING' &&
         standoffHud && (
-          <StandoffHUD snapshot={standoffHud} isLocalMode={mode === 'LOCAL'} />
+          <StandoffHUD
+            snapshot={standoffHud}
+            isLocalMode={mode === 'LOCAL'}
+            mouseSensitivity={standoffSensitivity}
+            onChangeMouseSensitivity={handleChangeStandoffSensitivity}
+          />
         )}
 
       {activeRoomState && activeRoomState.status !== 'WAITING' && (
@@ -4084,6 +4139,8 @@ export default function App() {
           floatingReactions={floatingReactions}
           muted={muted}
           emoteMuted={emoteMuted}
+          standoffSensitivity={standoffSensitivity}
+          onChangeStandoffSensitivity={handleChangeStandoffSensitivity}
           powerUpTargeting={powerUpTargeting}
           selectedIceBlockIds={selectedIceBlockIds}
           loosestPingActive={effectiveLoosestPingBlockId !== null}

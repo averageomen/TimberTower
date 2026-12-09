@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Crosshair,
   Crown,
   Download,
   ExternalLink,
@@ -741,6 +742,8 @@ interface LobbyProps {
   errorMessage: string | null;
   serverRequiredUpdate: { minVersion: string; currentVersion: string } | null;
   muted: boolean;
+  standoffSensitivity: number;
+  onChangeStandoffSensitivity: (val: number) => void;
   onToggleMute: () => void;
   onSaveSupabaseConfig: (url: string, anonKey: string) => void;
   onSetOnlineGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
@@ -769,6 +772,8 @@ export function Lobby({
   errorMessage,
   serverRequiredUpdate,
   muted,
+  standoffSensitivity,
+  onChangeStandoffSensitivity,
   onToggleMute,
   onSaveSupabaseConfig,
   onSetOnlineGameMode,
@@ -782,6 +787,7 @@ export function Lobby({
   onClearError,
 }: LobbyProps) {
   const [tab, setTab] = useState<'ONLINE' | 'LOCAL'>('ONLINE');
+  const [showSensConfig, setShowSensConfig] = useState(false);
   const [playerName, setPlayerName] = useState('Builder');
   const [joinCode, setJoinCode] = useState(initialRoomCode);
   const [urlDraft, setUrlDraft] = useState(supabaseConfig.url);
@@ -1256,6 +1262,52 @@ export function Lobby({
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowSensConfig((v) => !v)}
+                  title="Standoff Mouse Sensitivity"
+                  aria-label="Standoff Mouse Sensitivity"
+                  className={`flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-semibold transition hover:brightness-110 ${
+                    showSensConfig
+                      ? 'border-amber-400/75 bg-amber-950/75 text-amber-200'
+                      : 'border-stone-700 bg-stone-800/80 text-amber-200'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  <span className="font-mono">{standoffSensitivity.toFixed(2)}×</span>
+                </button>
+                {showSensConfig && (
+                  <div className="absolute right-0 top-9 z-40 w-60 rounded-2xl border border-amber-400/50 bg-stone-950/95 p-3 shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-amber-100">
+                      <span>🔫 Standoff Sensitivity</span>
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+                        {standoffSensitivity.toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={3.0}
+                      step={0.05}
+                      value={standoffSensitivity}
+                      onChange={(e) => onChangeStandoffSensitivity(Number(e.target.value))}
+                      className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
+                    />
+                    <div className="mt-1 flex items-center justify-between text-[9.5px] text-stone-400">
+                      <span>0.2×</span>
+                      <button
+                        type="button"
+                        onClick={() => onChangeStandoffSensitivity(1.0)}
+                        className="rounded border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-semibold text-stone-300 hover:border-amber-400/50 hover:text-amber-200"
+                      >
+                        Reset 1.0×
+                      </button>
+                      <span>3.0×</span>
+                    </div>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={onToggleMute}

@@ -1,5 +1,14 @@
 # Timber Stack Changelog
 
+## v1.0.46
+### Standoff Turn Timer Pause Fix, Skip-to-Loser Turn & Customizable Mouse Sensitivity
+- **⏱️ Fixed Standoff Turn Timer Pause & Post-Fight Reset**:
+  - Fixed local & online turn timers continuing to tick during a Standoff — turn timeouts are now fully paused during Standoff, and returning to the Jenga tower guarantees a fresh full `45s` turn timer (both client-side via `standoffEndedAt` and server-side in `sync_jenga_room_timers`).
+- **⏭️ Turn Skips Directly to Standoff Loser**:
+  - After a Standoff ends, the activating player's turn is skipped and play jumps straight to the **losing player** with a full fresh `45s` timer, their held power-up wiped, and their **5-block Standoff penalty** (no power-up pickups) active immediately.
+- **🎯 Customizable Standoff Mouse Sensitivity (`0.20×` – `3.00×`)**:
+  - Added a persistent (`localStorage`) Standoff Mouse Sensitivity slider with a quick `Reset 1.0×` button, accessible in the **Lobby header**, **In-Game HUD top-right**, and **mid-Standoff** whenever mouse aim is unlocked (during countdown or after pressing `Esc`).
+
 ## v1.0.45
 ### Standoff Overhaul — Fortnite Rift Intro, 6-Shot Revolver, Crouching, Smaller Soldiers & 3-2-1 Countdown
 - **⚡ Fortnite Rift Cinematic Intro**:
