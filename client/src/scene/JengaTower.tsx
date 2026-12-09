@@ -739,6 +739,7 @@ function TowerPhysicsContent({
     id: number;
     startedPerf: number;
     completed: boolean;
+    moves: LawAndOrderState['moves'];
   } | null>(null);
   const lastCoopDragSentAtRef = useRef<number>(0);
   const bouncyBounceCooldownRef = useRef<Map<number, { lastAt: number; hops: number }>>(new Map());
@@ -3525,6 +3526,7 @@ function TowerPhysicsContent({
           id: lawAndOrder.id,
           startedPerf: nowMs,
           completed: false,
+          moves: lawAndOrder.moves,
         };
         lawAndOrderAnimRef.current = anim;
         // Detach any Superglue impulse joints during kinematic realignment so they rebuild cleanly
@@ -3600,6 +3602,29 @@ function TowerPhysicsContent({
         }
         if (isLocalSimulator) {
           onLawAndOrderComplete?.();
+        }
+      }
+    } else if (lawAndOrderAnimRef.current) {
+      // Law & Order / Perfect Alignment just cleared (e.g. remote client received completion state):
+      // snap all moved bodies cleanly to their exact target slots with zero velocity so newly spawned blocks never collide!
+      const prevAnim = lawAndOrderAnimRef.current;
+      lawAndOrderAnimRef.current = null;
+      if (!prevAnim.completed) {
+        spawnProtectionUntilRef.current = performance.now() + 650;
+        for (const m of prevAnim.moves) {
+          const body = getLiveBody(m.blockId);
+          if (!body) continue;
+          try {
+            body.setTranslation({ x: m.toPos[0], y: m.toPos[1], z: m.toPos[2] }, true);
+            body.setRotation(
+              { x: m.toQuat[0], y: m.toQuat[1], z: m.toQuat[2], w: m.toQuat[3] },
+              true
+            );
+            body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+            body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+          } catch {
+            bodyRefs.current.delete(m.blockId);
+          }
         }
       }
     }
@@ -4728,6 +4753,13 @@ function TowerPhysicsContent({
               isKarateImpactFrozen={isKarateImpactHere}
               isKarateLaunched={isKarateLaunchedHere}
               isLawAndOrderAligning={Boolean(lawAndOrder && status === 'PLAYING')}
+              isLawAndOrderSuper={Boolean(lawAndOrder?.isPerfectAlignment)}
+              isDiddyPartyOiled={Boolean(
+                babyOilPuddle?.isDiddyParty && (block.babyOilTurnsRemaining ?? 0) > 0
+              )}
+              suppressOilSparkles={Boolean(
+                babyOilPuddle?.isDiddyParty && block.layer < highestLayer
+              )}
               iceSelectIndex={iceSelPos}
               isHovered={isLegalHover}
               isRemoteHovered={!isMyTurn && remoteHoveredBlockId === block.id}

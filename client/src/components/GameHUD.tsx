@@ -754,6 +754,14 @@ export function GameHUD({
                     </span>
                   )}
                   {roomState.babyOilPuddle && (() => {
+                    if (roomState.babyOilPuddle.isDiddyParty) {
+                      const turnsLeft = Math.max(1, roomState.babyOilPuddle.turnsRemaining);
+                      return (
+                        <span className="animate-pulse rounded-lg border border-purple-400/90 bg-purple-950/95 px-2 py-0.5 text-[10px] font-extrabold text-purple-100 shadow-md shadow-purple-500/35">
+                          ★ 🪩 Diddy Party! Whole Tower Oiled ({turnsLeft} {turnsLeft === 1 ? 'turn' : 'turns'} left)
+                        </span>
+                      );
+                    }
                     const roundsLeft = isGroupEffort
                       ? Math.max(1, roomState.babyOilPuddle.turnsRemaining)
                       : Math.max(
@@ -997,22 +1005,48 @@ export function GameHUD({
         );
       })()}
 
-      {/* Center Overlay: Law & Order Holographic Realignment */}
-      {roomState.status === 'PLAYING' && roomState.lawAndOrder && (
-        <div className="pointer-events-none flex items-center justify-center">
-          <div className="rounded-2xl border border-cyan-400/70 bg-slate-950/88 px-6 py-3.5 text-center shadow-2xl shadow-cyan-500/25 backdrop-blur-md">
-            <div className="text-xs font-extrabold uppercase tracking-[0.24em] text-cyan-300">
-              ⚖️ Law &amp; Order
-            </div>
-            <div className="mt-0.5 text-lg font-black text-amber-100">
-              Holographic Realignment...
-            </div>
-            <div className="mt-0.5 text-xs text-cyan-100/80">
-              Hands off — squaring every block cleanly into its layer
+      {/* Center Overlay: Law & Order / Perfect Alignment Holographic Realignment */}
+      {roomState.status === 'PLAYING' && roomState.lawAndOrder && (() => {
+        const isPerfect = Boolean(roomState.lawAndOrder.isPerfectAlignment);
+        const gapCount = roomState.lawAndOrder.spawnBlocks?.length ?? 0;
+        return (
+          <div className="pointer-events-none flex items-center justify-center">
+            <div
+              className={`rounded-2xl border px-6 py-3.5 text-center shadow-2xl backdrop-blur-md ${
+                isPerfect
+                  ? 'border-purple-400/85 bg-gradient-to-br from-purple-950/95 via-fuchsia-950/90 to-indigo-950/95 shadow-purple-500/40'
+                  : 'border-cyan-400/70 bg-slate-950/88 shadow-cyan-500/25'
+              }`}
+            >
+              <div
+                className={`text-xs font-extrabold uppercase tracking-[0.24em] ${
+                  isPerfect ? 'text-fuchsia-300' : 'text-cyan-300'
+                }`}
+              >
+                {isPerfect ? '★ ✨ Perfect Alignment' : '⚖️ Law & Order'}
+              </div>
+              <div
+                className={`mt-0.5 text-lg font-black ${
+                  isPerfect ? 'text-purple-50' : 'text-amber-100'
+                }`}
+              >
+                {isPerfect
+                  ? `Rebuilding Tower & Filling ${gapCount} Gap${gapCount === 1 ? '' : 's'}...`
+                  : 'Holographic Realignment...'}
+              </div>
+              <div
+                className={`mt-0.5 text-xs ${
+                  isPerfect ? 'text-purple-200/85' : 'text-cyan-100/80'
+                }`}
+              >
+                {isPerfect
+                  ? 'Hands off — straightening every layer and materializing solid blocks into all empty spaces'
+                  : 'Hands off — squaring every block cleanly into its layer'}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Center Overlay: 10s Burning Hand Block Countdown */}
       {roomState.status === 'PLAYING' && burnBlock && burnRemainingSec > 0 && (
@@ -1273,6 +1307,7 @@ export function GameHUD({
                   myPowerUp === 'PIECE_ON_HAND' ||
                   myPowerUp === 'THE_RAPTURE' ||
                   myPowerUp === 'LAW_AND_ORDER' ||
+                  myPowerUp === 'PERFECT_ALIGNMENT' ||
                   ((myPowerUp === 'DIVINE_INTERVENTION' || myPowerUp === 'DIVINE_PROTECTION') &&
                     isMyTurn)) &&
                 myActiveBlockId !== null;
@@ -1284,7 +1319,7 @@ export function GameHUD({
               const activeBlockingAbility =
                 getActiveBlockingAbilityLabel(roomState, nowMs) ??
                 (!isGroupEffort && loosestPingActive ? POWER_UP_META.LOOSEST_PING.name : null);
-              const isOpponentTurnOnly = myPowerUp === 'BABY_OIL';
+              const isOpponentTurnOnly = myPowerUp === 'BABY_OIL' || myPowerUp === 'DIDDY_PARTY';
               const isAnyTurnAbility =
                 myPowerUp === 'PIGEON_LANDING' ||
                 myPowerUp === 'EAGLE_LANDING' ||

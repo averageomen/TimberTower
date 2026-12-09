@@ -100,7 +100,7 @@ export interface CustomGameConfig {
   enabledPowerUps: PowerUpType[];
   spawnRate: number; // 0.0 to 1.0 chance per turn
   superPowerUpsEnabled?: boolean; // default true
-  superUpgradeChance?: number; // 0.0 to 1.0 chance when rolling a Super-capable base ability (default 0.2 = 1:5)
+  superUpgradeChance?: number; // 0.0 to 1.0 chance when rolling a Super-capable base ability (default 1/3 ≈ 33% = 1:3)
 }
 
 export type ZoneCallTarget = 'BOTTOM' | 'MIDDLE' | 'TOP';
@@ -141,6 +141,7 @@ export interface BabyOilPuddleState {
   triggeredBy: string;
   turnsRemaining: number;
   roundsTotal: number;
+  isDiddyParty?: boolean;
 }
 
 export interface RaptureState {
@@ -210,6 +211,8 @@ export interface LawAndOrderState {
   durationMs: number;
   triggeredByName: string;
   moves: LawAndOrderMove[];
+  isPerfectAlignment?: boolean;
+  spawnBlocks?: BlockState[];
 }
 
 export interface ThisAintMineState {
@@ -282,7 +285,9 @@ export type PowerUpType =
   | 'TUNGSTEN_BLOCK'
   | 'ROW_CALL'
   | 'DIVINE_PROTECTION'
-  | 'INFERNO';
+  | 'INFERNO'
+  | 'DIDDY_PARTY'
+  | 'PERFECT_ALIGNMENT';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -315,7 +320,7 @@ export const ALL_POWER_UPS: readonly PowerUpType[] = [
 ];
 
 export const DEFAULT_POWER_UP_SPAWN_RATE = 0.45;
-export const SUPER_UPGRADE_CHANCE = 0.2; // 1:5 chance to upgrade a base power-up into its Super version
+export const SUPER_UPGRADE_CHANCE = 1 / 3; // 1:3 (~33%) chance to upgrade a base power-up into its Super version
 
 export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
   SMITE: 'SUPER_SMITE',
@@ -325,6 +330,8 @@ export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
   ZONE_CALL: 'ROW_CALL',
   DIVINE_INTERVENTION: 'DIVINE_PROTECTION',
   BURNING_HAND: 'INFERNO',
+  BABY_OIL: 'DIDDY_PARTY',
+  LAW_AND_ORDER: 'PERFECT_ALIGNMENT',
 };
 
 export const SUPER_STACK_POWER_UPS: readonly PowerUpType[] = Object.keys(
@@ -665,6 +672,26 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     isSuper: true,
     baseAbility: 'BURNING_HAND',
   },
+  DIDDY_PARTY: {
+    name: 'Diddy Party',
+    emoji: '🪩',
+    iconPath: './icons/diddy_party.png',
+    description:
+      "SUPER: Use on an opponent's turn — drenches the ENTIRE tower in slippery purple oil for 2 turns!",
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'BABY_OIL',
+  },
+  PERFECT_ALIGNMENT: {
+    name: 'Perfect Alignment',
+    emoji: '✨',
+    iconPath: './icons/perfect_alignment.png',
+    description:
+      'SUPER: Use before pulling — straightens the entire tower AND fills every empty gap across all layers with new blocks!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'LAW_AND_ORDER',
+  },
 };
 
 export interface MirageBlockState {
@@ -842,6 +869,7 @@ export const DISCO_FEVER_DURATION_MS = 10_000;
 export const LOOSEST_PING_DURATION_MS = 4_800;
 export const ICE_BLOCK_MAX_TARGETS = 3;
 export const BABY_OIL_ROUNDS = 2;
+export const DIDDY_PARTY_TURNS = 2;
 export const BABY_OIL_TOWER_INNER_HALF = 1.8;
 export const HEAVENLY_BLOCK_TURNS = 10;
 export const RAPTURE_RISE_DURATION_MS = 2_200;
@@ -851,6 +879,7 @@ export const KARATE_SMASH_IMPACT_MS = 1_500;
 export const KARATE_SMASH_FLIGHT_MS = 650;
 export const KARATE_SMASH_KO_MS = 1_550;
 export const LAW_AND_ORDER_DURATION_MS = 2_200;
+export const PERFECT_ALIGNMENT_DURATION_MS = 2_600;
 export const MIRAGE_HELL_MIST_DURATION_MS = 3_000;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
@@ -869,7 +898,11 @@ export function getActiveBlockingAbilityLabel(
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;
   if (state.karateSmash && state.status === 'PLAYING') return POWER_UP_META.KARATE_FLICK.name;
-  if (state.lawAndOrder) return POWER_UP_META.LAW_AND_ORDER.name;
+  if (state.lawAndOrder) {
+    return state.lawAndOrder.isPerfectAlignment
+      ? POWER_UP_META.PERFECT_ALIGNMENT.name
+      : POWER_UP_META.LAW_AND_ORDER.name;
+  }
   if (state.pigeonLanding) return POWER_UP_META.PIGEON_LANDING.name;
   if (state.burningBlock || state.activeTurnBurningHand) {
     return POWER_UP_META.BURNING_HAND.name;
@@ -1013,26 +1046,95 @@ export function computeLawAndOrderAlignment(
   return moves;
 }
 
-/** Applies completed Law & Order moves directly onto a BlockState array. */
+/**
+ * Computes Perfect Alignment (SUPER Law & Order):
+ * Aligns every existing non-removed block cleanly into its layer grid AND generates brand-new
+ * solid blocks for every empty (layer, slot) gap from layer 0 up through the current highestLayer,
+ * producing a complete, perfectly straight tower at the exact same layer height.
+ */
+export function computePerfectAlignment(
+  blocks: readonly BlockState[],
+  liveTransforms?: ReadonlyMap<number, { position: Vec3; quaternion: Quat }>
+): { moves: LawAndOrderMove[]; spawnBlocks: BlockState[]; layerCount: number } {
+  const moves = computeLawAndOrderAlignment(blocks, liveTransforms);
+  const occupiedSlots = new Set<string>();
+  let highestLayer = 0;
+  for (const m of moves) {
+    occupiedSlots.add(`${m.toLayer}:${m.toSlot}`);
+    if (m.toLayer > highestLayer) highestLayer = m.toLayer;
+  }
+  let maxId = -1;
+  for (const b of blocks) {
+    if (b.id > maxId) maxId = b.id;
+  }
+  let nextId = maxId + 1;
+  const spawnBlocks: BlockState[] = [];
+  for (let layer = 0; layer <= highestLayer; layer++) {
+    const quat = getLayerQuaternion(layer);
+    for (let slot = 0; slot < 3; slot++) {
+      if (occupiedSlots.has(`${layer}:${slot}`)) continue;
+      spawnBlocks.push({
+        id: nextId++,
+        layer,
+        slot,
+        position: getSlotPosition(layer, slot),
+        quaternion: [...quat],
+        isRemoved: false,
+        hasMysteryPowerUp: false,
+        effect: null,
+        burnTurnsRemaining: null,
+        heavenlyTurnsRemaining: null,
+        babyOilTurnsRemaining: null,
+        babyOilZones: null,
+        infernoTurnsRemaining: null,
+        isHeavy: false,
+        isTungsten: false,
+        isGlued: false,
+        gluedToBlockIds: [],
+        isBouncy: false,
+        isPooped: false,
+      });
+    }
+  }
+  return { moves, spawnBlocks, layerCount: highestLayer + 1 };
+}
+
+/** Applies completed Law & Order / Perfect Alignment moves (and optional gap-fill spawnBlocks) onto a BlockState array. */
 export function applyLawAndOrderMovesToBlocks(
   blocks: readonly BlockState[],
-  moves: readonly LawAndOrderMove[]
+  moves: readonly LawAndOrderMove[],
+  spawnBlocks?: readonly BlockState[]
 ): BlockState[] {
   const moveMap = new Map<number, LawAndOrderMove>();
   for (const m of moves) {
     moveMap.set(m.blockId, m);
   }
-  return blocks.map((b) => {
+  const existingIds = new Set<number>();
+  const aligned: BlockState[] = blocks.map((b) => {
+    existingIds.add(b.id);
     const m = moveMap.get(b.id);
     if (!m || b.isRemoved) return b;
     return {
       ...b,
       layer: m.toLayer,
       slot: m.toSlot,
-      position: [...m.toPos],
-      quaternion: [...m.toQuat],
+      position: [...m.toPos] as Vec3,
+      quaternion: [...m.toQuat] as Quat,
     };
   });
+  if (spawnBlocks && spawnBlocks.length > 0) {
+    for (const sb of spawnBlocks) {
+      if (!existingIds.has(sb.id)) {
+        aligned.push({
+          ...sb,
+          position: [...sb.position] as Vec3,
+          quaternion: [...sb.quaternion] as Quat,
+        });
+        existingIds.add(sb.id);
+      }
+    }
+  }
+  return aligned;
 }
 
 export function seedMysteryPowerUpBlocks(
@@ -1319,6 +1421,27 @@ export function coatTopLayerWithBabyOil(
       }
     }
     return b;
+  });
+}
+
+/**
+ * Coats the ENTIRE tower (every non-removed, non-heavenly block) in Baby Oil for `durationTurns`
+ * (used by Diddy Party, the Super version of Baby Oil).
+ */
+export function coatWholeTowerWithBabyOil(
+  blocks: BlockState[],
+  durationTurns: number,
+  excludeBlockId?: number | null
+): BlockState[] {
+  if (durationTurns <= 0) return blocks;
+  return blocks.map((b) => {
+    if (b.isRemoved || b.id === excludeBlockId) return b;
+    if ((b.heavenlyTurnsRemaining ?? 0) > 0) return b;
+    return {
+      ...b,
+      babyOilTurnsRemaining: Math.max(b.babyOilTurnsRemaining ?? 0, durationTurns),
+      babyOilZones: null,
+    };
   });
 }
 

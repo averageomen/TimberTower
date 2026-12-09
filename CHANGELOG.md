@@ -1,5 +1,17 @@
 # Timber Stack Changelog
 
+## v1.0.42
+### Two New Super Power-Ups ("Diddy Party" & "Perfect Alignment") & 1:3 Super Chance
+- **🪩 New Super Power-Up — Diddy Party (`BABY_OIL` → `DIDDY_PARTY`)**:
+  - Inherits Baby Oil's opponent-turn-only activation and drenches **every block in the entire tower** in slippery purple oil for **2 turns**.
+  - Features a larger royal-purple & gold oil bottle, persistent neon purple/gold halo rings & cascading oil rain across the full tower height, glossy wet purple sheen on oiled blocks, purple HUD badge, and custom Super icon.
+- **✨ New Super Power-Up — Perfect Alignment (`LAW_AND_ORDER` → `PERFECT_ALIGNMENT`)**:
+  - Inherits Law & Order's pre-pull activation; straightens every block in the tower back into perfect grid alignment while keeping the exact same layer height (e.g. a 29-layer tower stays 29 layers tall).
+  - Simultaneously **fills every empty gap across all layers (`0..highestLayer`)** with brand-new solid blocks (clearing any Mirage Blocks so nothing overlaps), leaving a complete, perfectly stacked taller tower.
+  - Features a royal-purple & gold holographic laser cage, double-ring golden scales of justice, amethyst holographic gap-fill blocks materializing layer-by-layer as the scanner sweeps upward, and custom Super icon.
+- **★ Increased Super Power-Up Chance (`1:5` → `1:3`)**:
+  - Raised the default Super Power-Up upgrade chance from **20% (1:5)** to **~33% (1:3)** across Standard, Elimination, Super Stack, and Custom Mode (slider step updated to `1%`).
+
 ## v1.0.41
 ### Direct 3D Row Call Targeting, Post-Divine Intervention Rollback Fix & 1:5 Super Chance
 - **🎯 Direct 3D Tower Row Selection for Row Call**:

@@ -18,13 +18,16 @@ import {
   clearAllPowerUpsOnBlocks,
   cloneBlocks,
   coatTopLayerWithBabyOil,
+  coatWholeTowerWithBabyOil,
   CompactBlockTuple,
   computeLawAndOrderAlignment,
+  computePerfectAlignment,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
   CustomGameConfig,
   DEFAULT_POWER_UP_SPAWN_RATE,
+  DIDDY_PARTY_TURNS,
   DISCO_FEVER_DURATION_MS,
   DramaticBannerState,
   findEmptyGapSlot,
@@ -55,6 +58,7 @@ import {
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   MIRAGE_HELL_MIST_DURATION_MS,
+  PERFECT_ALIGNMENT_DURATION_MS,
   pickDivineReplacementSlot,
   pickRandomPowerUp,
   Player,
@@ -2287,7 +2291,7 @@ class SupabaseRoomController {
       nextState.presetMode === 'BOUNCE_HOUSE'
         ? 'Bounce House started! Every dropped block turns into a bouncy block!'
         : nextState.presetMode === 'SUPER_STACK'
-          ? 'Super Stack started! Only abilities with Super forms are enabled (1:5 Super chance)!'
+          ? 'Super Stack started! Only abilities with Super forms are enabled (1:3 Super chance)!'
           : nextState.rulesMode === 'ELIMINATION'
             ? 'Elimination Tower started! Last builder standing wins!'
             : 'Match started! Pull any block below the top layer.',
@@ -3427,9 +3431,12 @@ class SupabaseRoomController {
       return;
     }
 
-    if (powerUp === 'BABY_OIL') {
+    if (powerUp === 'BABY_OIL' || powerUp === 'DIDDY_PARTY') {
+      const isDiddyParty = powerUp === 'DIDDY_PARTY';
       if (isMyTurn) {
-        this.callbacks?.onError("Baby Oil can only be used on an opponent's turn!");
+        this.callbacks?.onError(
+          `${POWER_UP_META[powerUp].name} can only be used on an opponent's turn!`
+        );
         return;
       }
       const nextPlayers = this.roomState.players.map((p, idx) =>
@@ -3439,17 +3446,31 @@ class SupabaseRoomController {
         1,
         this.roomState.players.filter((p) => !p.eliminated && p.connected).length
       );
-      const durationTurns = aliveCount * BABY_OIL_ROUNDS;
-      const oiledBlocks = coatTopLayerWithBabyOil(
-        this.roomState.blocks,
-        durationTurns,
-        this.roomState.pieceOnHandBlockId
-      );
-      const oiledStable = coatTopLayerWithBabyOil(
-        this.roomState.lastStableBlocks,
-        durationTurns,
-        this.roomState.pieceOnHandBlockId
-      );
+      const durationTurns = isDiddyParty
+        ? DIDDY_PARTY_TURNS
+        : aliveCount * BABY_OIL_ROUNDS;
+      const oiledBlocks = isDiddyParty
+        ? coatWholeTowerWithBabyOil(
+            this.roomState.blocks,
+            durationTurns,
+            this.roomState.pieceOnHandBlockId
+          )
+        : coatTopLayerWithBabyOil(
+            this.roomState.blocks,
+            durationTurns,
+            this.roomState.pieceOnHandBlockId
+          );
+      const oiledStable = isDiddyParty
+        ? coatWholeTowerWithBabyOil(
+            this.roomState.lastStableBlocks,
+            durationTurns,
+            this.roomState.pieceOnHandBlockId
+          )
+        : coatTopLayerWithBabyOil(
+            this.roomState.lastStableBlocks,
+            durationTurns,
+            this.roomState.pieceOnHandBlockId
+          );
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
@@ -3460,18 +3481,21 @@ class SupabaseRoomController {
           spawnedAt: this.getServerNow(),
           triggeredBy: me.name,
           turnsRemaining: durationTurns,
-          roundsTotal: BABY_OIL_ROUNDS,
+          roundsTotal: isDiddyParty ? DIDDY_PARTY_TURNS : BABY_OIL_ROUNDS,
+          ...(isDiddyParty ? { isDiddyParty: true } : {}),
         },
         abilityNotice: makeNotice(
-          'BABY_OIL',
+          powerUp,
           me.name,
-          `Coated the top of the tower in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds!`
+          isDiddyParty
+            ? `DIDDY PARTY! Drenched the ENTIRE tower in slippery purple oil for ${DIDDY_PARTY_TURNS} turns!`
+            : `Coated the top of the tower in slippery Baby Oil for ${BABY_OIL_ROUNDS} rounds!`
         ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('BABY_OIL', true);
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -4248,34 +4272,53 @@ class SupabaseRoomController {
       return;
     }
 
-    if (powerUp === 'LAW_AND_ORDER') {
+    if (powerUp === 'LAW_AND_ORDER' || powerUp === 'PERFECT_ALIGNMENT') {
+      const isPerfect = powerUp === 'PERFECT_ALIGNMENT';
       if (this.roomState.activeBlockId !== null) {
-        this.callbacks?.onError('Law & Order can only be used before pulling a block.');
+        this.callbacks?.onError(
+          `${POWER_UP_META[powerUp].name} can only be used before pulling a block.`
+        );
         return;
       }
       const serverNow = this.getServerNow();
-      const moves = computeLawAndOrderAlignment(this.roomState.blocks);
+      const perfectData = isPerfect
+        ? computePerfectAlignment(this.roomState.blocks)
+        : null;
+      const moves = perfectData
+        ? perfectData.moves
+        : computeLawAndOrderAlignment(this.roomState.blocks);
       const nextState: RoomState = {
         ...this.roomState,
         players: nextPlayers,
         shimWedges: [],
+        ...(isPerfect ? { mirageBlock: null, mirageBlocks: [] } : {}),
         lawAndOrder: {
           id: Date.now() + Math.floor(Math.random() * 1000),
           startedAt: serverNow,
-          durationMs: LAW_AND_ORDER_DURATION_MS,
+          durationMs: isPerfect
+            ? PERFECT_ALIGNMENT_DURATION_MS
+            : LAW_AND_ORDER_DURATION_MS,
           triggeredByName: active.name,
           moves,
+          ...(isPerfect
+            ? {
+                isPerfectAlignment: true,
+                spawnBlocks: perfectData?.spawnBlocks ?? [],
+              }
+            : {}),
         },
         abilityNotice: makeNotice(
-          'LAW_AND_ORDER',
+          powerUp,
           active.name,
-          'Holographically realigning every block in the tower flush into its layer!'
+          isPerfect
+            ? `PERFECT ALIGNMENT! Rebuilding all ${perfectData?.layerCount ?? 18} layers & filling ${perfectData?.spawnBlocks.length ?? 0} empty gap${(perfectData?.spawnBlocks.length ?? 0) === 1 ? '' : 's'} with solid blocks!`
+            : 'Holographically realigning every block in the tower flush into its layer!'
         ),
         lastEliminatedPlayerId: null,
         lastEliminatedAt: null,
       };
       await this.commitAndBroadcastState(nextState);
-      soundEngine.playAbility('LAW_AND_ORDER', true);
+      soundEngine.playAbility(powerUp, true);
       return;
     }
 
@@ -4593,14 +4636,17 @@ class SupabaseRoomController {
     const active = this.roomState.players[this.roomState.currentTurnIndex];
     if (active?.id !== this.clientId) return;
 
+    const isPerfect = Boolean(this.roomState.lawAndOrder.isPerfectAlignment);
     const aligned = applyLawAndOrderMovesToBlocks(
       this.roomState.blocks,
-      this.roomState.lawAndOrder.moves
+      this.roomState.lawAndOrder.moves,
+      this.roomState.lawAndOrder.spawnBlocks
     );
     const nextState: RoomState = {
       ...this.roomState,
       lawAndOrder: null,
       shimWedges: [],
+      ...(isPerfect ? { mirageBlock: null, mirageBlocks: [] } : {}),
       blocks: cloneBlocks(aligned),
       lastStableBlocks: cloneBlocks(aligned),
     };

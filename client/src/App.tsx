@@ -22,6 +22,7 @@ import {
   cloneBlocks,
   CompactBlockTuple,
   computeLawAndOrderAlignment,
+  computePerfectAlignment,
   CoopPlaceRequestPayload,
   createDefaultCustomConfig,
   createInitialBlocks,
@@ -58,6 +59,7 @@ import {
   LOOSEST_PING_DURATION_MS,
   maybeSpawnMysteryBlock,
   MIRAGE_HELL_MIST_DURATION_MS,
+  PERFECT_ALIGNMENT_DURATION_MS,
   pickDivineReplacementSlot,
   pickRandomPowerUp,
   POWER_UP_META,
@@ -916,7 +918,7 @@ export default function App() {
             : presetMode === 'BOUNCE_HOUSE'
               ? `🏰 Bounce House started with ${playerNames.join(', ')}! Every dropped block turns into a bouncy block!`
               : presetMode === 'SUPER_STACK'
-                ? `⚡ Super Stack started with ${playerNames.join(', ')}! Only abilities with Super forms are enabled (1:5 Super chance)!`
+                ? `⚡ Super Stack started with ${playerNames.join(', ')}! Only abilities with Super forms are enabled (1:3 Super chance)!`
                 : rulesMode === 'ELIMINATION'
                   ? `${modeLabel} (Elimination Tower) started with ${playerNames.join(', ')}!`
                   : `${modeLabel} started with ${playerNames.join(', ')}!`,
@@ -2249,38 +2251,61 @@ export default function App() {
           return;
         }
 
-        if (powerUp === 'LAW_AND_ORDER') {
+        if (powerUp === 'LAW_AND_ORDER' || powerUp === 'PERFECT_ALIGNMENT') {
           if (localRoomState.activeBlockId !== null) return;
+          const isPerfect = powerUp === 'PERFECT_ALIGNMENT';
           const now = Date.now();
+          const precomputed = isPerfect
+            ? computePerfectAlignment(
+                localRoomState.blocks,
+                latestLocalSimTransformsRef.current
+              )
+            : null;
           const notice = makeNotice(
-            'LAW_AND_ORDER',
-            'DUN-DUN! Holographically realigning every block in the tower!'
+            powerUp,
+            isPerfect
+              ? `PERFECT ALIGNMENT! Rebuilding all ${precomputed?.layerCount ?? 18} layers & filling ${precomputed?.spawnBlocks.length ?? 0} gap${(precomputed?.spawnBlocks.length ?? 0) === 1 ? '' : 's'} with new blocks!`
+              : 'DUN-DUN! Holographically realigning every block in the tower!'
           );
           setLocalRoomState((prev) => {
             if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
-            const moves = computeLawAndOrderAlignment(
-              prev.blocks,
-              latestLocalSimTransformsRef.current
-            );
+            const perfectData = isPerfect
+              ? computePerfectAlignment(prev.blocks, latestLocalSimTransformsRef.current)
+              : null;
+            const moves = perfectData
+              ? perfectData.moves
+              : computeLawAndOrderAlignment(
+                  prev.blocks,
+                  latestLocalSimTransformsRef.current
+                );
             return {
               ...prev,
               players: prev.players.map((p, idx) =>
                 idx === prev.currentTurnIndex ? { ...p, powerUp: null } : p
               ),
               shimWedges: [],
+              ...(isPerfect ? { mirageBlock: null, mirageBlocks: [] } : {}),
               lawAndOrder: {
                 id: now + Math.floor(Math.random() * 1000),
                 startedAt: now,
-                durationMs: LAW_AND_ORDER_DURATION_MS,
+                durationMs: isPerfect
+                  ? PERFECT_ALIGNMENT_DURATION_MS
+                  : LAW_AND_ORDER_DURATION_MS,
                 triggeredByName: actorName,
                 moves,
+                ...(isPerfect
+                  ? {
+                      isPerfectAlignment: true,
+                      spawnBlocks: perfectData?.spawnBlocks ?? [],
+                    }
+                  : {}),
               },
               abilityNotice: notice,
               lastEliminatedPlayerId: null,
               lastEliminatedAt: null,
             };
           });
-          soundEngine.playAbility('LAW_AND_ORDER', false);
+          soundEngine.playAbility(powerUp, false);
           return;
         }
 
@@ -2478,7 +2503,7 @@ export default function App() {
           return;
         }
 
-        if (powerUp === 'BABY_OIL') {
+        if (powerUp === 'BABY_OIL' || powerUp === 'DIDDY_PARTY') {
           return;
         }
 
@@ -3036,7 +3061,12 @@ export default function App() {
     if (mode === 'LOCAL') {
       setLocalRoomState((prev) => {
         if (!prev || prev.status !== 'PLAYING' || !prev.lawAndOrder) return prev;
-        const aligned = applyLawAndOrderMovesToBlocks(prev.blocks, prev.lawAndOrder.moves);
+        const isPerfect = Boolean(prev.lawAndOrder.isPerfectAlignment);
+        const aligned = applyLawAndOrderMovesToBlocks(
+          prev.blocks,
+          prev.lawAndOrder.moves,
+          prev.lawAndOrder.spawnBlocks
+        );
         latestLocalSimTransformsRef.current.clear();
         for (const b of aligned) {
           if (!b.isRemoved) {
@@ -3050,6 +3080,7 @@ export default function App() {
           ...prev,
           lawAndOrder: null,
           shimWedges: [],
+          ...(isPerfect ? { mirageBlock: null, mirageBlocks: [] } : {}),
           blocks: cloneBlocks(aligned),
           lastStableBlocks: cloneBlocks(aligned),
         };
@@ -3891,13 +3922,13 @@ export default function App() {
               pw === 'DIVINE_PROTECTION' ||
               pw === 'SMITE' ||
               pw === 'SUPER_SMITE' ||
-              (pw === 'BABY_OIL' && mode === 'ONLINE' && !isMyTurn);
+              ((pw === 'BABY_OIL' || pw === 'DIDDY_PARTY') && mode === 'ONLINE' && !isMyTurn);
             if (!isMyTurn && !canUseOffTurn) {
               setPowerUpTargeting(null);
               setSelectedIceBlockIds([]);
               return;
             }
-            if (pw === 'BABY_OIL' && (isMyTurn || mode !== 'ONLINE')) {
+            if ((pw === 'BABY_OIL' || pw === 'DIDDY_PARTY') && (isMyTurn || mode !== 'ONLINE')) {
               setPowerUpTargeting(null);
               setSelectedIceBlockIds([]);
               return;
@@ -3911,6 +3942,7 @@ export default function App() {
                 pw === 'PIECE_ON_HAND' ||
                 pw === 'THE_RAPTURE' ||
                 pw === 'LAW_AND_ORDER' ||
+                pw === 'PERFECT_ALIGNMENT' ||
                 ((pw === 'DIVINE_INTERVENTION' || pw === 'DIVINE_PROTECTION') && isMyTurn)) &&
               effectiveActiveBlockId !== null
             ) {

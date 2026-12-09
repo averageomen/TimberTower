@@ -342,6 +342,8 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   ROW_CALL: { key: 'meme_zone_call', volume: 0.68, maxDur: 2.6 },
   DIVINE_PROTECTION: { key: 'meme_divine_intervention', volume: 0.84, maxDur: 3.4 },
   INFERNO: { key: 'meme_inferno_burn', volume: 0.88, maxDur: 2.4 },
+  DIDDY_PARTY: { key: 'meme_baby_oil', volume: 0.84, maxDur: 3.8 },
+  PERFECT_ALIGNMENT: { key: 'meme_law_and_order', volume: 0.92, maxDur: 2.8 },
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {

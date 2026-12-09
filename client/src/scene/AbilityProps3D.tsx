@@ -317,10 +317,13 @@ export function BabyOilEffect3D({
   puddle: BabyOilPuddleState;
   towerTopY: number;
 }) {
+  const isDiddyParty = Boolean(puddle.isDiddyParty);
   const bottleGroupRef = useRef<THREE.Group>(null);
   const bottleBodyRef = useRef<THREE.Group>(null);
   const streamRef = useRef<THREE.Mesh>(null);
   const dropletsGroupRef = useRef<THREE.Group>(null);
+  const partyRingsRef = useRef<THREE.Group>(null);
+  const partyRainRef = useRef<THREE.Group>(null);
   const spawnedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(puddle.id);
 
@@ -339,6 +342,18 @@ export function BabyOilEffect3D({
         spread: 0.1 + (i % 4) * 0.065,
         speed: 1.55 + (i % 3) * 0.25,
         size: 0.07 + (i % 3) * 0.025,
+      })),
+    []
+  );
+
+  const partyRainSeeds = useMemo(
+    () =>
+      Array.from({ length: 24 }, (_, i) => ({
+        phase: (i / 24) * 1.0,
+        angle: (i * 2.39996) % (Math.PI * 2),
+        radius: 2.25 + (i % 5) * 0.18,
+        speed: 0.42 + (i % 4) * 0.12,
+        size: 0.075 + (i % 3) * 0.025,
       })),
     []
   );
@@ -375,8 +390,13 @@ export function BabyOilEffect3D({
           Math.PI * 0.92 + Math.sin(squirtT * 9) * 0.08
         );
         if (bottleBodyRef.current) {
+          const baseScale = isDiddyParty ? 1.28 : 1;
           const squeeze = 1 - Math.abs(Math.sin(squirtT * 9)) * 0.16;
-          bottleBodyRef.current.scale.set(squeeze, 1 + (1 - squeeze) * 0.45, squeeze);
+          bottleBodyRef.current.scale.set(
+            squeeze * baseScale,
+            (1 + (1 - squeeze) * 0.45) * baseScale,
+            squeeze * baseScale
+          );
         }
       } else if (ageSec < 3.1) {
         bottleGroupRef.current.visible = true;
@@ -389,7 +409,8 @@ export function BabyOilEffect3D({
         );
         bottleGroupRef.current.rotation.set(0, outFrac * 3.5, Math.PI * 0.92 * (1 - outFrac));
         if (bottleBodyRef.current) {
-          bottleBodyRef.current.scale.set(1, 1, 1);
+          const baseScale = isDiddyParty ? 1.28 : 1;
+          bottleBodyRef.current.scale.set(baseScale, baseScale, baseScale);
         }
       } else {
         bottleGroupRef.current.visible = false;
@@ -401,7 +422,7 @@ export function BabyOilEffect3D({
     if (streamRef.current) {
       streamRef.current.visible = isSquirting;
       if (isSquirting) {
-        const pulse = 0.85 + Math.sin(t * 28) * 0.28;
+        const pulse = (0.85 + Math.sin(t * 28) * 0.28) * (isDiddyParty ? 1.6 : 1);
         streamRef.current.position.set(0.18, towerTopY + 1.45, 0.08);
         streamRef.current.scale.set(pulse, 1, pulse);
       }
@@ -414,16 +435,45 @@ export function BabyOilEffect3D({
           if (!seed) return;
           const cycle = ((ageSec - 0.72) * seed.speed + seed.phase) % 1;
           const y = towerTopY + 2.65 * (1 - cycle) + 0.06;
-          const r = seed.spread * (0.35 + cycle * 2.1);
+          const r = seed.spread * (0.35 + cycle * (isDiddyParty ? 3.2 : 2.1));
           child.position.set(
             0.18 + Math.cos(seed.angle + t * 2.2) * r,
             y,
             0.08 + Math.sin(seed.angle + t * 2.2) * r
           );
           const stretch = 1 + cycle * 0.65;
-          child.scale.set(seed.size, seed.size * stretch, seed.size);
+          const sz = seed.size * (isDiddyParty ? 1.35 : 1);
+          child.scale.set(sz, sz * stretch, sz);
         });
       }
+    }
+
+    // Persistent full-tower Diddy Party neon rings & cascading purple-gold oil rain
+    if (isDiddyParty && partyRingsRef.current) {
+      const h = Math.max(4, towerTopY + 0.5);
+      partyRingsRef.current.children.forEach((child, idx) => {
+        const frac = ((t * 0.22 + idx / 3) % 1);
+        child.position.y = 0.25 + frac * (h - 0.25);
+        child.rotation.z = t * (idx % 2 === 0 ? 1.1 : -1.1);
+        const pulse = 1 + Math.sin(t * 4.5 + idx * 2) * 0.05;
+        child.scale.set(pulse, pulse, 1);
+      });
+    }
+    if (isDiddyParty && partyRainRef.current) {
+      const h = Math.max(4, towerTopY + 1.2);
+      partyRainRef.current.children.forEach((child, idx) => {
+        const seed = partyRainSeeds[idx];
+        if (!seed) return;
+        const frac = (t * seed.speed + seed.phase) % 1;
+        const y = h * (1 - frac);
+        const angle = seed.angle + t * 0.35;
+        child.position.set(
+          Math.cos(angle) * seed.radius,
+          y,
+          Math.sin(angle) * seed.radius
+        );
+        child.scale.set(seed.size, seed.size * 2.2, seed.size);
+      });
     }
   });
 
@@ -432,15 +482,15 @@ export function BabyOilEffect3D({
       {/* Descending & Squirting Baby Oil Bottle */}
       <group ref={bottleGroupRef} position={[1.4, towerTopY + 10.5, -1.2]}>
         <group ref={bottleBodyRef}>
-          {/* Main clear-white oil bottle body */}
+          {/* Main oil bottle body */}
           <mesh position={[0, 0, 0]} scale={[1.15, 1, 0.68]} castShadow raycast={() => null}>
             <cylinderGeometry args={[0.42, 0.46, 1.45, 22]} />
             <meshStandardMaterial
-              color="#fffbeb"
-              emissive="#fef08a"
-              emissiveIntensity={0.22}
+              color={isDiddyParty ? '#d8b4fe' : '#fffbeb'}
+              emissive={isDiddyParty ? '#9333ea' : '#fef08a'}
+              emissiveIntensity={isDiddyParty ? 0.52 : 0.22}
               roughness={0.08}
-              metalness={0.12}
+              metalness={isDiddyParty ? 0.35 : 0.12}
               transparent
               opacity={0.92}
             />
@@ -449,56 +499,59 @@ export function BabyOilEffect3D({
           <mesh position={[0, 0.72, 0]} scale={[1.15, 0.55, 0.68]} raycast={() => null}>
             <sphereGeometry args={[0.42, 18, 12]} />
             <meshStandardMaterial
-              color="#fffbeb"
+              color={isDiddyParty ? '#d8b4fe' : '#fffbeb'}
+              emissive={isDiddyParty ? '#7e22ce' : '#000000'}
+              emissiveIntensity={isDiddyParty ? 0.35 : 0}
               roughness={0.08}
-              metalness={0.12}
+              metalness={isDiddyParty ? 0.35 : 0.12}
               transparent
               opacity={0.92}
             />
           </mesh>
-          {/* Pink Baby Oil label band */}
+          {/* Label band */}
           <mesh position={[0, -0.04, 0]} scale={[1.18, 1, 0.71]} raycast={() => null}>
             <cylinderGeometry args={[0.425, 0.445, 0.72, 22]} />
             <meshStandardMaterial
-              color="#f472b6"
-              emissive="#db2777"
-              emissiveIntensity={0.25}
-              roughness={0.35}
+              color={isDiddyParty ? '#c026d3' : '#f472b6'}
+              emissive={isDiddyParty ? '#a855f7' : '#db2777'}
+              emissiveIntensity={isDiddyParty ? 0.65 : 0.25}
+              roughness={0.3}
             />
           </mesh>
           {/* Bottle neck */}
           <mesh position={[0, 0.96, 0]} raycast={() => null}>
             <cylinderGeometry args={[0.17, 0.21, 0.26, 16]} />
-            <meshStandardMaterial color="#fde68a" roughness={0.12} />
+            <meshStandardMaterial color={isDiddyParty ? '#facc15' : '#fde68a'} roughness={0.12} />
           </mesh>
-          {/* Hot-pink flip cap + squirt nozzle */}
+          {/* Flip cap + squirt nozzle */}
           <mesh position={[0, 1.18, 0]} raycast={() => null}>
             <cylinderGeometry args={[0.2, 0.2, 0.26, 16]} />
             <meshStandardMaterial
-              color="#ec4899"
-              emissive="#be185d"
-              emissiveIntensity={0.2}
-              roughness={0.28}
+              color={isDiddyParty ? '#facc15' : '#ec4899'}
+              emissive={isDiddyParty ? '#d97706' : '#be185d'}
+              emissiveIntensity={isDiddyParty ? 0.45 : 0.2}
+              roughness={0.22}
+              metalness={isDiddyParty ? 0.55 : 0.1}
             />
           </mesh>
           <mesh position={[0, 1.36, 0]} raycast={() => null}>
             <cylinderGeometry args={[0.055, 0.085, 0.16, 12]} />
-            <meshStandardMaterial color="#f9a8d4" roughness={0.2} />
+            <meshStandardMaterial color={isDiddyParty ? '#fde047' : '#f9a8d4'} roughness={0.2} />
           </mesh>
         </group>
       </group>
 
-      {/* Squirting golden-clear oil stream */}
+      {/* Squirting oil stream */}
       <mesh ref={streamRef} visible={false} raycast={() => null}>
         <cylinderGeometry args={[0.06, 0.13, 2.75, 14]} />
         <meshStandardMaterial
-          color="#fef9c3"
-          emissive="#fde047"
-          emissiveIntensity={0.45}
+          color={isDiddyParty ? '#f0abfc' : '#fef9c3'}
+          emissive={isDiddyParty ? '#c026d3' : '#fde047'}
+          emissiveIntensity={isDiddyParty ? 0.72 : 0.45}
           roughness={0.04}
           metalness={0.25}
           transparent
-          opacity={0.82}
+          opacity={0.85}
         />
       </mesh>
 
@@ -508,17 +561,60 @@ export function BabyOilEffect3D({
           <mesh key={idx} raycast={() => null}>
             <sphereGeometry args={[1, 10, 8]} />
             <meshStandardMaterial
-              color="#fef08a"
-              emissive="#facc15"
-              emissiveIntensity={0.4}
+              color={isDiddyParty ? '#e879f9' : '#fef08a'}
+              emissive={isDiddyParty ? '#a855f7' : '#facc15'}
+              emissiveIntensity={isDiddyParty ? 0.65 : 0.4}
               roughness={0.04}
-              metalness={0.2}
+              metalness={0.25}
               transparent
               opacity={0.88}
             />
           </mesh>
         ))}
       </group>
+
+      {/* Diddy Party (SUPER) full-tower purple oil aura rings, oil rain & shimmer */}
+      {isDiddyParty && (
+        <>
+          <group ref={partyRingsRef}>
+            {[0, 1, 2].map((idx) => (
+              <mesh key={idx} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+                <torusGeometry args={[2.75, 0.045, 10, 40]} />
+                <meshBasicMaterial
+                  color={idx === 1 ? '#fde047' : '#e879f9'}
+                  transparent
+                  opacity={0.48}
+                  depthWrite={false}
+                />
+              </mesh>
+            ))}
+          </group>
+          <group ref={partyRainRef}>
+            {partyRainSeeds.map((_, idx) => (
+              <mesh key={idx} raycast={() => null}>
+                <sphereGeometry args={[1, 8, 8]} />
+                <meshStandardMaterial
+                  color={idx % 3 === 0 ? '#fde047' : '#e879f9'}
+                  emissive={idx % 3 === 0 ? '#eab308' : '#a855f7'}
+                  emissiveIntensity={0.65}
+                  roughness={0.05}
+                  metalness={0.35}
+                  transparent
+                  opacity={0.8}
+                />
+              </mesh>
+            ))}
+          </group>
+          <Sparkles
+            count={46}
+            scale={[5.6, Math.max(5, towerTopY + 1.2), 5.6]}
+            position={[0, Math.max(2.5, towerTopY * 0.5), 0]}
+            size={3.0}
+            speed={0.85}
+            color="#e879f9"
+          />
+        </>
+      )}
     </group>
   );
 }
@@ -1544,6 +1640,8 @@ export function LawAndOrderEffect3D({
   lawAndOrder: LawAndOrderState;
   towerTopY: number;
 }) {
+  const isPerfect = Boolean(lawAndOrder.isPerfectAlignment);
+  const spawnBlocks = lawAndOrder.spawnBlocks ?? [];
   const startedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(lawAndOrder.id);
 
@@ -1553,6 +1651,18 @@ export function LawAndOrderEffect3D({
   const cageMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const lockFlashRef = useRef<THREE.Mesh>(null);
   const scanLightRef = useRef<THREE.PointLight>(null);
+  const spawnBlocksGroupRef = useRef<THREE.Group>(null);
+
+  const maxLayerForSpawn = useMemo(() => {
+    let m = 1;
+    for (const mv of lawAndOrder.moves) {
+      if (mv.toLayer > m) m = mv.toLayer;
+    }
+    for (const sb of spawnBlocks) {
+      if (sb.layer > m) m = sb.layer;
+    }
+    return m;
+  }, [lawAndOrder.moves, spawnBlocks]);
 
   const cageHeight = Math.max(4, towerTopY + 0.65);
   const cageHalf = 2.38;
@@ -1592,7 +1702,7 @@ export function LawAndOrderEffect3D({
     }
     if (scanLightRef.current) {
       scanLightRef.current.position.y = scanY + 0.25;
-      scanLightRef.current.intensity = 28 * env;
+      scanLightRef.current.intensity = (isPerfect ? 36 : 28) * env;
     }
     if (cageMatRef.current) {
       cageMatRef.current.opacity = (0.28 + Math.sin(t * 14) * 0.07) * env;
@@ -1600,7 +1710,7 @@ export function LawAndOrderEffect3D({
     if (scalesRef.current) {
       scalesRef.current.position.y = cageHeight + 1.65 + Math.sin(t * 3.5) * 0.14;
       scalesRef.current.rotation.y = t * 1.15;
-      const scaleS = 0.85 + 0.15 * Math.min(1, u * 5);
+      const scaleS = (isPerfect ? 1.12 : 1) * (0.85 + 0.15 * Math.min(1, u * 5));
       scalesRef.current.scale.set(scaleS, scaleS, scaleS);
     }
     if (lockFlashRef.current) {
@@ -1613,16 +1723,47 @@ export function LawAndOrderEffect3D({
         (lockFlashRef.current.material as THREE.MeshBasicMaterial).opacity = 0.65 * (1 - lu);
       }
     }
+    if (isPerfect && spawnBlocksGroupRef.current) {
+      spawnBlocksGroupRef.current.children.forEach((child, idx) => {
+        const sb = spawnBlocks[idx];
+        if (!sb) return;
+        const layerFrac = sb.layer / maxLayerForSpawn;
+        const appearStart = layerFrac * 0.58;
+        const appearEnd = Math.min(0.86, appearStart + 0.16);
+        const localT = THREE.MathUtils.clamp(
+          (u - appearStart) / Math.max(0.01, appearEnd - appearStart),
+          0,
+          1
+        );
+        if (localT <= 0.001) {
+          child.visible = false;
+        } else {
+          child.visible = true;
+          // Crisp pop-in with slight elastic overshoot as the laser scanner materializes each gap block
+          const overshoot =
+            localT < 0.75
+              ? (localT / 0.75) * 1.06
+              : 1.06 - ((localT - 0.75) / 0.25) * 0.06;
+          child.scale.set(overshoot, overshoot, overshoot);
+        }
+      });
+    }
   });
+
+  const primaryColor = isPerfect ? '#c084fc' : '#22d3ee';
+  const pillarColor = isPerfect ? '#e879f9' : '#67e8f9';
+  const baseRingColor = isPerfect ? '#d946ef' : '#38bdf8';
+  const railColor = isPerfect ? '#fdf4ff' : '#ecfeff';
+  const flashColor = isPerfect ? '#e879f9' : '#fde047';
 
   return (
     <group ref={rootRef}>
       <pointLight
         ref={scanLightRef}
         position={[0, 2, 0]}
-        color="#22d3ee"
+        color={primaryColor}
         intensity={24}
-        distance={16}
+        distance={18}
       />
 
       {/* Holographic Blueprint Wireframe Alignment Cage */}
@@ -1630,7 +1771,7 @@ export function LawAndOrderEffect3D({
         <boxGeometry args={[cageHalf * 2, cageHeight, cageHalf * 2]} />
         <meshBasicMaterial
           ref={cageMatRef}
-          color="#22d3ee"
+          color={primaryColor}
           wireframe
           transparent
           opacity={0.3}
@@ -1638,11 +1779,11 @@ export function LawAndOrderEffect3D({
         />
       </mesh>
 
-      {/* 4 Glowing Vertical Cyan Corner Laser Pillars */}
+      {/* 4 Glowing Vertical Corner Laser Pillars */}
       {cornerPositions.map(([cx, cz], idx) => (
         <mesh key={idx} position={[cx, cageHeight / 2, cz]} raycast={() => null}>
-          <cylinderGeometry args={[0.045, 0.045, cageHeight, 8]} />
-          <meshBasicMaterial color="#67e8f9" transparent opacity={0.82} depthWrite={false} />
+          <cylinderGeometry args={[isPerfect ? 0.06 : 0.045, isPerfect ? 0.06 : 0.045, cageHeight, 8]} />
+          <meshBasicMaterial color={pillarColor} transparent opacity={0.86} depthWrite={false} />
         </mesh>
       ))}
 
@@ -1650,9 +1791,9 @@ export function LawAndOrderEffect3D({
       <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
         <ringGeometry args={[2.9, 3.35, 36]} />
         <meshBasicMaterial
-          color="#38bdf8"
+          color={baseRingColor}
           transparent
-          opacity={0.55}
+          opacity={0.58}
           side={THREE.DoubleSide}
           depthWrite={false}
         />
@@ -1663,9 +1804,9 @@ export function LawAndOrderEffect3D({
         <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
           <planeGeometry args={[cageHalf * 2 + 0.35, cageHalf * 2 + 0.35]} />
           <meshBasicMaterial
-            color="#22d3ee"
+            color={primaryColor}
             transparent
-            opacity={0.28}
+            opacity={isPerfect ? 0.34 : 0.28}
             side={THREE.DoubleSide}
             depthWrite={false}
           />
@@ -1673,27 +1814,58 @@ export function LawAndOrderEffect3D({
         {/* Crisp 4-bar glowing laser perimeter frame */}
         <mesh position={[0, 0, cageHalf + 0.16]} raycast={() => null}>
           <boxGeometry args={[cageHalf * 2 + 0.38, 0.055, 0.055]} />
-          <meshBasicMaterial color="#ecfeff" />
+          <meshBasicMaterial color={railColor} />
         </mesh>
         <mesh position={[0, 0, -(cageHalf + 0.16)]} raycast={() => null}>
           <boxGeometry args={[cageHalf * 2 + 0.38, 0.055, 0.055]} />
-          <meshBasicMaterial color="#ecfeff" />
+          <meshBasicMaterial color={railColor} />
         </mesh>
         <mesh position={[cageHalf + 0.16, 0, 0]} raycast={() => null}>
           <boxGeometry args={[0.055, 0.055, cageHalf * 2 + 0.38]} />
-          <meshBasicMaterial color="#ecfeff" />
+          <meshBasicMaterial color={railColor} />
         </mesh>
         <mesh position={[-(cageHalf + 0.16), 0, 0]} raycast={() => null}>
           <boxGeometry args={[0.055, 0.055, cageHalf * 2 + 0.38]} />
-          <meshBasicMaterial color="#ecfeff" />
+          <meshBasicMaterial color={railColor} />
         </mesh>
       </group>
+
+      {/* Perfect Alignment: Holographic Materializing Gap-Fill Blocks */}
+      {isPerfect && spawnBlocks.length > 0 && (
+        <group ref={spawnBlocksGroupRef}>
+          {spawnBlocks.map((sb) => (
+            <group
+              key={sb.id}
+              position={sb.position}
+              quaternion={sb.quaternion}
+              visible={false}
+            >
+              <RoundedBox
+                args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
+                radius={0.04}
+                smoothness={2}
+                raycast={() => null}
+              >
+                <meshStandardMaterial
+                  color="#f0abfc"
+                  emissive="#a855f7"
+                  emissiveIntensity={1.15}
+                  roughness={0.22}
+                  metalness={0.35}
+                  transparent
+                  opacity={0.86}
+                />
+              </RoundedBox>
+            </group>
+          ))}
+        </group>
+      )}
 
       {/* Lock-In Holographic Completion Pulse Shell */}
       <mesh ref={lockFlashRef} position={[0, cageHeight / 2, 0]} visible={false} raycast={() => null}>
         <cylinderGeometry args={[3.15, 3.15, cageHeight, 24, 1, true]} />
         <meshBasicMaterial
-          color="#fde047"
+          color={flashColor}
           transparent
           opacity={0.5}
           side={THREE.DoubleSide}
@@ -1706,8 +1878,14 @@ export function LawAndOrderEffect3D({
         {/* Halo ring */}
         <mesh rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
           <torusGeometry args={[1.65, 0.055, 10, 36]} />
-          <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+          <meshBasicMaterial color={isPerfect ? '#e879f9' : '#fde047'} transparent opacity={0.9} depthWrite={false} />
         </mesh>
+        {isPerfect && (
+          <mesh rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[2.05, 0.045, 10, 40]} />
+            <meshBasicMaterial color="#fde047" transparent opacity={0.8} depthWrite={false} />
+          </mesh>
+        )}
         {/* Center pillar */}
         <mesh position={[0, 0.15, 0]} raycast={() => null}>
           <cylinderGeometry args={[0.06, 0.09, 1.35, 12]} />
@@ -1721,7 +1899,7 @@ export function LawAndOrderEffect3D({
         {/* Left scale pan */}
         <mesh position={[-0.95, 0.32, 0]} raycast={() => null}>
           <cylinderGeometry args={[0.02, 0.02, 0.75, 6]} />
-          <meshBasicMaterial color="#67e8f9" transparent opacity={0.85} />
+          <meshBasicMaterial color={pillarColor} transparent opacity={0.85} />
         </mesh>
         <mesh position={[-0.95, -0.06, 0]} raycast={() => null}>
           <cylinderGeometry args={[0.42, 0.24, 0.12, 16]} />
@@ -1730,7 +1908,7 @@ export function LawAndOrderEffect3D({
         {/* Right scale pan */}
         <mesh position={[0.95, 0.32, 0]} raycast={() => null}>
           <cylinderGeometry args={[0.02, 0.02, 0.75, 6]} />
-          <meshBasicMaterial color="#67e8f9" transparent opacity={0.85} />
+          <meshBasicMaterial color={pillarColor} transparent opacity={0.85} />
         </mesh>
         <mesh position={[0.95, -0.06, 0]} raycast={() => null}>
           <cylinderGeometry args={[0.42, 0.24, 0.12, 16]} />
@@ -1739,12 +1917,12 @@ export function LawAndOrderEffect3D({
       </group>
 
       <Sparkles
-        count={42}
+        count={isPerfect ? 64 : 42}
         scale={[5.4, cageHeight + 1.5, 5.4]}
         position={[0, cageHeight * 0.5 + 0.5, 0]}
-        size={3.0}
+        size={isPerfect ? 3.5 : 3.0}
         speed={1.35}
-        color="#67e8f9"
+        color={pillarColor}
       />
     </group>
   );

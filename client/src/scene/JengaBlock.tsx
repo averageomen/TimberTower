@@ -33,6 +33,9 @@ interface JengaBlockProps {
   isKarateImpactFrozen?: boolean;
   isKarateLaunched?: boolean;
   isLawAndOrderAligning?: boolean;
+  isLawAndOrderSuper?: boolean;
+  isDiddyPartyOiled?: boolean;
+  suppressOilSparkles?: boolean;
   iceSelectIndex?: number;
   isHovered: boolean;
   isRemoteHovered: boolean;
@@ -65,6 +68,9 @@ export function JengaBlock({
   isKarateImpactFrozen = false,
   isKarateLaunched = false,
   isLawAndOrderAligning = false,
+  isLawAndOrderSuper = false,
+  isDiddyPartyOiled = false,
+  suppressOilSparkles = false,
   iceSelectIndex = 0,
   isHovered,
   isRemoteHovered,
@@ -285,6 +291,10 @@ export function JengaBlock({
     tintColor = '#fed7aa';
     emissive = '#fb923c';
     emissiveIntensity = 0.2;
+  } else if (isDiddyPartyOiled) {
+    tintColor = '#f5d0fe';
+    emissive = '#a855f7';
+    emissiveIntensity = 0.24;
   }
 
   useFrame(({ clock }) => {
@@ -322,9 +332,9 @@ export function JengaBlock({
       mat.emissiveIntensity = flash ? 1.85 : 1.15;
     } else if (isLawAndOrderAligning) {
       const scanWave = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 10 + block.layer * 0.65);
-      mat.color.set('#a5f3fc');
-      mat.emissive.set('#06b6d4');
-      mat.emissiveIntensity = 0.42 + 0.55 * scanWave;
+      mat.color.set(isLawAndOrderSuper ? '#f5d0fe' : '#a5f3fc');
+      mat.emissive.set(isLawAndOrderSuper ? '#a855f7' : '#06b6d4');
+      mat.emissiveIntensity = (isLawAndOrderSuper ? 0.52 : 0.42) + 0.55 * scanWave;
     } else if (isBurningActive || isThisAintMineWaiting) {
       const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * Math.PI * (isThisAintMineWaiting ? 4.5 : 2));
       mat.color.set(isThisAintMineWaiting ? '#fdba74' : '#ff4520');
@@ -434,15 +444,27 @@ export function JengaBlock({
               ? 0.88
               : isIceBlock
                 ? 0.08
-                : isTungsten
-                  ? 0.14
-                  : isHeavy
-                    ? 0.28
-                  : isGlued
-                    ? 0.22
-                    : 0.62
+                : isDiddyPartyOiled
+                  ? 0.07
+                  : isTungsten
+                    ? 0.14
+                    : isHeavy
+                      ? 0.28
+                      : isGlued
+                        ? 0.22
+                        : 0.62
           }
-          metalness={isIceBlock ? 0.35 : isTungsten ? 0.96 : isHeavy ? 0.78 : 0.03}
+          metalness={
+            isIceBlock
+              ? 0.35
+              : isTungsten
+                ? 0.96
+                : isHeavy
+                  ? 0.78
+                  : isDiddyPartyOiled
+                    ? 0.34
+                    : 0.03
+          }
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -673,13 +695,13 @@ export function JengaBlock({
               raycast={() => null}
             >
               <meshStandardMaterial
-                color="#fbcfe8"
-                emissive="#f472b6"
-                emissiveIntensity={0.34}
+                color={isDiddyPartyOiled ? '#f0abfc' : '#fbcfe8'}
+                emissive={isDiddyPartyOiled ? '#a855f7' : '#f472b6'}
+                emissiveIntensity={isDiddyPartyOiled ? 0.52 : 0.34}
                 roughness={0.04}
-                metalness={0.36}
+                metalness={isDiddyPartyOiled ? 0.44 : 0.36}
                 transparent
-                opacity={0.78}
+                opacity={0.8}
                 depthWrite={false}
               />
             </RoundedBox>
@@ -687,26 +709,34 @@ export function JengaBlock({
             <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
               <planeGeometry args={[patch.width * 0.62, patch.length * 0.76]} />
               <meshBasicMaterial
-                color="#fef9c3"
+                color={isDiddyPartyOiled ? '#fde047' : '#fef9c3'}
                 transparent
-                opacity={0.36}
+                opacity={0.4}
                 depthWrite={false}
               />
             </mesh>
             {!isBeingDragged && (
               <>
-                <Sparkles
-                  count={sparkleCount}
-                  scale={[patch.width, 0.35, patch.length]}
-                  position={[0, 0.14, 0]}
-                  size={2.1}
-                  speed={0.45}
-                  color="#fbcfe8"
-                />
+                {!suppressOilSparkles && (
+                  <Sparkles
+                    count={sparkleCount}
+                    scale={[patch.width, 0.35, patch.length]}
+                    position={[0, 0.14, 0]}
+                    size={2.1}
+                    speed={0.45}
+                    color={isDiddyPartyOiled ? '#e879f9' : '#fbcfe8'}
+                  />
+                )}
                 {showBabyOilBadge && idx === largestBabyOilPatchIndex && (
                   <Html position={[0, 0.24, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
-                    <div className="pointer-events-none rounded-full border border-pink-300/85 bg-pink-950/90 px-1.5 py-0.5 text-[10px] font-black text-pink-100 shadow-md">
-                      🛢️
+                    <div
+                      className={`pointer-events-none rounded-full border px-1.5 py-0.5 text-[10px] font-black shadow-md ${
+                        isDiddyPartyOiled
+                          ? 'border-purple-300/90 bg-purple-950/95 text-purple-100'
+                          : 'border-pink-300/85 bg-pink-950/90 text-pink-100'
+                      }`}
+                    >
+                      {isDiddyPartyOiled ? '🪩' : '🛢️'}
                     </div>
                   </Html>
                 )}
