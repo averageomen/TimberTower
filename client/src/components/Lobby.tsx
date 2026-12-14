@@ -32,6 +32,7 @@ import {
 } from '../network/supabaseClient';
 import {
   ALL_POWER_UPS,
+  BotDifficulty,
   createDefaultCustomConfig,
   CustomGameConfig,
   GamePresetMode,
@@ -56,6 +57,12 @@ import {
   startAppSelfUpdate,
   subscribeUpdateEvents,
 } from '../utils/updater';
+import { BOT_NAMES } from '../ai/botBrain';
+import {
+  AiLearningSummary,
+  getAiLearningSummary,
+  subscribeAiLearning,
+} from '../ai/botLearning';
 
 function formatReleaseDate(iso: string): string {
   if (!iso) return '';
@@ -239,6 +246,7 @@ interface GameModePanelProps {
   superPowerUpsEnabled: boolean;
   editable: boolean;
   isLocalMode?: boolean;
+  isBotMatch?: boolean;
   onSelectGameMode: (rulesMode: GameRulesMode, presetMode: GamePresetMode) => void;
   onChangeCustomConfig: (config: CustomGameConfig) => void;
   onToggleSuperPowerUps: (enabled: boolean) => void;
@@ -364,13 +372,15 @@ function GameModePanel({
   superPowerUpsEnabled,
   editable,
   isLocalMode = false,
+  isBotMatch = false,
   onSelectGameMode,
   onChangeCustomConfig,
   onToggleSuperPowerUps,
 }: GameModePanelProps) {
-  const availableAbilities = isLocalMode
-    ? ALL_POWER_UPS.filter((a) => a !== 'BABY_OIL')
-    : ALL_POWER_UPS;
+  const availableAbilities =
+    isLocalMode && !isBotMatch
+      ? ALL_POWER_UPS.filter((a) => a !== 'BABY_OIL')
+      : ALL_POWER_UPS;
   const visibleEnabledCount = customConfig.enabledPowerUps.filter((a) =>
     availableAbilities.includes(a)
   ).length;
@@ -789,7 +799,8 @@ interface LobbyProps {
     rulesMode: GameRulesMode,
     presetMode: GamePresetMode,
     customConfig: CustomGameConfig,
-    superPowerUpsEnabled: boolean
+    superPowerUpsEnabled: boolean,
+    botDifficulty?: BotDifficulty | null
   ) => void;
   onLeaveOnlineRoom: () => void;
   onClearError: () => void;
@@ -832,6 +843,16 @@ export function Lobby({
     createDefaultCustomConfig()
   );
   const [localPlayers, setLocalPlayers] = useState<string[]>(['Player 1', 'Player 2']);
+  const [localPlayStyle, setLocalPlayStyle] = useState<'BOT' | 'PASS_AND_PLAY'>('BOT');
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('NORMAL');
+  const [aiSummary, setAiSummary] = useState<AiLearningSummary>(() => getAiLearningSummary());
+
+  useEffect(() => {
+    setAiSummary(getAiLearningSummary());
+    return subscribeAiLearning(() => {
+      setAiSummary(getAiLearningSummary());
+    });
+  }, []);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copyFallbackHint, setCopyFallbackHint] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_VERSION);
@@ -1927,7 +1948,7 @@ export function Lobby({
                   }`}
                 >
                   <Gamepad2 className="h-4 w-4" />
-                  Local Solo / Pass &amp; Play
+                  Local / Bot Match
                 </button>
               </div>
 
@@ -2023,6 +2044,34 @@ export function Lobby({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Local Play Style Switcher: Bot Match vs Solo / Pass & Play */}
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-800 bg-stone-950/85 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setLocalPlayStyle('BOT')}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                        localPlayStyle === 'BOT'
+                          ? 'bg-gradient-to-r from-emerald-400 to-cyan-400 text-stone-950 shadow'
+                          : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      <span>🤖</span>
+                      <span>Bot Match (vs AI)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLocalPlayStyle('PASS_AND_PLAY')}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                        localPlayStyle === 'PASS_AND_PLAY'
+                          ? 'bg-amber-500 text-stone-950 shadow'
+                          : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>Solo / Pass &amp; Play</span>
+                    </button>
+                  </div>
+
                   <GameModePanel
                     rulesMode={localRulesMode}
                     presetMode={localPresetMode}
@@ -2030,6 +2079,7 @@ export function Lobby({
                     superPowerUpsEnabled={localSuperPowerUpsEnabled}
                     editable={true}
                     isLocalMode={true}
+                    isBotMatch={localPlayStyle === 'BOT'}
                     onSelectGameMode={(nextRules, nextPreset) => {
                       handleSelectLocalRulesMode(nextRules);
                       setLocalPresetMode(nextPreset);
@@ -2038,68 +2088,185 @@ export function Lobby({
                     onToggleSuperPowerUps={setLocalSuperPowerUpsEnabled}
                   />
 
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                      Local Players ({localPlayers.length}/6)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleAddLocalPlayer}
-                      disabled={localPlayers.length >= 6}
-                      className="flex items-center gap-1 rounded-lg bg-stone-800 px-2.5 py-1 text-xs font-medium text-amber-300 transition hover:bg-stone-700 disabled:opacity-40"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add Player
-                    </button>
-                  </div>
-
-                  <div className="max-h-40 space-y-2 overflow-y-auto pr-1 jenga-scroll">
-                    {localPlayers.map((name, idx) => (
-                      <div key={idx} className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          maxLength={20}
-                          value={name}
-                          onChange={(e) => {
-                            const updated = [...localPlayers];
-                            updated[idx] = e.target.value;
-                            setLocalPlayers(updated);
-                          }}
-                          className="flex-1 rounded-xl border border-stone-700 bg-stone-950/80 px-3.5 py-2 text-sm text-stone-100 outline-none focus:border-amber-400"
-                        />
-                        {localPlayers.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveLocalPlayer(idx)}
-                            className="rounded-xl border border-stone-800 bg-stone-950 p-2 text-stone-400 hover:text-red-300"
-                            title="Remove player"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
+                  {localPlayStyle === 'BOT' ? (
+                    <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                            Your Name
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={20}
+                            value={localPlayers[0] ?? 'Player 1'}
+                            onChange={(e) => {
+                              const updated = [...localPlayers];
+                              updated[0] = e.target.value;
+                              setLocalPlayers(updated);
+                            }}
+                            placeholder="Player 1"
+                            className="w-full rounded-xl border border-stone-700 bg-stone-950/85 px-3 py-2 text-sm text-stone-100 outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                            AI Opponent
+                          </label>
+                          <div className="flex h-[38px] items-center justify-between rounded-xl border border-emerald-400/40 bg-stone-950/85 px-3 text-sm font-bold text-emerald-200">
+                            <span className="truncate">{BOT_NAMES[botDifficulty]}</span>
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                              Smart AI
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                    ))}
-                  </div>
+
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                          <span className="font-semibold uppercase tracking-wider text-stone-400">
+                            Bot Intelligence
+                          </span>
+                          <span className="text-[10.5px] text-emerald-300/85">
+                            {botDifficulty === 'EASY'
+                              ? 'Relaxed pulls & forgiving play'
+                              : botDifficulty === 'HARD'
+                                ? 'Probes loose blocks & ruthless ability combos'
+                                : 'Tests tower stability & smart ability timing'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'EASY', label: 'Easy', sub: 'Rookie' },
+                              { id: 'NORMAL', label: 'Normal', sub: 'Smart' },
+                              { id: 'HARD', label: 'Hard', sub: 'Grandmaster' },
+                            ] as const
+                          ).map((tier) => {
+                            const active = botDifficulty === tier.id;
+                            return (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                onClick={() => setBotDifficulty(tier.id)}
+                                className={`rounded-xl border px-2.5 py-2 text-center transition ${
+                                  active
+                                    ? 'border-emerald-400/85 bg-emerald-500/25 text-emerald-100 shadow-sm shadow-emerald-500/20'
+                                    : 'border-stone-800 bg-stone-950/75 text-stone-400 hover:text-stone-200'
+                                }`}
+                              >
+                                <div className="text-xs font-bold">{tier.label}</div>
+                                <div className="text-[10px] opacity-80">{tier.sub}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Persistent Update-to-Update AI Learning Status */}
+                      <div
+                        title={
+                          aiSummary.latestReport
+                            ? `Evaluated on v${aiSummary.latestReport.version}: ${aiSummary.latestReport.adjustmentsSummary.join(' • ')}`
+                            : 'AI saves move & ability outcomes across updates and retrains automatically'
+                        }
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-stone-950/75 px-3 py-2 text-[11px]"
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold text-cyan-200">
+                          <span>🧠 Adaptive AI Memory</span>
+                          <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+                            Gen #{aiSummary.generation} (v{aiSummary.trainedForVersion})
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-stone-300">
+                          <span className="font-bold text-emerald-300">
+                            {aiSummary.totalMovesLearned}
+                          </span>{' '}
+                          moves •{' '}
+                          <span className="font-bold text-amber-200">
+                            {aiSummary.totalMatchesLearned}
+                          </span>{' '}
+                          matches learned
+                          {aiSummary.botWinRatePct !== null
+                            ? ` (${aiSummary.botWinRatePct}% AI WR)`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                          Local Players ({localPlayers.length}/6)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleAddLocalPlayer}
+                          disabled={localPlayers.length >= 6}
+                          className="flex items-center gap-1 rounded-lg bg-stone-800 px-2.5 py-1 text-xs font-medium text-amber-300 transition hover:bg-stone-700 disabled:opacity-40"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add Player
+                        </button>
+                      </div>
+
+                      <div className="max-h-40 space-y-2 overflow-y-auto pr-1 jenga-scroll">
+                        {localPlayers.map((name, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={20}
+                              value={name}
+                              onChange={(e) => {
+                                const updated = [...localPlayers];
+                                updated[idx] = e.target.value;
+                                setLocalPlayers(updated);
+                              }}
+                              className="flex-1 rounded-xl border border-stone-700 bg-stone-950/80 px-3.5 py-2 text-sm text-stone-100 outline-none focus:border-amber-400"
+                            />
+                            {localPlayers.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLocalPlayer(idx)}
+                                className="rounded-xl border border-stone-800 bg-stone-950 p-2 text-stone-400 hover:text-red-300"
+                                title="Remove player"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
 
                   <button
                     type="button"
                     onClick={() =>
                       onStartLocalGame(
-                        localPlayers.map((n, i) => n.trim() || `Player ${i + 1}`),
+                        localPlayStyle === 'BOT'
+                          ? [(localPlayers[0] ?? '').trim() || 'Player 1']
+                          : localPlayers.map((n, i) => n.trim() || `Player ${i + 1}`),
                         localRulesMode,
                         localPresetMode,
                         localCustomConfig,
-                        localSuperPowerUpsEnabled
+                        localSuperPowerUpsEnabled,
+                        localPlayStyle === 'BOT' ? botDifficulty : null
                       )
                     }
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-stone-950 shadow-lg transition hover:brightness-110 ${
+                      localPlayStyle === 'BOT'
+                        ? 'bg-gradient-to-r from-emerald-400 to-cyan-400 shadow-emerald-500/20'
+                        : 'bg-gradient-to-r from-amber-500 to-orange-500 shadow-amber-500/20'
+                    }`}
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    {localRulesMode === 'ELIMINATION'
-                      ? 'Start Elimination Tower'
-                      : localPlayers.length === 1
-                        ? 'Start Solo Practice'
-                        : 'Start Pass-and-Play'}
+                    {localPlayStyle === 'BOT'
+                      ? `Start Bot Match vs ${BOT_NAMES[botDifficulty].replace(/^🤖\s*/, '')}`
+                      : localRulesMode === 'ELIMINATION'
+                        ? 'Start Elimination Tower'
+                        : localPlayers.length === 1
+                          ? 'Start Solo Practice'
+                          : 'Start Pass-and-Play'}
                   </button>
                 </div>
               )}

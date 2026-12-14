@@ -21,6 +21,7 @@ import {
   BLOCK_WIDTH,
   BLOCKS_PER_LAYER,
   BlockState,
+  BotDifficulty,
   clipBabyOilZonesByCoveringBlocks,
   CompactBlockTuple,
   CoopPlaceRequestPayload,
@@ -76,6 +77,8 @@ import {
 import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 import { StandoffArena3D } from './StandoffArena3D';
+import { getBotProfile, rankBotPullCandidates } from '../ai/botBrain';
+import { getActiveBotModel, recordPendingPlacementMetrics } from '../ai/botLearning';
 
 /** Local error boundary around StandoffArena3D so any unexpected GPU/runtime hiccup never crashes the whole app. */
 class StandoffErrorBoundary extends Component<
@@ -135,6 +138,13 @@ interface JengaTowerProps {
   standoff?: StandoffState | null;
   standoffSensitivity?: number;
   isLocalMode?: boolean;
+  isBotTurn?: boolean;
+  botDifficulty?: BotDifficulty | null;
+  botReadyToMove?: boolean;
+  botWantsMysteryPowerUp?: boolean;
+  onBotHoverBlock?: (blockId: number | null) => void;
+  onBotClearedTower?: (blockId: number) => void;
+  onBotStuckCommitted?: (blockId: number, stuckMs: number) => void;
   standoffPosesRef?: React.MutableRefObject<Map<string, StandoffPosePayload>>;
   standoffShotsRef?: React.MutableRefObject<StandoffShotPayload[]>;
   standoffHitsRef?: React.MutableRefObject<StandoffHitPayload[]>;
@@ -687,6 +697,13 @@ function TowerPhysicsContent({
   standoff = null,
   standoffSensitivity = 1.0,
   isLocalMode = false,
+  isBotTurn = false,
+  botDifficulty = null,
+  botReadyToMove = false,
+  botWantsMysteryPowerUp = false,
+  onBotHoverBlock,
+  onBotClearedTower,
+  onBotStuckCommitted,
   standoffPosesRef,
   standoffShotsRef,
   standoffHitsRef,
@@ -776,6 +793,33 @@ function TowerPhysicsContent({
   const prevRaptureIdRef = useRef<number | null>(null);
 
   const dragSessionRef = useRef<DragSession | null>(null);
+  const botSessionRef = useRef<{
+    blockId: number;
+    phase: 'INSPECTING' | 'PULLING' | 'PLACING';
+    inspectUntilMs: number;
+    pullStartedMs: number;
+    placeStartedMs: number;
+    alignedSinceMs: number | null;
+    startBlockPos: THREE.Vector3;
+    pullAxis: THREE.Vector3;
+    pullSign: 1 | -1;
+    pullDistTarget: number;
+    committed: boolean;
+    hasClearedTop: boolean;
+    stagePoint: THREE.Vector3;
+    chosenPlace: {
+      layer: number;
+      slot: number;
+      pos: Vec3;
+      quat: THREE.Quaternion;
+      supportArea?: number;
+      supportCount?: number;
+      balanceErr?: number;
+    } | null;
+    probeBaseline: Array<{ id: number; x: number; z: number }>;
+  } | null>(null);
+  const botTriedIdsRef = useRef<Set<number>>(new Set());
+  const botProbesUsedRef = useRef<number>(0);
   const raycasterRef = useRef(new THREE.Raycaster());
   const collapseReportedRef = useRef(false);
   const divineInterventionArmedRef = useRef(divineInterventionArmed);
@@ -893,7 +937,7 @@ function TowerPhysicsContent({
 
   const isLocalSimulator = isGroupEffort
     ? Boolean(isPhysicsHost) && (status === 'PLAYING' || status === 'SETTLING')
-    : isMyTurn && (status === 'PLAYING' || status === 'SETTLING');
+    : (isMyTurn || Boolean(isLocalMode)) && (status === 'PLAYING' || status === 'SETTLING');
 
   const canActLocally = isMyTurn && status === 'PLAYING' && !wheelSpinActive;
 
@@ -1120,10 +1164,45 @@ function TowerPhysicsContent({
     onFloatingBlockChange?.(stashedBlockId);
   }, [stashedBlockId, onFloatingBlockChange]);
 
-  // Auto-stash a newly received "This ain't mine" hot-potato block for the targeted player (and release it from the previous player)
+  // Reset bot probe memory whenever a new bot turn starts or status changes
   useEffect(() => {
-    if (!thisAintMine || status !== 'PLAYING') return;
-    if (!isMyTurn) {
+    botTriedIdsRef.current.clear();
+    botProbesUsedRef.current = 0;
+    if (!isBotTurn || status !== 'PLAYING') {
+      if (botSessionRef.current) {
+        botSessionRef.current = null;
+        soundEngine.stopSlide();
+        onBotHoverBlock?.(null);
+        if (!dragSessionRef.current) {
+          setDragBlockId(null);
+        }
+      }
+    }
+  }, [isBotTurn, status, matchResetVersion]);
+
+  // Auto-stash a newly received "This ain't mine" hot-potato block for the targeted player (and release it from the previous player)
+  const prevThisAintMineIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!thisAintMine || status !== 'PLAYING') {
+      prevThisAintMineIdRef.current = null;
+      return;
+    }
+    const changedHotPotato = prevThisAintMineIdRef.current !== thisAintMine.id;
+    prevThisAintMineIdRef.current = thisAintMine.id;
+    if (changedHotPotato) {
+      if (dragSessionRef.current) {
+        dragSessionRef.current = null;
+        setOrbitEnabled(true);
+        soundEngine.stopSlide();
+      }
+      if (botSessionRef.current) {
+        botSessionRef.current = null;
+        soundEngine.stopSlide();
+        onBotHoverBlock?.(null);
+      }
+      setDragBlockId(null);
+    }
+    if (!isMyTurn && !isBotTurn) {
       if (stashedBlockId !== null || dragSessionRef.current) {
         dragSessionRef.current = null;
         stashedOrientationRef.current = null;
@@ -1185,11 +1264,11 @@ function TowerPhysicsContent({
       holdQuat,
     };
     setStashedBlockId(hotId);
-  }, [thisAintMine, status, isMyTurn, blocks, stashedBlockId, validTopSlots]);
+  }, [thisAintMine, status, isMyTurn, isBotTurn, blocks, stashedBlockId, validTopSlots]);
 
   // Auto-stash a newly conjured "Piece on Hand" extra piece in mid-air ready to drag & place immediately
   useEffect(() => {
-    if (pieceOnHandBlockId === null || status !== 'PLAYING' || !isMyTurn) return;
+    if (pieceOnHandBlockId === null || status !== 'PLAYING' || (!isMyTurn && !isBotTurn)) return;
     if (
       dragSessionRef.current?.blockId === pieceOnHandBlockId ||
       pendingPlacementRef.current?.blockId === pieceOnHandBlockId ||
@@ -1221,7 +1300,7 @@ function TowerPhysicsContent({
       ),
     };
     setStashedBlockId(pieceOnHandBlockId);
-  }, [pieceOnHandBlockId, status, isMyTurn, blocks, stashedBlockId]);
+  }, [pieceOnHandBlockId, status, isMyTurn, isBotTurn, blocks, stashedBlockId]);
 
   // Track newly triggered "The Rapture" levitation start so the block rises smoothly through the solid wood
   useEffect(() => {
@@ -1399,14 +1478,25 @@ function TowerPhysicsContent({
     }
   }, []);
 
-  // Immediately purge bodyRefs entries for any block marked isRemoved (e.g. Karate Flick)
+  // Immediately purge bodyRefs & Superglue joints for any block marked isRemoved (e.g. Karate Flick / Smite)
   useEffect(() => {
     for (const block of blocks) {
       if (block.isRemoved) {
+        for (const [key, joint] of glueJointsRef.current.entries()) {
+          const [aStr, bStr] = key.split('-');
+          if (Number(aStr) === block.id || Number(bStr) === block.id) {
+            try {
+              world.removeImpulseJoint(joint, true);
+            } catch {
+              // Ignore
+            }
+            glueJointsRef.current.delete(key);
+          }
+        }
         bodyRefs.current.delete(block.id);
       }
     }
-  }, [blocks]);
+  }, [blocks, world]);
 
   const canInteractBlock = useCallback(
     (blockId: number) => {
@@ -1614,7 +1704,11 @@ function TowerPhysicsContent({
         pos: Vec3;
         quat: THREE.Quaternion;
         score: number;
+        supportArea: number;
+        supportCount: number;
+        balanceErr: number;
       }> = [];
+      const placeWeights = getActiveBotModel().placementWeights;
 
       for (const cand of rawCandidates) {
         const nearby = liveBoxes.filter((b) => b.y >= cand.baseY - BLOCK_HEIGHT * 2.2);
@@ -1669,7 +1763,10 @@ function TowerPhysicsContent({
         const supCz = weightedZ / supportArea;
         const balanceErr = Math.hypot(resolved.x - supCx, resolved.z - supCz);
         const score =
-          supportArea * 3.5 + supportCount * 1.4 - balanceErr * 4.5 - cand.layerPenalty;
+          supportArea * placeWeights.supportAreaGain +
+          supportCount * placeWeights.supportCountGain -
+          balanceErr * placeWeights.balanceErrorPenalty -
+          cand.layerPenalty;
 
         const resolvedLayer = Math.max(
           0,
@@ -1681,6 +1778,9 @@ function TowerPhysicsContent({
           pos: [resolved.x, resolved.y - 0.02, resolved.z],
           quat: cand.quat,
           score,
+          supportArea,
+          supportCount,
+          balanceErr,
         });
       }
 
@@ -1692,6 +1792,9 @@ function TowerPhysicsContent({
         slot: number;
         pos: Vec3;
         quat: THREE.Quaternion;
+        supportArea?: number;
+        supportCount?: number;
+        balanceErr?: number;
       }> = [];
       for (const item of scored) {
         const dup = unique.some(
@@ -1706,6 +1809,9 @@ function TowerPhysicsContent({
             slot: item.slot,
             pos: item.pos,
             quat: item.quat,
+            supportArea: item.supportArea,
+            supportCount: item.supportCount,
+            balanceErr: item.balanceErr,
           });
         }
       }
@@ -1945,6 +2051,12 @@ function TowerPhysicsContent({
     const session = dragSessionRef.current;
     if (session && session.phase === 'PLACING') {
       performBlinkPlace(session.blockId);
+      return;
+    }
+    if (botSessionRef.current && botSessionRef.current.phase === 'PLACING') {
+      const bid = botSessionRef.current.blockId;
+      botSessionRef.current = null;
+      performBlinkPlace(bid);
       return;
     }
     if (stashedBlockId !== null) {
@@ -2742,7 +2854,7 @@ function TowerPhysicsContent({
       }
       if (frac >= 1) {
         setRaptureReadyId(raptureState.id);
-        if (isMyTurn) {
+        if (isMyTurn || isBotTurn) {
           const topSlot = validTopSlots[0];
           stashedOrientationRef.current = {
             blockId: raptureState.blockId,
@@ -3171,6 +3283,449 @@ function TowerPhysicsContent({
               hasClearedTop: true,
               updatedAt: nowMs,
             });
+          }
+        }
+      }
+    }
+
+    // 1-bot. Physical AI Bot Auto-Pilot (probes, slides out with real Rapier friction, lifts clear, aligns & drops onto top)
+    if (isBotTurn && isLocalSimulator && status === 'PLAYING') {
+      const nowMs = performance.now();
+      const blockedByCinematic =
+        isStandoffActive ||
+        Boolean(lawAndOrder) ||
+        Boolean(karateSmash) ||
+        pendingPlacementRef.current !== null ||
+        Boolean(raptureState && raptureReadyId !== raptureState.id);
+
+      if (blockedByCinematic) {
+        if (botSessionRef.current) {
+          botSessionRef.current = null;
+          soundEngine.stopSlide();
+          onBotHoverBlock?.(null);
+          if (!dragSessionRef.current) setDragBlockId(null);
+        }
+      } else if (botReadyToMove || Boolean(thisAintMine)) {
+        const profile = getBotProfile(botDifficulty);
+        const dt = Math.min(delta, 0.05);
+        const isUrgent = Boolean(thisAintMine || burningBlockId !== null);
+
+        // Pick a smart top-layer placement pose using live Rapier box support analysis
+        const pickBotPlacementPose = (bid: number) => {
+          const cands = buildBlinkCandidates(bid);
+          if (cands.length === 0) return null;
+          const spread = Math.min(profile.placeChoiceSpread, cands.length);
+          return cands[Math.floor(Math.random() * spread)] ?? cands[0];
+        };
+
+        // Start a new bot session if idle
+        if (!botSessionRef.current) {
+          if (stashedBlockId !== null) {
+            const bid = stashedBlockId;
+            if (blinkPlaceArmed) {
+              performBlinkPlace(bid);
+            } else {
+              const sBody = getLiveBody(bid);
+              if (sBody) {
+                const cur = sBody.translation();
+                const chosenPlace = pickBotPlacementPose(bid);
+                setStashedBlockId(null);
+                setDragBlockId(bid);
+                onGrabBlock(bid, true);
+                botSessionRef.current = {
+                  blockId: bid,
+                  phase: 'PLACING',
+                  inspectUntilMs: nowMs,
+                  pullStartedMs: nowMs,
+                  placeStartedMs: nowMs,
+                  alignedSinceMs: null,
+                  startBlockPos: new THREE.Vector3(cur.x, cur.y, cur.z),
+                  pullAxis: new THREE.Vector3(1, 0, 0),
+                  pullSign: 1,
+                  pullDistTarget: 0,
+                  committed: true,
+                  hasClearedTop: true,
+                  stagePoint: new THREE.Vector3(cur.x, cur.y, cur.z),
+                  chosenPlace,
+                  probeBaseline: [],
+                };
+              }
+            }
+          } else {
+            const ranked = rankBotPullCandidates(
+              blocks,
+              activeZoneCall ?? null,
+              activeRowCall ?? null,
+              botDifficulty ?? 'NORMAL',
+              botTriedIdsRef.current,
+              loosestPingBlockId,
+              botWantsMysteryPowerUp
+            );
+            let targetId: number | undefined =
+              activeBlockId !== null ? activeBlockId : ranked[0];
+            if (targetId === undefined && botTriedIdsRef.current.size > 0) {
+              botTriedIdsRef.current.clear();
+              const fallbackRanked = rankBotPullCandidates(
+                blocks,
+                activeZoneCall ?? null,
+                activeRowCall ?? null,
+                botDifficulty ?? 'NORMAL',
+                undefined,
+                loosestPingBlockId,
+                botWantsMysteryPowerUp
+              );
+              targetId = fallbackRanked[0];
+            }
+
+            if (targetId !== undefined) {
+              const targetBlock = blocks.find((b) => b.id === targetId && !b.isRemoved);
+              const body = getLiveBody(targetId);
+              if (targetBlock && body) {
+                const t = body.translation();
+                const r = body.rotation();
+                const blockPos = new THREE.Vector3(t.x, t.y, t.z);
+                const blockQuat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+                const pullAxis = new THREE.Vector3(0, 0, 1)
+                  .applyQuaternion(blockQuat)
+                  .setY(0);
+                if (pullAxis.lengthSq() < 1e-4) pullAxis.set(1, 0, 0);
+                else pullAxis.normalize();
+
+                const axisDot = t.x * pullAxis.x + t.z * pullAxis.z;
+                const pullSign: 1 | -1 =
+                  Math.abs(axisDot) > 0.08
+                    ? axisDot >= 0
+                      ? 1
+                      : -1
+                    : Math.random() < 0.5
+                      ? 1
+                      : -1;
+
+                const probeBaseline: Array<{ id: number; x: number; z: number }> = [];
+                for (const ob of blocks) {
+                  if (ob.isRemoved || ob.id === targetId) continue;
+                  if (ob.layer < targetBlock.layer + 1 || ob.layer > targetBlock.layer + 3) {
+                    continue;
+                  }
+                  const obBody = getLiveBody(ob.id);
+                  if (!obBody) continue;
+                  try {
+                    const ot = obBody.translation();
+                    probeBaseline.push({ id: ob.id, x: ot.x, z: ot.z });
+                  } catch {
+                    // Ignore
+                  }
+                }
+
+                const inspectDuration =
+                  activeBlockId === targetId ? 80 : isUrgent ? 140 : 420;
+                onBotHoverBlock?.(targetId);
+                soundEngine.playHover(true, getBlockSoundMaterial(targetBlock));
+
+                botSessionRef.current = {
+                  blockId: targetId,
+                  phase: 'INSPECTING',
+                  inspectUntilMs: nowMs + inspectDuration,
+                  pullStartedMs: nowMs + inspectDuration,
+                  placeStartedMs: 0,
+                  alignedSinceMs: null,
+                  startBlockPos: blockPos,
+                  pullAxis,
+                  pullSign,
+                  pullDistTarget: 0,
+                  committed: activeBlockId === targetId,
+                  hasClearedTop: false,
+                  stagePoint: new THREE.Vector3(
+                    pullAxis.x * pullSign * 6.2,
+                    blockPos.y,
+                    pullAxis.z * pullSign * 6.2
+                  ),
+                  chosenPlace: null,
+                  probeBaseline,
+                };
+              }
+            }
+          }
+        }
+
+        // Step active bot session
+        const bSession = botSessionRef.current;
+        if (bSession) {
+          const bBlock = blocks.find((b) => b.id === bSession.blockId && !b.isRemoved);
+          const body = getLiveBody(bSession.blockId);
+          if (!bBlock || !body) {
+            botSessionRef.current = null;
+            soundEngine.stopSlide();
+            onBotHoverBlock?.(null);
+            if (!dragSessionRef.current) setDragBlockId(null);
+          } else if (bSession.phase === 'INSPECTING') {
+            if (nowMs >= bSession.inspectUntilMs) {
+              soundEngine.playSelect(true, getBlockSoundMaterial(bBlock));
+              onBotHoverBlock?.(null);
+              setDragBlockId(bSession.blockId);
+              onGrabBlock(bSession.blockId, bSession.committed);
+              bSession.phase = 'PULLING';
+              bSession.pullStartedMs = nowMs;
+            }
+          } else if (bSession.phase === 'PULLING') {
+            body.wakeUp();
+            const pullElapsedMs = nowMs - bSession.pullStartedMs;
+            const speedBoost =
+              isUrgent ? 2.4 : pullElapsedMs > 3200 ? 1.65 : 1.0;
+            const effectivePullSpeed = profile.pullSpeed * speedBoost;
+            bSession.pullDistTarget = Math.min(
+              6.6,
+              bSession.pullDistTarget + effectivePullSpeed * dt
+            );
+
+            const targetPos = bSession.startBlockPos
+              .clone()
+              .addScaledVector(
+                bSession.pullAxis,
+                bSession.pullSign * bSession.pullDistTarget
+              );
+            const cur = body.translation();
+            const curVec = new THREE.Vector3(cur.x, cur.y, cur.z);
+            const posErr = targetPos.clone().sub(curVec);
+
+            const maxPullVel = pullElapsedMs > 3500 ? 9.5 : 7.5;
+            const axisVel = THREE.MathUtils.clamp(
+              posErr.dot(bSession.pullAxis) * 14,
+              -maxPullVel,
+              maxPullVel
+            );
+            const lateralErr = posErr
+              .clone()
+              .addScaledVector(bSession.pullAxis, -posErr.dot(bSession.pullAxis));
+
+            const elapsed = state.clock.elapsedTime;
+            const trX = Math.sin(elapsed * 26.3) * 0.012;
+            const trY = Math.cos(elapsed * 31.7) * 0.008;
+            const trZ = Math.cos(elapsed * 24.1) * 0.012;
+
+            const vx = bSession.pullAxis.x * axisVel + lateralErr.x * 6.5 + trX * 5.0;
+            const vz = bSession.pullAxis.z * axisVel + lateralErr.z * 6.5 + trZ * 5.0;
+            const curVel = body.linvel();
+            const vy = THREE.MathUtils.clamp(
+              (bSession.startBlockPos.y - cur.y) * 9 + curVel.y * 0.25 + trY * 3.5,
+              -3.5,
+              3.5
+            );
+            body.setLinvel({ x: vx, y: vy, z: vz }, true);
+            const ang = body.angvel();
+            body.setAngvel(
+              { x: ang.x * 0.32, y: ang.y * 0.32, z: ang.z * 0.32 },
+              true
+            );
+
+            soundEngine.updateSlide(
+              Math.abs(axisVel),
+              true,
+              getBlockSoundMaterial(bBlock)
+            );
+
+            const pulledDist = curVec.distanceTo(bSession.startBlockPos);
+
+            // Smart pre-commit probe check: if upper blocks twitch or the brick is wedged tight, abort & test another!
+            if (
+              !bSession.committed &&
+              pulledDist < 0.31 &&
+              botProbesUsedRef.current < profile.maxProbes
+            ) {
+              let maxUpperShift = 0;
+              if (profile.probeTolerance > 0 && pulledDist > 0.04) {
+                for (const base of bSession.probeBaseline) {
+                  const obBody = getLiveBody(base.id);
+                  if (!obBody) continue;
+                  try {
+                    const ot = obBody.translation();
+                    const shift = Math.hypot(ot.x - base.x, ot.z - base.z);
+                    if (shift > maxUpperShift) maxUpperShift = shift;
+                  } catch {
+                    // Ignore
+                  }
+                }
+              }
+              const tooTight = pullElapsedMs > 900 && pulledDist < 0.16;
+              const upperShifted =
+                profile.probeTolerance > 0 && maxUpperShift > profile.probeTolerance;
+
+              if (tooTight || upperShifted) {
+                body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+                body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+                soundEngine.stopSlide();
+                botTriedIdsRef.current.add(bSession.blockId);
+                botProbesUsedRef.current += 1;
+                setDragBlockId(null);
+                botSessionRef.current = null;
+              }
+            }
+
+            if (botSessionRef.current) {
+              if (!bSession.committed && pulledDist >= 0.35) {
+                bSession.committed = true;
+                onGrabBlock(bSession.blockId, true);
+              }
+
+              if (bSession.committed && pullElapsedMs >= 2600) {
+                onBotStuckCommitted?.(bSession.blockId, pullElapsedMs);
+              }
+
+              const axisDist = cur.x * bSession.pullAxis.x + cur.z * bSession.pullAxis.z;
+              if (Math.abs(axisDist) > 5.35) {
+                soundEngine.stopSlide();
+                if (easyExtractActive) {
+                  setEasyExtractClearedLocally(true);
+                  onBlockClearedTower();
+                }
+                onGrabBlock(bSession.blockId, true);
+                onBotClearedTower?.(bSession.blockId);
+
+                if (blinkPlaceArmed) {
+                  const clearedId = bSession.blockId;
+                  botSessionRef.current = null;
+                  performBlinkPlace(clearedId);
+                } else {
+                  const dirSign = axisDist >= 0 ? 1 : -1;
+                  const lateralOffset = bSession.startBlockPos
+                    .clone()
+                    .addScaledVector(
+                      bSession.pullAxis,
+                      -bSession.startBlockPos.dot(bSession.pullAxis)
+                    );
+                  bSession.stagePoint = lateralOffset.addScaledVector(
+                    bSession.pullAxis,
+                    dirSign * 6.2
+                  );
+                  bSession.chosenPlace = pickBotPlacementPose(bSession.blockId);
+                  bSession.phase = 'PLACING';
+                  bSession.placeStartedMs = nowMs;
+                  bSession.alignedSinceMs = null;
+                  bSession.committed = true;
+                  bSession.hasClearedTop = false;
+                }
+              }
+            }
+          } else if (bSession.phase === 'PLACING') {
+            if (blinkPlaceArmed) {
+              const bid = bSession.blockId;
+              botSessionRef.current = null;
+              performBlinkPlace(bid);
+            } else {
+              body.wakeUp();
+              const cur = body.translation();
+              const topSlot = validTopSlots[0] ?? null;
+              const baseSlotY =
+                bSession.chosenPlace?.pos[1] ?? topSlot?.position[1] ?? 9.25;
+              const liftClearY = baseSlotY + 0.85;
+
+              if (!bSession.hasClearedTop && cur.y >= baseSlotY - 0.12) {
+                bSession.hasClearedTop = true;
+                bSession.chosenPlace =
+                  pickBotPlacementPose(bSession.blockId) ?? bSession.chosenPlace;
+              }
+
+              if (!bSession.hasClearedTop) {
+                const liftQuat =
+                  bSession.chosenPlace?.quat ??
+                  buildPlacementQuaternion(topSlot ? topSlot.layer % 2 : 0, false);
+                driveBodyTowardPose(
+                  body,
+                  bSession.stagePoint.x,
+                  liftClearY,
+                  bSession.stagePoint.z,
+                  liftQuat,
+                  isUrgent ? 18 : 14
+                );
+              } else {
+                const chosen =
+                  bSession.chosenPlace ??
+                  pickBotPlacementPose(bSession.blockId) ?? {
+                    layer: topSlot?.layer ?? 18,
+                    slot: topSlot?.slot ?? 1,
+                    pos: (topSlot?.position ?? [0, baseSlotY, 0]) as Vec3,
+                    quat: buildPlacementQuaternion(topSlot ? topSlot.layer % 2 : 0, false),
+                  };
+                bSession.chosenPlace = chosen;
+
+                const hoverTargetY = chosen.pos[1] + 0.28;
+                driveBodyTowardPose(
+                  body,
+                  chosen.pos[0],
+                  hoverTargetY,
+                  chosen.pos[2],
+                  chosen.quat,
+                  isUrgent ? 17 : 12.5
+                );
+
+                const horizErr = Math.hypot(cur.x - chosen.pos[0], cur.z - chosen.pos[2]);
+                const vertErr = Math.abs(cur.y - hoverTargetY);
+                const placeElapsed = nowMs - bSession.placeStartedMs;
+
+                if (horizErr < 0.085 && vertErr < 0.32) {
+                  if (bSession.alignedSinceMs === null) {
+                    bSession.alignedSinceMs = nowMs;
+                  }
+                } else {
+                  bSession.alignedSinceMs = null;
+                }
+
+                const holdNeedMs = isUrgent ? 70 : 180;
+                const readyToDrop =
+                  (bSession.alignedSinceMs !== null &&
+                    nowMs - bSession.alignedSinceMs >= holdNeedMs) ||
+                  placeElapsed >= 2800;
+
+                if (readyToDrop) {
+                  const dropPos: Vec3 = [
+                    chosen.pos[0],
+                    chosen.pos[1] + 0.02,
+                    chosen.pos[2],
+                  ];
+                  const finalQuat = chosen.quat.clone();
+                  body.setTranslation(
+                    {
+                      x: dropPos[0],
+                      y: THREE.MathUtils.clamp(cur.y, dropPos[1] + 0.02, dropPos[1] + 0.12),
+                      z: dropPos[2],
+                    },
+                    true
+                  );
+                  body.setRotation(
+                    { x: finalQuat.x, y: finalQuat.y, z: finalQuat.z, w: finalQuat.w },
+                    true
+                  );
+                  body.setLinvel({ x: 0, y: -0.38, z: 0 }, true);
+                  body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+                  body.wakeUp();
+
+                  soundEngine.playPlace(true, getBlockSoundMaterial(bBlock));
+                  stashedOrientationRef.current = null;
+                  setDragBlockId(null);
+                  setStashedBlockId(null);
+                  onBotHoverBlock?.(null);
+                  botSessionRef.current = null;
+
+                  pendingPlacementRef.current = {
+                    blockId: bBlock.id,
+                    layer: chosen.layer,
+                    slot: chosen.slot,
+                    dropPos,
+                    finalQuat,
+                    releasedAt: nowMs,
+                    stillSince: null,
+                  };
+                  if (typeof chosen.supportArea === 'number') {
+                    recordPendingPlacementMetrics(
+                      chosen.supportArea,
+                      chosen.supportCount ?? 1,
+                      chosen.balanceErr ?? 0
+                    );
+                  }
+                  schedulePlacementWatchdog(1400);
+                }
+              }
+            }
           }
         }
       }

@@ -159,6 +159,34 @@ function createMainWindow() {
 
 ipcMain.handle('updater:get-version', () => app.getVersion());
 
+function getAiLearningFilePath() {
+  return path.join(app.getPath('userData'), 'ai-learning-data.json');
+}
+
+ipcMain.handle('ai:load-data', async () => {
+  try {
+    const filePath = getAiLearningFilePath();
+    if (!fs.existsSync(filePath)) return null;
+    return await fs.promises.readFile(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('ai:save-data', async (_event, jsonStr) => {
+  try {
+    if (typeof jsonStr !== 'string' || jsonStr.length > 8_000_000) return false;
+    const filePath = getAiLearningFilePath();
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    await fs.promises.writeFile(tmpPath, jsonStr, 'utf8');
+    await fs.promises.rename(tmpPath, filePath);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('window:lock-pointer', async (event) => {
   try {
     // Execute with userGesture=true so Standoff auto-locks pointer immediately without requiring a click

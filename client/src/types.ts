@@ -913,7 +913,12 @@ export interface Player {
   standoffPenaltyPulls?: number;
   pendingGunJengaPunishment?: GunJengaPunishment | null;
   clientVersion?: string;
+  /** Local Bot Match: this player is controlled by the AI bot. */
+  isBot?: boolean;
+  botDifficulty?: BotDifficulty;
 }
+
+export type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD';
 
 export interface BlockState {
   id: number;

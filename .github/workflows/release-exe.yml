@@ -48,6 +48,12 @@ jobs:
             npm --prefix client version $ver --no-git-tag-version --allow-same-version
           }
 
+      - name: Evaluate AI telemetry & train updated bot weights
+        env:
+          VITE_SUPABASE_URL: ${{ inputs.supabase_url || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ inputs.supabase_anon_key || vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+        run: node scripts/evaluateAndTrainBot.mjs
+
       - name: Build Windows portable & installer .exe
         env:
           VITE_SUPABASE_URL: ${{ inputs.supabase_url || vars.VITE_SUPABASE_URL }}
@@ -84,6 +90,12 @@ jobs:
             VER="${BASH_REMATCH[1]}"
             npm --prefix client version "$VER" --no-git-tag-version --allow-same-version
           fi
+
+      - name: Evaluate AI telemetry & train updated bot weights
+        env:
+          VITE_SUPABASE_URL: ${{ inputs.supabase_url || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ inputs.supabase_anon_key || vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+        run: node scripts/evaluateAndTrainBot.mjs
 
       - name: Build macOS .dmg and .zip (Apple Silicon arm64 & Intel x64)
         env:

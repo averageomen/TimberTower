@@ -1,0 +1,39 @@
+{
+  "trainedForVersion": "1.0.49",
+  "generation": 1,
+  "trainedAt": "2026-12-14T22:53:25.158Z",
+  "evaluatedMatches": 0,
+  "evaluatedMoves": 0,
+  "pullWeights": {
+    "fullThreeCenter": 150,
+    "fullThreeEdge": 130,
+    "twoWithCenterEdge": 48,
+    "twoCenterRisky": -110,
+    "twoOuterRisky": -95,
+    "singlePillar": -320,
+    "layerHeightGain": 1.7,
+    "upperLoadPenalty": -18,
+    "tungstenPenalty": -125,
+    "heavyPenalty": -60,
+    "burnPenalty": -28,
+    "icePenalty": -20,
+    "oilPenalty": -14,
+    "bouncyPenalty": -12,
+    "poopedPenalty": -8,
+    "mysteryWantedBonus": 36,
+    "mysteryDenyBonus": 8
+  },
+  "placementWeights": {
+    "supportAreaGain": 3.6,
+    "supportCountGain": 1.4,
+    "balanceErrorPenalty": 4.6
+  },
+  "abilityWeights": {
+    "divineMinRisk": 0.26,
+    "lawAndOrderMinRisk": 0.24,
+    "doublePullMinRisk": 0.08,
+    "speedrunMaxRisk": 0.44,
+    "offTurnAmbushDelayMs": 2050,
+    "powerUpPreference": {}
+  }
+}

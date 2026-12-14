@@ -30,6 +30,8 @@ interface JengaUpdaterBridge {
   }>;
   startUpdate: (downloadUrl: string) => Promise<void>;
   requestPointerLock?: () => Promise<boolean>;
+  loadAiLearningData?: () => Promise<string | null>;
+  saveAiLearningData?: (jsonStr: string) => Promise<boolean>;
   onProgress: (callback: (percent: number) => void) => () => void;
   onError: (callback: (message: string) => void) => () => void;
 }

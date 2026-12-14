@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.48',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.49',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.48')
+VALUES (1, '1.0.49')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();
@@ -108,7 +108,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.48');
+  min_ver := COALESCE(min_ver, '1.0.49');
 
   IF client_ver IS NULL OR public.compare_semver(client_ver, min_ver) < 0 THEN
     RAISE EXCEPTION 'CLIENT_UPDATE_REQUIRED: Your client version (%) is outdated. Please update to v% or newer to play online.',
@@ -217,7 +217,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.48');
+  min_ver := COALESCE(min_ver, '1.0.49');
 
   is_allowed := (client_ver IS NOT NULL AND public.compare_semver(client_ver, min_ver) >= 0);
 
@@ -249,7 +249,7 @@ BEGIN
   SELECT min_client_version INTO min_ver
   FROM public.jenga_app_config
   WHERE id = 1;
-  min_ver := COALESCE(min_ver, '1.0.48');
+  min_ver := COALESCE(min_ver, '1.0.49');
 
   IF NEW.writer_client_version IS NULL
      OR public.compare_semver(NEW.writer_client_version, min_ver) < 0
@@ -422,3 +422,38 @@ CREATE TRIGGER trg_sync_jenga_room_timers
 -- Clean up any leftover abandoned rooms older than 1 hour immediately
 DELETE FROM public.jenga_rooms
 WHERE updated_at < now() - INTERVAL '1 hour';
+
+-- ============================================================================
+-- Persistent Global AI Move & Match Telemetry (Update-to-Update Bot Training)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.jenga_ai_telemetry (
+  id BIGSERIAL PRIMARY KEY,
+  client_version TEXT NOT NULL,
+  difficulty TEXT NOT NULL DEFAULT 'NORMAL',
+  preset_mode TEXT NOT NULL DEFAULT 'STANDARD',
+  rules_mode TEXT NOT NULL DEFAULT 'CLASSIC',
+  bot_won BOOLEAN NOT NULL DEFAULT false,
+  total_moves INTEGER NOT NULL DEFAULT 0,
+  peak_layers INTEGER NOT NULL DEFAULT 18,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_jenga_ai_telemetry_created_at
+  ON public.jenga_ai_telemetry (created_at DESC);
+
+ALTER TABLE public.jenga_ai_telemetry ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow guest insert jenga_ai_telemetry" ON public.jenga_ai_telemetry;
+CREATE POLICY "Allow guest insert jenga_ai_telemetry"
+  ON public.jenga_ai_telemetry
+  FOR INSERT
+  TO anon, authenticated
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow guest read jenga_ai_telemetry" ON public.jenga_ai_telemetry;
+CREATE POLICY "Allow guest read jenga_ai_telemetry"
+  ON public.jenga_ai_telemetry
+  FOR SELECT
+  TO anon, authenticated
+  USING (true);

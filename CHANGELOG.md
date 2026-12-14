@@ -1,5 +1,15 @@
 # Timber Stack Changelog
 
+## v1.0.49
+### Local Bot Match Mode (1v1 vs Smart AI) & Update-to-Update Self-Learning AI Engine
+- **🤖 New Local Bot Match Mode (`Easy` / `Normal` / `Hard`)**:
+  - Solo players can now challenge an intelligent AI opponent (`🤖 Rookie Bot`, `🤖 Timber Bot`, or `🤖 Grandmaster Bot`) across **all** local game modes (`Classic`, `Standard`, `Super Stack`, `Hot Tower`, `Bounce House`, `GunJenga`, `Elimination Tower`, `Custom`, and `Group Effort`).
+  - **Real-Time Physical Rapier Gameplay**: The bot inspects blocks, physically **probes** bricks before the `0.35` commit threshold (backing off to pick another brick if pinched tight or if upper layers shift), slides bricks out with real friction, lifts clear outside the tower, aligns over the best-supported top slot, and drops to settle.
+  - **Smart Ability & Off-Turn Ambush AI**: Uses pre-pull buffs (`Law & Order` / `Perfect Alignment`, `Divine Intervention` / `Divine Protection`, `Easy Extract`, `Shim`, `The Rapture`, `Piece on Hand`, `Karate Flick`, `Standoff`), targeted sabotage (`Zone Call`, `Row Call`, `Ice Block`, `Mirage Block` / `Mirage Hell`, `Burning Hand` / `Inferno`, `Lead` / `Tungsten`, `Double Pull`, `Shot Clock`, `Smoke Screen`, `Speedrun Wager`), post-extract combos (`This ain't mine`, `Blink Place`, `Superglue`, `Bouncy Castle`, emergency `Return Receipt`), and off-turn ambushes (`Baby Oil`, `Diddy Party`, `Disco Fever`, `Pigeon` / `Eagle Landing`, `Smite` / `Super-Smite`) — and unlocks **Baby Oil / Diddy Party** for solo players during the bot's turn!
+- **🧠 Persistent Update-to-Update AI Move Memory, Evaluation & Training**:
+  - Saves structural pull feature vectors, placement support/balance metrics, ability outcomes, and match results persistently to disk (`userData/ai-learning-data.json`) + `localStorage` and syncs anonymized telemetry batches to Supabase (`public.jenga_ai_telemetry`).
+  - Automatically evaluates saved move data and retrains pull, placement, and ability weights on every app update (and incrementally across matches), plus added `npm run ai:train` (`scripts/evaluateAndTrainBot.mjs`) into the release build pipeline so every update evaluates accumulated telemetry and ships newly trained baseline weights.
+
 ## v1.0.48
 ### Standoff Stability & Rift Exit Animation, Auto-Pointer Lock, Fullscreen Launch, Duel Punishment Wheel & GunJenga Rematch Fix
 - **🛠️ Fixed Standoff Entry Crash & Vertical Brick Teleport Bug**:

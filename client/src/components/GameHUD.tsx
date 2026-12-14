@@ -234,12 +234,15 @@ export function GameHUD({
   }, [chatMessages]);
 
   const activePlayer = roomState.players[roomState.currentTurnIndex];
+  const isBotMatch = mode === 'LOCAL' && roomState.players.some((p) => p.isBot);
   const isGroupEffort =
     roomState.presetMode === 'GROUP_EFFORT' && Boolean(roomState.groupEffort);
   const groupEffort = isGroupEffort ? roomState.groupEffort ?? null : null;
   const myPlayer =
     mode === 'LOCAL'
-      ? activePlayer
+      ? isBotMatch
+        ? roomState.players.find((p) => !p.isBot) ?? activePlayer
+        : activePlayer
       : roomState.players.find((p) => p.id === mySocketId);
   const myPlayerId = myPlayer?.id ?? null;
   const myGroupState =
@@ -254,9 +257,12 @@ export function GameHUD({
         roomState.status === 'PLAYING' &&
           !wheelSpinActive &&
           myGroupState &&
-          !myGroupState.completedRound
+          !myGroupState.completedRound &&
+          (!isBotMatch || activePlayer?.id === myPlayerId)
       )
-    : mode === 'LOCAL' || (Boolean(mySocketId) && activePlayer?.id === mySocketId);
+    : isBotMatch
+      ? Boolean(myPlayerId && activePlayer?.id === myPlayerId)
+      : mode === 'LOCAL' || (Boolean(mySocketId) && activePlayer?.id === mySocketId);
 
   const myActiveBlockId = isGroupEffort
     ? myGroupState?.activeBlockId ?? null
@@ -419,8 +425,14 @@ export function GameHUD({
                 )}
               </button>
             ) : (
-              <div className="rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-1.5 text-xs font-semibold text-amber-200 backdrop-blur-md">
-                Local Mode
+              <div
+                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold backdrop-blur-md ${
+                  isBotMatch
+                    ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-200'
+                    : 'border-stone-700/80 bg-stone-900/85 text-amber-200'
+                }`}
+              >
+                {isBotMatch ? '🤖 Bot Match' : 'Local Mode'}
               </div>
             )}
 
@@ -504,8 +516,11 @@ export function GameHUD({
                 : idx === roomState.currentTurnIndex &&
                   roomState.status !== 'GAME_OVER' &&
                   !player.eliminated;
-              const isMe = mode === 'ONLINE' && player.id === mySocketId;
-              const isLocalFocused = mode === 'LOCAL' && idx === roomState.currentTurnIndex;
+              const isMe =
+                (mode === 'ONLINE' && player.id === mySocketId) ||
+                (isBotMatch && !player.isBot);
+              const isLocalFocused =
+                mode === 'LOCAL' && !isBotMatch && idx === roomState.currentTurnIndex;
               const debuffMeta = gePs?.debuff ? POWER_UP_META[gePs.debuff] : null;
               return (
                 <div
@@ -535,6 +550,22 @@ export function GameHUD({
                     {player.name}
                     {isMe ? ' (You)' : ''}
                   </span>
+                  {player.isBot && (
+                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider text-emerald-300">
+                      AI
+                    </span>
+                  )}
+                  {player.isBot &&
+                    player.powerUp &&
+                    !player.eliminated &&
+                    roomState.powerUpsEnabled !== false && (
+                      <span
+                        title="Bot is holding a secret Power-Up!"
+                        className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
+                      >
+                        ⚡
+                      </span>
+                    )}
                   {(player.standoffPenaltyPulls ?? 0) > 0 && !player.eliminated && (
                     <span
                       title={`Standoff loser penalty: must pull ${player.standoffPenaltyPulls} blocks under a 22.5s Shot Clock`}
@@ -601,7 +632,7 @@ export function GameHUD({
                         : mode === 'LOCAL'
                           ? `${activePlayer?.name ?? 'Player'}'s Pull (${completedCount}/${totalParticipants})`
                           : `🤝 Pull Together! (${completedCount}/${totalParticipants} Placed)`
-                    : mode === 'LOCAL'
+                    : mode === 'LOCAL' && !isBotMatch
                       ? `${activePlayer?.name ?? 'Player'}'s Turn`
                       : isMyTurn
                         ? 'Your Turn!'
@@ -654,7 +685,9 @@ export function GameHUD({
                           ? roomState.activeTurnZoneCall
                             ? `🎯 Zone Call: Pull ONLY from the ${roomState.activeTurnZoneCall.toLowerCase()} third!`
                             : 'Pull any block below the top layer'
-                          : 'Watch your opponent move'}
+                          : activePlayer?.isBot
+                            ? '🤖 Bot is reading the tower & making its move...'
+                            : 'Watch your opponent move'}
               </div>
             )}
 
@@ -1454,7 +1487,7 @@ export function GameHUD({
               const canActivateNow =
                 roomState.status === 'PLAYING' &&
                 (isOpponentTurnOnly
-                  ? mode === 'ONLINE' && !isMyTurn
+                  ? (mode === 'ONLINE' || isBotMatch) && !isMyTurn
                   : isAnyTurnAbility
                     ? true
                     : isMyTurn);
@@ -1608,8 +1641,8 @@ export function GameHUD({
                             ? POWER_UP_META[powerUpTargeting].targetPrompt || 'Click a target block'
                             : activeBlockingAbility
                               ? `Unavailable while ${activeBlockingAbility} is active`
-                              : isOpponentTurnOnly && mode === 'LOCAL'
-                                ? "Online opponent's turn only"
+                              : isOpponentTurnOnly && mode === 'LOCAL' && !isBotMatch
+                                ? "Online or Bot Match opponent's turn only"
                                 : isOpponentTurnOnly && isMyTurn
                                   ? "Use during opponent's turn only"
                                   : needsLockedBlock
