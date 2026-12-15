@@ -48,31 +48,31 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
   EASY: {
     thinkMinMs: 1500,
     thinkMaxMs: 2600,
-    pullSpeed: 1.75,
-    probeTolerance: 0,
-    maxProbes: 0,
+    pullSpeed: 1.6,
+    probeTolerance: 0.15,
+    maxProbes: 1,
     pullChoiceSpread: 6,
     placeChoiceSpread: 3,
     abilityUseChance: 0.55,
     judgmentNoise: 55,
   },
   NORMAL: {
-    thinkMinMs: 1100,
-    thinkMaxMs: 2000,
-    pullSpeed: 1.35,
-    probeTolerance: 0.075,
+    thinkMinMs: 1050,
+    thinkMaxMs: 1850,
+    pullSpeed: 1.3,
+    probeTolerance: 0.11,
     maxProbes: 2,
     pullChoiceSpread: 2,
     placeChoiceSpread: 2,
-    abilityUseChance: 0.8,
+    abilityUseChance: 0.82,
     judgmentNoise: 18,
   },
   HARD: {
-    thinkMinMs: 800,
-    thinkMaxMs: 1500,
+    thinkMinMs: 750,
+    thinkMaxMs: 1400,
     pullSpeed: 1.15,
-    probeTolerance: 0.04,
-    maxProbes: 4,
+    probeTolerance: 0.095,
+    maxProbes: 2,
     pullChoiceSpread: 1,
     placeChoiceSpread: 1,
     abilityUseChance: 0.95,
@@ -210,18 +210,37 @@ export function rankBotPullCandidates(
       if (inLayer.length === 3 && b.slot === 1) score += 14 * riskAppetite;
     }
 
-    // Active Power-Up Hunter: when a '?' mystery block sits on a structurally safe row,
-    // prioritize grabbing it like a real human player (instead of always taking a plain upper-center brick!)
+    // Structural load-bearing check: avoid pulling blocks that directly support thin/fragile upper layers
+    // or sit immediately above a single-pillar pivot (which drags resting bricks off the tower!)
+    const aboveLayer = list.filter((o) => !o.isRemoved && o.layer === b.layer + 1);
+    const belowLayer =
+      b.layer > 0 ? list.filter((o) => !o.isRemoved && o.layer === b.layer - 1) : [];
+    const supportsFragileUpper = aboveLayer.length === 1;
+    if (supportsFragileUpper) {
+      // Single pillar resting directly on this row -> pulling here often drags or tips the whole upper stack
+      score -= b.slot === 1 ? 85 : 42;
+    } else if (aboveLayer.length === 2 && !aboveLayer.some((o) => o.slot === 1)) {
+      // Two outer bricks resting on this row without center support -> risky friction & torque
+      score -= 34;
+    }
+    if (b.layer > 0 && belowLayer.length === 1) {
+      // Directly above a 1-block fulcrum -> pulling here twists the pivot!
+      score -= 48;
+    }
+
+    // Active Power-Up Hunter: when a '?' mystery block sits on a structurally safe, non-load-bearing row,
+    // strongly prioritize grabbing it like a real human player!
     if (b.hasMysteryPowerUp) {
       const isStructurallySafeRow =
-        inLayer.length >= 3 ||
-        (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1);
+        !supportsFragileUpper &&
+        (inLayer.length >= 3 ||
+          (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1));
       if (isStructurallySafeRow) {
         if (wantsMysteryPowerUp) {
-          score += difficulty === 'EASY' ? 32 : 52;
+          score += difficulty === 'EASY' ? 48 : 82;
         } else {
-          // Even when holding a power-up, mildly prefer denying '?' blocks from the opponent
-          score += 18;
+          // Even when holding a power-up, prefer denying '?' blocks from the opponent
+          score += 24;
         }
       }
     }

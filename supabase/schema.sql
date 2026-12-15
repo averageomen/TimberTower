@@ -494,7 +494,7 @@ CREATE TABLE IF NOT EXISTS public.jenga_ai_models (
   id BIGSERIAL PRIMARY KEY,
   generation INTEGER NOT NULL,
   label TEXT NOT NULL,
-  client_version TEXT NOT NULL DEFAULT '1.0.53',
+  client_version TEXT NOT NULL DEFAULT '1.0.54',
   evaluated_matches INTEGER NOT NULL DEFAULT 0,
   evaluated_moves INTEGER NOT NULL DEFAULT 0,
   evaluated_standoffs INTEGER NOT NULL DEFAULT 0,

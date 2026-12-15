@@ -3613,9 +3613,9 @@ function TowerPhysicsContent({
             const curVec = new THREE.Vector3(cur.x, cur.y, cur.z);
             const posErr = targetPos.clone().sub(curVec);
 
-            const maxPullVel = pullElapsedMs > 3500 ? 9.5 : 7.5;
+            const maxPullVel = pullElapsedMs > 3500 ? 5.6 : 4.2;
             const axisVel = THREE.MathUtils.clamp(
-              posErr.dot(bSession.pullAxis) * 14,
+              posErr.dot(bSession.pullAxis) * 11,
               -maxPullVel,
               maxPullVel
             );
@@ -3651,32 +3651,53 @@ function TowerPhysicsContent({
 
             const pulledDist = curVec.distanceTo(bSession.startBlockPos);
 
-            // Smart pre-commit probe check: if upper blocks twitch or the brick is wedged tight, abort & test another!
-            if (
-              !bSession.committed &&
-              pulledDist < 0.31 &&
-              botProbesUsedRef.current < profile.maxProbes
-            ) {
+            // Smart pre-commit load-bearing & friction probe:
+            // - Ignores tiny harmless wood rubs (especially on '?' mystery blocks so bots don't abandon power-ups!)
+            // - Immediately aborts if upper blocks are being DRAGGED along the pull axis (load-bearing block!)
+            // - Allows 1 emergency abort on severe upper-block drag even after normal probes are spent
+            const canNormalProbe = botProbesUsedRef.current < profile.maxProbes;
+            const canEmergencyDragAbort = botProbesUsedRef.current < profile.maxProbes + 1;
+            if (!bSession.committed && pulledDist < 0.32 && canEmergencyDragAbort) {
               let maxUpperShift = 0;
-              if (profile.probeTolerance > 0 && pulledDist > 0.04) {
+              let maxDragAlongPull = 0;
+              if (profile.probeTolerance > 0 && pulledDist > 0.05) {
                 for (const base of bSession.probeBaseline) {
                   const obBody = getLiveBody(base.id);
                   if (!obBody) continue;
                   try {
                     const ot = obBody.translation();
-                    const shift = Math.hypot(ot.x - base.x, ot.z - base.z);
+                    const ddx = ot.x - base.x;
+                    const ddz = ot.z - base.z;
+                    const shift = Math.hypot(ddx, ddz);
                     if (shift > maxUpperShift) maxUpperShift = shift;
+                    // Projection along pull direction: detects upper bricks literally riding/dragging with this block!
+                    const dragAlong =
+                      (ddx * bSession.pullAxis.x + ddz * bSession.pullAxis.z) * bSession.pullSign;
+                    if (dragAlong > maxDragAlongPull) maxDragAlongPull = dragAlong;
                   } catch {
                     // Ignore
                   }
                 }
               }
-              const tooTight = pullElapsedMs > 900 && pulledDist < 0.16;
+              // Give '?' mystery blocks slightly higher micro-rub tolerance so the bot doesn't abort safe power-ups
+              const effTolerance = bBlock.hasMysteryPowerUp
+                ? profile.probeTolerance * 1.35
+                : profile.probeTolerance;
+              const tooTight = canNormalProbe && pullElapsedMs > 680 && pulledDist < 0.13;
               const upperShifted =
-                profile.probeTolerance > 0 && maxUpperShift > profile.probeTolerance;
+                canNormalProbe && effTolerance > 0 && maxUpperShift > effTolerance;
+              const severeLoadDrag = maxDragAlongPull > 0.068;
 
-              if (tooTight || upperShifted) {
-                body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+              if (tooTight || upperShifted || severeLoadDrag) {
+                // Nudge the aborted block gently back toward its resting slot so we don't leave the tower crooked
+                body.setLinvel(
+                  {
+                    x: (bSession.startBlockPos.x - cur.x) * 3.5,
+                    y: 0,
+                    z: (bSession.startBlockPos.z - cur.z) * 3.5,
+                  },
+                  true
+                );
                 body.setAngvel({ x: 0, y: 0, z: 0 }, true);
                 soundEngine.stopSlide();
                 botTriedIdsRef.current.add(bSession.blockId);
