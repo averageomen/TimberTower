@@ -235,14 +235,20 @@ export function GameHUD({
 
   const activePlayer = roomState.players[roomState.currentTurnIndex];
   const isBotMatch = mode === 'LOCAL' && roomState.players.some((p) => p.isBot);
+  const isSelfPlayMatch =
+    mode === 'LOCAL' &&
+    roomState.players.length > 0 &&
+    roomState.players.every((p) => p.isBot);
   const isGroupEffort =
     roomState.presetMode === 'GROUP_EFFORT' && Boolean(roomState.groupEffort);
   const groupEffort = isGroupEffort ? roomState.groupEffort ?? null : null;
   const myPlayer =
     mode === 'LOCAL'
-      ? isBotMatch
-        ? roomState.players.find((p) => !p.isBot) ?? activePlayer
-        : activePlayer
+      ? isSelfPlayMatch
+        ? undefined
+        : isBotMatch
+          ? roomState.players.find((p) => !p.isBot) ?? activePlayer
+          : activePlayer
       : roomState.players.find((p) => p.id === mySocketId);
   const myPlayerId = myPlayer?.id ?? null;
   const myGroupState =
@@ -427,12 +433,18 @@ export function GameHUD({
             ) : (
               <div
                 className={`rounded-xl border px-3 py-1.5 text-xs font-semibold backdrop-blur-md ${
-                  isBotMatch
-                    ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-200'
-                    : 'border-stone-700/80 bg-stone-900/85 text-amber-200'
+                  isSelfPlayMatch
+                    ? 'border-cyan-400/55 bg-cyan-950/75 text-cyan-200'
+                    : isBotMatch
+                      ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-200'
+                      : 'border-stone-700/80 bg-stone-900/85 text-amber-200'
                 }`}
               >
-                {isBotMatch ? '🤖 Bot Match' : 'Local Mode'}
+                {isSelfPlayMatch
+                  ? '🧬 AI Self-Play'
+                  : isBotMatch
+                    ? '🤖 Bot Match'
+                    : 'Local Mode'}
               </div>
             )}
 

@@ -437,7 +437,7 @@ export function decideBotOffTurnAbility(
   const pw = botPlayer.powerUp ?? null;
   if (!pw || state.status !== 'PLAYING') return null;
   const activePlayer = state.players[state.currentTurnIndex];
-  if (!activePlayer || activePlayer.id === botPlayer.id || activePlayer.isBot) return null;
+  if (!activePlayer || activePlayer.id === botPlayer.id) return null;
 
   const profile = getBotProfile(difficulty);
   const humanGrabbedBlock = state.activeBlockId !== null;

@@ -22,12 +22,15 @@ import {
   shouldBotUseReturnReceipt,
 } from './ai/botBrain';
 import {
+  AiLearningSummary,
+  getAiLearningSummary,
   initAiLearningSystem,
   recordBotAbilityActivation,
   recordBotMatchFinished,
   recordPendingPullMove,
   resolvePendingMoveOutcome,
   startNewBotMatchTelemetry,
+  subscribeAiLearning,
 } from './ai/botLearning';
 import {
   AbilityNoticeState,
@@ -99,6 +102,7 @@ import {
   rollGunJengaPunishments,
   RoomState,
   sanitizeStableBlocks,
+  SelfPlayTrainingConfig,
   SETTLING_DURATION_MS,
   ShimWedgeState,
   SHOT_CLOCK_TURN_DURATION_MS,
@@ -192,9 +196,11 @@ function createLocalRoomState(
   presetMode: GamePresetMode = 'STANDARD',
   customConfig: CustomGameConfig = createDefaultCustomConfig(),
   superPowerUpsEnabled: boolean = true,
-  botDifficulty: BotDifficulty | null = null
+  botDifficulty: BotDifficulty | null = null,
+  selfPlayBots: Array<{ name: string; difficulty: BotDifficulty }> | null = null
 ): RoomState {
-  const isBotMatch = botDifficulty !== null;
+  const isSelfPlay = Boolean(selfPlayBots && selfPlayBots.length >= 2);
+  const isBotMatch = isSelfPlay || botDifficulty !== null;
   const localCustomConfig: CustomGameConfig = {
     ...customConfig,
     enabledPowerUps: isBotMatch
@@ -210,36 +216,47 @@ function createLocalRoomState(
     isGunJenga ||
     (presetMode === 'CUSTOM' && localCustomConfig.enabledPowerUps.length > 0);
   const initialBlocks = createInitialBlocks(powerUpsEnabled && !isGunJenga);
-  const players = isBotMatch
-    ? [
-        {
-          id: 'local-0',
-          name: playerNames[0]?.trim() || 'Player 1',
-          score: 0,
-          isHost: true,
-          connected: true,
-          eliminated: false,
-          isBot: false,
-        },
-        {
-          id: 'bot-1',
-          name: BOT_NAMES[botDifficulty],
-          score: 0,
-          isHost: false,
-          connected: true,
-          eliminated: false,
-          isBot: true,
-          botDifficulty,
-        },
-      ]
-    : playerNames.map((name, idx) => ({
-        id: `local-${idx}`,
-        name,
+  const players = isSelfPlay && selfPlayBots
+    ? selfPlayBots.map((b, idx) => ({
+        id: `bot-${idx}`,
+        name: b.name,
         score: 0,
         isHost: idx === 0,
         connected: true,
         eliminated: false,
-      }));
+        isBot: true,
+        botDifficulty: b.difficulty,
+      }))
+    : isBotMatch && botDifficulty
+      ? [
+          {
+            id: 'local-0',
+            name: playerNames[0]?.trim() || 'Player 1',
+            score: 0,
+            isHost: true,
+            connected: true,
+            eliminated: false,
+            isBot: false,
+          },
+          {
+            id: 'bot-1',
+            name: BOT_NAMES[botDifficulty],
+            score: 0,
+            isHost: false,
+            connected: true,
+            eliminated: false,
+            isBot: true,
+            botDifficulty,
+          },
+        ]
+      : playerNames.map((name, idx) => ({
+          id: `local-${idx}`,
+          name,
+          score: 0,
+          isHost: idx === 0,
+          connected: true,
+          eliminated: false,
+        }));
 
   if (isGroupEffort) {
     const now = Date.now();
@@ -385,6 +402,19 @@ export default function App() {
   const [botReadyToMove, setBotReadyToMove] = useState<boolean>(false);
   const [botHoveredBlockId, setBotHoveredBlockId] = useState<number | null>(null);
   const botOffTurnCheckedKeyRef = useRef<string>('');
+  const [selfPlaySession, setSelfPlaySession] = useState<{
+    speed: 1 | 2 | 3;
+    targetMatches: number;
+    completedMatches: number;
+    paused: boolean;
+    sessionStartMoves: number;
+  } | null>(null);
+  const [openLabOnLobbyReturn, setOpenLabOnLobbyReturn] = useState<boolean>(false);
+  const [liveAiSummary, setLiveAiSummary] = useState<AiLearningSummary>(() =>
+    getAiLearningSummary()
+  );
+  const selfPlaySpeedRef = useRef<1 | 2 | 3>(1);
+  selfPlaySpeedRef.current = selfPlaySession?.speed ?? 1;
 
   const remotePhysicsFrames = useRef<
     Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>
@@ -717,9 +747,7 @@ export default function App() {
   const applyLocalElimination = useCallback((reasonLabel: string) => {
     setLocalRoomState((prev) => {
       if (!prev || (prev.status !== 'PLAYING' && prev.status !== 'SETTLING')) return prev;
-      if (prev.players.some((p) => p.isBot)) {
-        resolvePendingMoveOutcome(false);
-      }
+      resolvePendingMoveOutcome(false);
       const loser = prev.players[prev.currentTurnIndex];
       const now = Date.now();
 
@@ -1020,9 +1048,9 @@ export default function App() {
     latestLocalSimTransformsRef.current.clear();
     setBotReadyToMove(false);
     setBotHoveredBlockId(null);
-    if (botDifficulty !== null) {
-      startNewBotMatchTelemetry();
-    }
+    setSelfPlaySession(null);
+    setOpenLabOnLobbyReturn(false);
+    startNewBotMatchTelemetry();
     setMode('LOCAL');
     const rosterNames =
       botDifficulty !== null
@@ -1088,6 +1116,66 @@ export default function App() {
     setMatchResetVersion((v) => v + 1);
   };
 
+  const handleStartSelfPlayTraining = (cfg: SelfPlayTrainingConfig) => {
+    soundEngine.unlock();
+    clearLocalTimers();
+    latestLocalSimTransformsRef.current.clear();
+    setBotReadyToMove(false);
+    setBotHoveredBlockId(null);
+    setOpenLabOnLobbyReturn(false);
+    startNewBotMatchTelemetry();
+    setMode('LOCAL');
+
+    const alphaLabels = ['Alpha', 'Beta', 'Gamma', 'Omega'];
+    const botsRoster: Array<{ name: string; difficulty: BotDifficulty }> = [];
+    for (let i = 0; i < cfg.botCount; i++) {
+      let diff: BotDifficulty = 'HARD';
+      if (cfg.difficultyMode === 'NORMAL_VS_HARD') {
+        diff = i % 2 === 0 ? 'HARD' : 'NORMAL';
+      } else if (cfg.difficultyMode === 'MIXED') {
+        diff = (['HARD', 'NORMAL', 'EASY', 'HARD'] as const)[i] ?? 'HARD';
+      }
+      const tierTag = diff === 'HARD' ? 'GM' : diff === 'NORMAL' ? 'Smart' : 'Rookie';
+      botsRoster.push({
+        name: `🤖 ${alphaLabels[i] ?? `Bot ${i + 1}`} (${tierTag})`,
+        difficulty: diff,
+      });
+    }
+
+    setSelfPlaySession({
+      speed: cfg.speedMultiplier,
+      targetMatches: cfg.targetMatches,
+      completedMatches: 0,
+      paused: false,
+      sessionStartMoves: getAiLearningSummary().totalMovesLearned,
+    });
+
+    setChatMessages([
+      {
+        id: `selfplay-start-${Date.now()}`,
+        senderId: 'system',
+        senderName: 'AI Training Lab',
+        message: `🧬 AI Self-Play Training started (${botsRoster.map((b) => b.name).join(' vs ')}) at ${cfg.speedMultiplier}× speed!`,
+        emoji: '🧬',
+        system: true,
+        timestamp: Date.now(),
+      },
+    ]);
+
+    setLocalRoomState(
+      createLocalRoomState(
+        [],
+        cfg.rulesMode,
+        cfg.presetMode,
+        createDefaultCustomConfig(),
+        cfg.superPowerUpsEnabled,
+        null,
+        botsRoster
+      )
+    );
+    setMatchResetVersion((v) => v + 1);
+  };
+
   const handleHoverBlock = useCallback(
     (blockId: number | null) => {
       if (mode !== 'ONLINE' || !onlineRoomState) return;
@@ -1113,13 +1201,14 @@ export default function App() {
           !localRoomState.activeTurnNoPowerUpPickup &&
           Boolean(target?.hasMysteryPowerUp);
         const hasBotInMatch = localRoomState.players.some((p) => p.isBot);
-        if (hasBotInMatch && localRoomState.activeBlockId === null) {
+        if (localRoomState.activeBlockId === null) {
           const botObj = localRoomState.players.find((p) => p.isBot);
           recordPendingPullMove({
             blocks: localRoomState.blocks,
             blockId,
+            actorId: activePlayer?.id,
             actorIsBot: Boolean(activePlayer?.isBot),
-            difficulty: botObj?.botDifficulty ?? 'NORMAL',
+            difficulty: botObj?.botDifficulty ?? 'HARD',
             wantsMysteryPowerUp: Boolean(!activePlayer?.powerUp && powerUpsOn),
           });
         }
@@ -1627,13 +1716,14 @@ export default function App() {
           (loosestPingBlockId !== null ? POWER_UP_META.LOOSEST_PING.name : null);
         if (blockingAbility) return;
 
-        if (hasBotInMatch) {
+        {
           const timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN' = !isActorOnTurn
             ? 'OFF_TURN'
             : localRoomState.activeBlockId !== null
               ? 'POST_COMMIT'
               : 'PRE_PULL';
           recordBotAbilityActivation({
+            actorId,
             actorIsBot: Boolean(actorPlayer?.isBot),
             powerUp,
             timing,
@@ -2816,6 +2906,9 @@ export default function App() {
     if (localSettlingTimeoutRef.current !== null) {
       window.clearTimeout(localSettlingTimeoutRef.current);
     }
+    const curSpSpeed = selfPlaySpeedRef.current;
+    const effectiveSettleMs =
+      curSpSpeed >= 3 ? 1100 : curSpSpeed >= 2 ? 1750 : SETTLING_DURATION_MS;
     localSettlingTimeoutRef.current = window.setTimeout(() => {
       localSettlingTimeoutRef.current = null;
       let groupEffortNextMsgs: string[] = [];
@@ -2823,9 +2916,7 @@ export default function App() {
         if (!prev || prev.status !== 'SETTLING' || prev.settlingStartedAt === null) {
           return prev;
         }
-        if (prev.players.some((p) => p.isBot)) {
-          resolvePendingMoveOutcome(true);
-        }
+        resolvePendingMoveOutcome(true);
         const candidateBlocks: BlockState[] = prev.blocks.map((b) => {
           const live = latestLocalSimTransformsRef.current.get(b.id);
           return live && !b.isRemoved
@@ -3117,7 +3208,7 @@ export default function App() {
           })),
         ]);
       }
-    }, SETTLING_DURATION_MS);
+    }, effectiveSettleMs);
   }, []);
 
   const handleSettlingStabilityChange = useCallback(
@@ -3637,6 +3728,7 @@ export default function App() {
       setLocalRoomState((prev) => {
         if (!prev) return prev;
         if (prev.presetMode === 'GROUP_EFFORT') {
+          const allBots = prev.players.length >= 2 && prev.players.every((p) => p.isBot);
           const existingBot = prev.players.find((p) => p.isBot);
           const fresh = createLocalRoomState(
             prev.players.map((p) => p.name),
@@ -3644,7 +3736,13 @@ export default function App() {
             'GROUP_EFFORT',
             prev.customConfig,
             prev.superPowerUpsEnabled !== false,
-            existingBot?.botDifficulty ?? (existingBot ? 'NORMAL' : null)
+            allBots ? null : existingBot?.botDifficulty ?? (existingBot ? 'NORMAL' : null),
+            allBots
+              ? prev.players.map((p) => ({
+                  name: p.name,
+                  difficulty: p.botDifficulty ?? 'HARD',
+                }))
+              : null
           );
           return {
             ...fresh,
@@ -3700,6 +3798,7 @@ export default function App() {
 
   const handleExitToLobby = useCallback(() => {
     clearLocalTimers();
+    setSelfPlaySession(null);
     if (mode === 'ONLINE') {
       handleLeaveOnlineRoom();
     } else {
@@ -3766,20 +3865,25 @@ export default function App() {
   const isBotMatch = Boolean(
     mode === 'LOCAL' && activeRoomState?.players.some((p) => p.isBot)
   );
+  const isSelfPlayMatch = Boolean(
+    mode === 'LOCAL' &&
+      activeRoomState &&
+      activeRoomState.players.length > 0 &&
+      activeRoomState.players.every((p) => p.isBot)
+  );
   const myPlayerId = useMemo(() => {
     if (!activeRoomState) return null;
     if (mode === 'LOCAL') {
+      if (isSelfPlayMatch) {
+        return null;
+      }
       if (isBotMatch) {
-        return (
-          activeRoomState.players.find((p) => !p.isBot)?.id ??
-          activeRoomState.players[0]?.id ??
-          null
-        );
+        return activeRoomState.players.find((p) => !p.isBot)?.id ?? null;
       }
       return activeRoomState.players[activeRoomState.currentTurnIndex]?.id ?? null;
     }
     return mySocketId;
-  }, [activeRoomState, mode, mySocketId, isBotMatch]);
+  }, [activeRoomState, mode, mySocketId, isBotMatch, isSelfPlayMatch]);
 
   const isPhysicsHost = useMemo(() => {
     if (mode === 'LOCAL') return true;
@@ -4537,16 +4641,18 @@ export default function App() {
   // Initialize persistent AI learning store (runs update-boundary evaluation & training automatically!)
   useEffect(() => {
     void initAiLearningSystem();
+    return subscribeAiLearning(() => {
+      setLiveAiSummary(getAiLearningSummary());
+    });
   }, []);
 
-  // Finalize & persist Bot Match AI learning telemetry whenever a Bot Match concludes
+  // Finalize & persist AI learning telemetry whenever ANY Local Match (Bot, Self-Play, or Human Pass & Play) concludes
   const lastRecordedBotGameOverRef = useRef<number>(-1);
   useEffect(() => {
     if (
       mode !== 'LOCAL' ||
       !localRoomState ||
-      localRoomState.status !== 'GAME_OVER' ||
-      !localRoomState.players.some((p) => p.isBot)
+      localRoomState.status !== 'GAME_OVER'
     ) {
       return;
     }
@@ -4554,7 +4660,153 @@ export default function App() {
     if (lastRecordedBotGameOverRef.current === matchKey) return;
     lastRecordedBotGameOverRef.current = matchKey;
     recordBotMatchFinished(localRoomState);
-  }, [mode, localRoomState?.status, localRoomState?.towerRestoreVersion, localRoomState?.blocksMovedCount]);
+
+    if (selfPlaySession) {
+      setSelfPlaySession((prev) =>
+        prev ? { ...prev, completedMatches: prev.completedMatches + 1 } : null
+      );
+    }
+  }, [
+    mode,
+    localRoomState?.status,
+    localRoomState?.towerRestoreVersion,
+    localRoomState?.blocksMovedCount,
+    Boolean(selfPlaySession),
+  ]);
+
+  // Auto-Rematch loop for Bot-vs-Bot AI Self-Play Training Lab
+  useEffect(() => {
+    if (
+      mode !== 'LOCAL' ||
+      !selfPlaySession ||
+      selfPlaySession.paused ||
+      !localRoomState ||
+      localRoomState.status !== 'GAME_OVER'
+    ) {
+      return;
+    }
+    if (
+      selfPlaySession.targetMatches > 0 &&
+      selfPlaySession.completedMatches >= selfPlaySession.targetMatches
+    ) {
+      return;
+    }
+    const delayMs = selfPlaySession.speed >= 3 ? 850 : selfPlaySession.speed >= 2 ? 1150 : 1550;
+    const tid = window.setTimeout(() => {
+      handleRematch();
+    }, delayMs);
+    return () => window.clearTimeout(tid);
+  }, [
+    mode,
+    selfPlaySession?.paused,
+    selfPlaySession?.completedMatches,
+    selfPlaySession?.targetMatches,
+    selfPlaySession?.speed,
+    localRoomState?.status,
+    handleRematch,
+  ]);
+
+  // Capture Online Human vs Human Multiplayer moves, abilities, & match outcomes for AI training!
+  const onlineAiTrackRef = useRef<{
+    status: string;
+    activeBlockId: number | null;
+    blocksMovedCount: number;
+    abilityNoticeId: number | null;
+    lastElimAt: number | null;
+    blocks: BlockState[];
+  }>({
+    status: 'WAITING',
+    activeBlockId: null,
+    blocksMovedCount: 0,
+    abilityNoticeId: null,
+    lastElimAt: null,
+    blocks: [],
+  });
+
+  useEffect(() => {
+    if (mode !== 'ONLINE' || !onlineRoomState) return;
+    const prev = onlineAiTrackRef.current;
+    const cur = onlineRoomState;
+
+    // 1. Fresh online match started or rematched
+    if (
+      cur.status === 'PLAYING' &&
+      cur.blocksMovedCount === 0 &&
+      (prev.status === 'WAITING' || prev.status === 'GAME_OVER' || prev.blocksMovedCount > 0)
+    ) {
+      startNewBotMatchTelemetry();
+    }
+
+    // 2. Any online human player committed to pulling a block
+    if (
+      cur.status === 'PLAYING' &&
+      cur.activeBlockId !== null &&
+      prev.activeBlockId !== cur.activeBlockId &&
+      cur.pieceOnHandBlockId !== cur.activeBlockId &&
+      cur.raptureState?.blockId !== cur.activeBlockId &&
+      cur.thisAintMine?.blockId !== cur.activeBlockId
+    ) {
+      const turnPlayer = cur.players[cur.currentTurnIndex];
+      recordPendingPullMove({
+        blocks: prev.blocks.length > 0 ? prev.blocks : cur.blocks,
+        blockId: cur.activeBlockId,
+        actorId: turnPlayer?.id,
+        actorIsBot: false,
+        difficulty: 'HARD',
+        wantsMysteryPowerUp: Boolean(!turnPlayer?.powerUp && cur.powerUpsEnabled !== false),
+      });
+    }
+
+    // 3. Any online human player activated a power-up
+    const notice = cur.abilityNotice;
+    if (notice && notice.id !== prev.abilityNoticeId && cur.status === 'PLAYING') {
+      const actor = cur.players.find((p) => p.name === notice.actorName);
+      const turnPlayer = cur.players[cur.currentTurnIndex];
+      const isOffTurn = Boolean(actor && turnPlayer && actor.id !== turnPlayer.id);
+      recordBotAbilityActivation({
+        actorId: actor?.id ?? turnPlayer?.id,
+        actorIsBot: false,
+        powerUp: notice.powerUp,
+        timing: isOffTurn
+          ? 'OFF_TURN'
+          : prev.activeBlockId !== null
+            ? 'POST_COMMIT'
+            : 'PRE_PULL',
+        towerRisk: assessTowerRisk(cur.blocks).risk,
+      });
+    }
+
+    // 4. Online move settled cleanly!
+    if (cur.blocksMovedCount > prev.blocksMovedCount && cur.status === 'PLAYING') {
+      resolvePendingMoveOutcome(true);
+    }
+
+    // 5. Elimination collapse / timeout occurred mid-match
+    if (
+      cur.lastEliminatedAt &&
+      cur.lastEliminatedAt !== prev.lastElimAt &&
+      cur.status === 'PLAYING'
+    ) {
+      resolvePendingMoveOutcome(false);
+    }
+
+    // 6. Online match ended -> every client learns locally; Host uploads once to Supabase!
+    if (cur.status === 'GAME_OVER' && prev.status !== 'GAME_OVER') {
+      recordBotMatchFinished(cur, {
+        source: 'ONLINE_HUMAN',
+        uploadToCloud: isPhysicsHost,
+      });
+    }
+
+    onlineAiTrackRef.current = {
+      status: cur.status,
+      activeBlockId: cur.activeBlockId,
+      blocksMovedCount: cur.blocksMovedCount,
+      abilityNoticeId: cur.abilityNotice?.id ?? null,
+      lastElimAt: cur.lastEliminatedAt ?? null,
+      blocks: cur.blocks,
+    };
+  }, [mode, onlineRoomState, isPhysicsHost]);
 
   // Local Bot Match: Pre-pull thinking + intelligent pre-pull ability execution
   const localRoomStateRef = useRef<RoomState | null>(null);
@@ -4595,12 +4847,14 @@ export default function App() {
     const urgentTurn =
       Boolean(localRoomState.activeTurnSpeedrunWager) ||
       Boolean(localRoomState.burningBlock);
-    const thinkMs = urgentTurn
-      ? 360
+    const spSpeed = selfPlaySpeedRef.current;
+    const rawThinkMs = urgentTurn
+      ? 260
       : Math.round(
           profile.thinkMinMs +
             Math.random() * Math.max(100, profile.thinkMaxMs - profile.thinkMinMs)
         );
+    const thinkMs = spSpeed > 1 ? Math.max(110, Math.round(rawThinkMs / (spSpeed * 1.15))) : rawThinkMs;
 
     let postAbilityTimer: number | null = null;
     const thinkTimer = window.setTimeout(() => {
@@ -4658,19 +4912,21 @@ export default function App() {
     localRoomState?.thisAintMine?.id,
   ]);
 
-  // Local Bot Match: Off-turn reactive ambush during the human player's turn!
+  // Local Bot Match & Bot-vs-Bot Self-Play: Off-turn reactive ambush during an opponent's turn!
   useEffect(() => {
     if (
       !isBotMatch ||
-      !isMyTurn ||
       !localRoomState ||
       localRoomState.status !== 'PLAYING' ||
       localRoomState.powerUpsEnabled === false
     ) {
       return;
     }
-    const botPlayer = localRoomState.players.find((p) => p.isBot && !p.eliminated && p.powerUp);
-    if (!botPlayer) return;
+    const activeTurnPlayer = localRoomState.players[localRoomState.currentTurnIndex];
+    const ambushBot = localRoomState.players.find(
+      (p) => p.isBot && p.id !== activeTurnPlayer?.id && !p.eliminated && p.powerUp
+    );
+    if (!ambushBot) return;
 
     const interval = window.setInterval(() => {
       const latest = localRoomStateRef.current;
@@ -4678,12 +4934,13 @@ export default function App() {
       if (latest.standoff || latest.gunJengaReward || latest.lawAndOrder || latest.karateSmash) {
         return;
       }
-      const curBot = latest.players.find((p) => p.id === botPlayer.id);
+      const curBot = latest.players.find((p) => p.id === ambushBot.id);
       if (!curBot?.powerUp) return;
-      const checkKey = `${latest.turnStartedAt}-${curBot.powerUp}-${latest.activeBlockId ?? 'none'}`;
+      const checkKey = `${latest.turnStartedAt}-${curBot.id}-${curBot.powerUp}-${latest.activeBlockId ?? 'none'}`;
       if (botOffTurnCheckedKeyRef.current === checkKey) return;
+      const minAmbushDelay = selfPlaySpeedRef.current > 1 ? 650 : 1800;
       const elapsed = Date.now() - latest.turnStartedAt;
-      if (elapsed < 1800) return;
+      if (elapsed < minAmbushDelay) return;
       botOffTurnCheckedKeyRef.current = checkKey;
 
       const decision = decideBotOffTurnAbility(
@@ -4697,13 +4954,13 @@ export default function App() {
           actorPlayerId: curBot.id,
         });
       }
-    }, 650);
+    }, 550);
 
     return () => window.clearInterval(interval);
   }, [
     isBotMatch,
-    isMyTurn,
     localRoomState?.status,
+    localRoomState?.currentTurnIndex,
     localRoomState?.turnStartedAt,
     localRoomState?.powerUpsEnabled,
     localRoomState?.players,
@@ -4796,6 +5053,8 @@ export default function App() {
                 activeRoomState?.powerUpsEnabled !== false &&
                 !activeRoomState?.activeTurnNoPowerUpPickup
             )}
+            botSpeedMultiplier={selfPlaySession?.speed ?? 1}
+            speedrunUrgent={Boolean(activeRoomState?.activeTurnSpeedrunWager)}
             onBotHoverBlock={setBotHoveredBlockId}
             onBotClearedTower={handleBotClearedTower}
             onBotStuckCommitted={handleBotStuckCommitted}
@@ -4870,9 +5129,90 @@ export default function App() {
           onJoinOnlineRoom={handleJoinOnlineRoom}
           onStartOnlineGame={handleStartOnlineGame}
           onStartLocalGame={handleStartLocalGame}
+          onStartSelfPlayTraining={handleStartSelfPlayTraining}
+          initialOpenTrainingLab={openLabOnLobbyReturn}
           onLeaveOnlineRoom={handleLeaveOnlineRoom}
           onClearError={() => setLobbyError(null)}
         />
+      )}
+
+      {/* Floating Live AI Self-Play Training Lab Control Banner */}
+      {selfPlaySession && activeRoomState && !showLobby && (
+        <div className="pointer-events-auto fixed bottom-5 left-4 z-50 w-72 rounded-2xl border border-cyan-400/55 bg-stone-950/92 p-3 text-xs text-stone-200 shadow-2xl shadow-cyan-500/15 backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-extrabold text-cyan-300">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
+              <span>🧬 AI SELF-PLAY LAB</span>
+            </div>
+            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
+              Gen #{liveAiSummary.generation}
+            </span>
+          </div>
+
+          <div className="mt-1.5 flex items-center justify-between text-[11px] text-stone-300">
+            <span>
+              Matches:{' '}
+              <strong className="text-white">
+                {selfPlaySession.completedMatches}
+                {selfPlaySession.targetMatches > 0
+                  ? ` / ${selfPlaySession.targetMatches}`
+                  : ' (∞)'}
+              </strong>
+            </span>
+            <span>
+              Moves:{' '}
+              <strong className="text-emerald-300">
+                +{Math.max(0, liveAiSummary.totalMovesLearned - selfPlaySession.sessionStartMoves)}
+              </strong>{' '}
+              <span className="text-stone-400">({liveAiSummary.totalMovesLearned})</span>
+            </span>
+          </div>
+
+          <div className="mt-2 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
+              {([1, 2, 3] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() =>
+                    setSelfPlaySession((prev) => (prev ? { ...prev, speed: sp } : null))
+                  }
+                  className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-bold transition ${
+                    selfPlaySession.speed === sp
+                      ? 'border-cyan-400 bg-cyan-500/30 text-cyan-100'
+                      : 'border-stone-700 bg-stone-900 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  {sp}×
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelfPlaySession((prev) =>
+                    prev ? { ...prev, paused: !prev.paused } : null
+                  )
+                }
+                className="rounded-lg border border-stone-700 bg-stone-900 px-2 py-1 text-[10.5px] font-semibold text-amber-200 hover:border-amber-400/50"
+              >
+                {selfPlaySession.paused ? '▶ Auto' : '⏸ Pause'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenLabOnLobbyReturn(true);
+                  handleExitToLobby();
+                }}
+                className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2 py-1 text-[10.5px] font-bold text-rose-200 hover:bg-rose-900/80"
+              >
+                ⏹ Lab
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {activeRoomState?.standoff &&

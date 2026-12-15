@@ -920,6 +920,17 @@ export interface Player {
 
 export type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD';
 
+export interface SelfPlayTrainingConfig {
+  botCount: 2 | 3 | 4;
+  difficultyMode: 'HARD_VS_HARD' | 'NORMAL_VS_HARD' | 'MIXED';
+  presetMode: GamePresetMode;
+  rulesMode: GameRulesMode;
+  superPowerUpsEnabled: boolean;
+  speedMultiplier: 1 | 2 | 3;
+  /** 0 = Continuous infinite loop until stopped; >0 = stop auto-rematch after N matches */
+  targetMatches: number;
+}
+
 export interface BlockState {
   id: number;
   layer: number;

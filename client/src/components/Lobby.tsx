@@ -40,6 +40,7 @@ import {
   POWER_UP_META,
   PowerUpType,
   RoomState,
+  SelfPlayTrainingConfig,
   SUPER_STACK_POWER_UPS,
   SUPER_UPGRADE_CHANCE,
   SUPER_UPGRADE_MAP,
@@ -60,9 +61,12 @@ import {
 import { BOT_NAMES } from '../ai/botBrain';
 import {
   AiLearningSummary,
+  getActiveBotModel,
   getAiLearningSummary,
   subscribeAiLearning,
 } from '../ai/botLearning';
+
+const SECRET_AI_LAB_CODE = 'TRAINAI';
 
 function formatReleaseDate(iso: string): string {
   if (!iso) return '';
@@ -802,6 +806,8 @@ interface LobbyProps {
     superPowerUpsEnabled: boolean,
     botDifficulty?: BotDifficulty | null
   ) => void;
+  onStartSelfPlayTraining?: (config: SelfPlayTrainingConfig) => void;
+  initialOpenTrainingLab?: boolean;
   onLeaveOnlineRoom: () => void;
   onClearError: () => void;
 }
@@ -826,6 +832,8 @@ export function Lobby({
   onJoinOnlineRoom,
   onStartOnlineGame,
   onStartLocalGame,
+  onStartSelfPlayTraining,
+  initialOpenTrainingLab = false,
   onLeaveOnlineRoom,
   onClearError,
 }: LobbyProps) {
@@ -846,6 +854,55 @@ export function Lobby({
   const [localPlayStyle, setLocalPlayStyle] = useState<'BOT' | 'PASS_AND_PLAY'>('BOT');
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('NORMAL');
   const [aiSummary, setAiSummary] = useState<AiLearningSummary>(() => getAiLearningSummary());
+  const [showCodePrompt, setShowCodePrompt] = useState(false);
+  const [codeDraft, setCodeDraft] = useState('');
+  const [codeError, setCodeError] = useState(false);
+  const [trainingLabOpen, setTrainingLabOpen] = useState<boolean>(initialOpenTrainingLab);
+  const [selfPlayConfig, setSelfPlayConfig] = useState<SelfPlayTrainingConfig>({
+    botCount: 2,
+    difficultyMode: 'HARD_VS_HARD',
+    presetMode: 'STANDARD',
+    rulesMode: 'CLASSIC',
+    superPowerUpsEnabled: true,
+    speedMultiplier: 2,
+    targetMatches: 0,
+  });
+  const keySeqBufferRef = useRef<string>('');
+
+  useEffect(() => {
+    if (initialOpenTrainingLab) {
+      setTrainingLabOpen(true);
+    }
+  }, [initialOpenTrainingLab]);
+
+  // Secret keyboard code listener ("TRAINAI") anywhere on the Lobby screen
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key.length !== 1 || !/[a-zA-Z0-9]/.test(e.key)) return;
+      keySeqBufferRef.current = (keySeqBufferRef.current + e.key.toUpperCase()).slice(-12);
+      if (keySeqBufferRef.current.endsWith(SECRET_AI_LAB_CODE)) {
+        keySeqBufferRef.current = '';
+        setShowCodePrompt(false);
+        setCodeError(false);
+        setTrainingLabOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleSubmitSecretCode = () => {
+    if (codeDraft.trim().toUpperCase() === SECRET_AI_LAB_CODE) {
+      setCodeDraft('');
+      setCodeError(false);
+      setShowCodePrompt(false);
+      setTrainingLabOpen(true);
+    } else {
+      setCodeError(true);
+    }
+  };
 
   useEffect(() => {
     setAiSummary(getAiLearningSummary());
@@ -1301,13 +1358,55 @@ export function Lobby({
                 <Sparkles className="h-5 w-5" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="relative flex items-center gap-2">
                   <h1 className="text-xl font-bold tracking-tight text-amber-50">
                     TIMBER STACK
                   </h1>
-                  <span className="rounded-md bg-stone-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300/90">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCodePrompt((v) => !v);
+                      setCodeError(false);
+                    }}
+                    className="rounded-md bg-stone-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300/90 transition hover:bg-stone-700"
+                    title="Version"
+                  >
                     v{appVersion}
-                  </span>
+                  </button>
+                  {showCodePrompt && (
+                    <div className="absolute left-0 top-7 z-50 w-56 rounded-xl border border-stone-700 bg-stone-950/95 p-2.5 shadow-2xl backdrop-blur-md">
+                      <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                        Access Code
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="password"
+                          autoFocus
+                          value={codeDraft}
+                          onChange={(e) => {
+                            setCodeDraft(e.target.value);
+                            setCodeError(false);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSubmitSecretCode();
+                            if (e.key === 'Escape') setShowCodePrompt(false);
+                          }}
+                          placeholder="Enter code..."
+                          className="w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 font-mono text-xs text-stone-100 outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSubmitSecretCode}
+                          className="rounded-lg bg-cyan-500/25 px-2.5 py-1 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500/35"
+                        >
+                          Go
+                        </button>
+                      </div>
+                      {codeError && (
+                        <div className="mt-1 text-[10px] text-rose-400">Invalid code</div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <p className="text-xs text-amber-200/70">
                   3D Physics Multiplayer Jenga
@@ -2284,6 +2383,259 @@ export function Lobby({
           )}
         </div>
       </div>
+
+      {/* Secret Code-Unlocked AI Self-Play Training Lab Modal */}
+      {trainingLabOpen && (() => {
+        const activeModel = getActiveBotModel();
+        const pw = activeModel.pullWeights;
+        const plw = activeModel.placementWeights;
+        const topPrefEntries = Object.entries(activeModel.abilityWeights.powerUpPreference ?? {})
+          .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+          .slice(0, 4);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/82 p-4 backdrop-blur-md">
+            <div className="jenga-scroll max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-cyan-400/50 bg-gradient-to-b from-stone-900 via-stone-950 to-stone-950 p-5 text-stone-100 shadow-2xl shadow-cyan-500/20">
+              <div className="flex items-start justify-between gap-3 border-b border-stone-800 pb-3.5">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest text-cyan-300">
+                    🔐 Classified Access • AI Self-Play Lab
+                  </div>
+                  <h2 className="mt-1.5 text-lg font-black tracking-tight text-white">
+                    🧬 Train AI via Self-Play
+                  </h2>
+                  <p className="text-[11px] text-stone-400">
+                    Let AI bots battle each other in live 3D physics — every move, placement, ability, and Standoff saves &amp; retrains the model automatically.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTrainingLabOpen(false)}
+                  className="rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 text-xs font-bold text-stone-300 hover:bg-stone-800"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Live Neural Telemetry & Weights Snapshot */}
+              <div className="mt-3.5 space-y-2 rounded-xl border border-cyan-500/25 bg-stone-900/75 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-cyan-200">
+                    🧠 Model Gen #{aiSummary.generation} (v{aiSummary.trainedForVersion})
+                  </span>
+                  <span className="text-[11px] text-stone-300">
+                    <strong className="text-emerald-300">{aiSummary.totalMovesLearned}</strong> moves •{' '}
+                    <strong className="text-amber-200">{aiSummary.totalMatchesLearned}</strong> matches
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] text-stone-300">
+                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
+                    <div className="text-[9px] text-stone-500">3-Row Center</div>
+                    <div className="font-bold text-emerald-300">{pw.fullThreeCenter}</div>
+                  </div>
+                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
+                    <div className="text-[9px] text-stone-500">Balance Penalty</div>
+                    <div className="font-bold text-cyan-300">{plw.balanceErrorPenalty}</div>
+                  </div>
+                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
+                    <div className="text-[9px] text-stone-500">Upper Load</div>
+                    <div className="font-bold text-amber-300">{pw.upperLoadPenalty}</div>
+                  </div>
+                </div>
+                {topPrefEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[10px]">
+                    <span className="text-stone-400">Learned Abilities:</span>
+                    {topPrefEntries.map(([pwKey, score]) => {
+                      const meta = POWER_UP_META[pwKey as PowerUpType];
+                      if (!meta) return null;
+                      return (
+                        <span
+                          key={pwKey}
+                          className={`rounded px-1.5 py-0.5 font-semibold ${
+                            (score ?? 0) >= 0
+                              ? 'bg-emerald-500/20 text-emerald-200'
+                              : 'bg-rose-500/20 text-rose-200'
+                          }`}
+                        >
+                          {meta.emoji} {meta.name} {(score ?? 0) >= 0 ? `+${score}` : score}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Self-Play Configuration */}
+              <div className="mt-3.5 space-y-3">
+                {/* Bot Count & Matchup */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                      Bots in Match
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([2, 3, 4] as const).map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => setSelfPlayConfig((c) => ({ ...c, botCount: cnt }))}
+                          className={`rounded-lg border py-1.5 text-xs font-bold transition ${
+                            selfPlayConfig.botCount === cnt
+                              ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100'
+                              : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                          }`}
+                        >
+                          {cnt} Bots
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                      Simulation Speed
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([1, 2, 3] as const).map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => setSelfPlayConfig((c) => ({ ...c, speedMultiplier: sp }))}
+                          className={`rounded-lg border py-1.5 font-mono text-xs font-bold transition ${
+                            selfPlayConfig.speedMultiplier === sp
+                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                              : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                          }`}
+                        >
+                          {sp}×
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Difficulty Pairing */}
+                <div>
+                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                    Bot Intelligence Pairing
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'HARD_VS_HARD', label: 'Hard vs Hard', sub: 'Grandmaster' },
+                        { id: 'NORMAL_VS_HARD', label: 'Normal vs Hard', sub: 'Sparring' },
+                        { id: 'MIXED', label: 'Mixed Tiers', sub: 'Diverse data' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setSelfPlayConfig((c) => ({ ...c, difficultyMode: opt.id }))
+                        }
+                        className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                          selfPlayConfig.difficultyMode === opt.id
+                            ? 'border-cyan-400/85 bg-cyan-500/20 text-cyan-100'
+                            : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:text-stone-200'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold">{opt.label}</div>
+                        <div className="text-[9.5px] opacity-75">{opt.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Training Game Mode */}
+                <div>
+                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                    Training Mode
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { label: '✨ Standard', rules: 'CLASSIC', preset: 'STANDARD' },
+                        { label: '⚡ Super Stack', rules: 'CLASSIC', preset: 'SUPER_STACK' },
+                        { label: '🪵 Classic', rules: 'CLASSIC', preset: 'CLASSIC' },
+                        { label: '🔫 GunJenga', rules: 'CLASSIC', preset: 'GUN_JENGA' },
+                        { label: '💥 Elimination', rules: 'ELIMINATION', preset: 'STANDARD' },
+                        { label: '🔥 Hot Tower', rules: 'CLASSIC', preset: 'HOT_TOWER' },
+                      ] as const
+                    ).map((m) => {
+                      const active =
+                        selfPlayConfig.rulesMode === m.rules &&
+                        selfPlayConfig.presetMode === m.preset;
+                      return (
+                        <button
+                          key={m.label}
+                          type="button"
+                          onClick={() =>
+                            setSelfPlayConfig((c) => ({
+                              ...c,
+                              rulesMode: m.rules,
+                              presetMode: m.preset,
+                            }))
+                          }
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold transition ${
+                            active
+                              ? 'border-amber-400/80 bg-amber-500/20 text-amber-100'
+                              : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:text-stone-200'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Auto-Rematch Session Length */}
+                <div>
+                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                    Auto-Rematch Training Loop
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { val: 0, label: '∞ Continuous' },
+                        { val: 5, label: '5 Matches' },
+                        { val: 10, label: '10 Matches' },
+                        { val: 25, label: '25 Matches' },
+                      ] as const
+                    ).map((loop) => (
+                      <button
+                        key={loop.val}
+                        type="button"
+                        onClick={() =>
+                          setSelfPlayConfig((c) => ({ ...c, targetMatches: loop.val }))
+                        }
+                        className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
+                          selfPlayConfig.targetMatches === loop.val
+                            ? 'border-purple-400 bg-purple-500/25 text-purple-100'
+                            : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                        }`}
+                      >
+                        {loop.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrainingLabOpen(false);
+                    onStartSelfPlayTraining?.(selfPlayConfig);
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300 px-4 py-3 text-sm font-black text-stone-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  Launch AI Self-Play Training ({selfPlayConfig.botCount} Bots • {selfPlayConfig.speedMultiplier}×)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

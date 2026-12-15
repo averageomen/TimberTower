@@ -269,7 +269,7 @@ async function main() {
           clamp(placeW.supportAreaGain + pStep * (sample.placement.supportArea - 1.5), 2.0, 6.5).toFixed(3)
         );
         placeW.balanceErrorPenalty = Number(
-          clamp(placeW.balanceErrorPenalty - pStep * (sample.placement.balanceErr - 0.15) * 3.0, 2.5, 8.5).toFixed(3)
+          clamp(placeW.balanceErrorPenalty - pStep * (sample.placement.balanceErr - 0.15) * 4.5, 3.5, 16.0).toFixed(3)
         );
       }
     }

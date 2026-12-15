@@ -1,39 +1,44 @@
 {
-  "trainedForVersion": "1.0.49",
-  "generation": 1,
-  "trainedAt": "2026-12-14T22:53:25.158Z",
-  "evaluatedMatches": 0,
-  "evaluatedMoves": 0,
+  "trainedForVersion": "1.0.50",
+  "generation": 2,
+  "trainedAt": "2026-12-15T00:13:00.000Z",
+  "evaluatedMatches": 4,
+  "evaluatedMoves": 24,
   "pullWeights": {
-    "fullThreeCenter": 150,
-    "fullThreeEdge": 130,
-    "twoWithCenterEdge": 48,
-    "twoCenterRisky": -110,
-    "twoOuterRisky": -95,
-    "singlePillar": -320,
-    "layerHeightGain": 1.7,
-    "upperLoadPenalty": -18,
-    "tungstenPenalty": -125,
-    "heavyPenalty": -60,
-    "burnPenalty": -28,
-    "icePenalty": -20,
-    "oilPenalty": -14,
+    "fullThreeCenter": 162,
+    "fullThreeEdge": 124,
+    "twoWithCenterEdge": 50,
+    "twoCenterRisky": -125,
+    "twoOuterRisky": -108,
+    "singlePillar": -340,
+    "layerHeightGain": 1.85,
+    "upperLoadPenalty": -30,
+    "tungstenPenalty": -130,
+    "heavyPenalty": -62,
+    "burnPenalty": -30,
+    "icePenalty": -22,
+    "oilPenalty": -16,
     "bouncyPenalty": -12,
     "poopedPenalty": -8,
-    "mysteryWantedBonus": 36,
+    "mysteryWantedBonus": 34,
     "mysteryDenyBonus": 8
   },
   "placementWeights": {
-    "supportAreaGain": 3.6,
-    "supportCountGain": 1.4,
-    "balanceErrorPenalty": 4.6
+    "supportAreaGain": 3.85,
+    "supportCountGain": 2.2,
+    "balanceErrorPenalty": 11.2
   },
   "abilityWeights": {
-    "divineMinRisk": 0.26,
-    "lawAndOrderMinRisk": 0.24,
+    "divineMinRisk": 0.22,
+    "lawAndOrderMinRisk": 0.22,
     "doublePullMinRisk": 0.08,
-    "speedrunMaxRisk": 0.44,
-    "offTurnAmbushDelayMs": 2050,
-    "powerUpPreference": {}
+    "speedrunMaxRisk": 0.24,
+    "offTurnAmbushDelayMs": 1950,
+    "powerUpPreference": {
+      "THE_RAPTURE": 6.5,
+      "DOUBLE_PULL": 6.5,
+      "STANDOFF": -4.5,
+      "SPEEDRUN_WAGER": -8
+    }
   }
 }

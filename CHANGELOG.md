@@ -1,5 +1,16 @@
 # Timber Stack Changelog
 
+## v1.0.50
+### AI Gen #2 Telemetry Training Upgrades, Secret AI Self-Play Training Lab & Full Human Match Capture
+- **🧠 AI Gen #2 Upgrades (Trained from First Live Telemetry Dataset)**:
+  - **Anti-Cantilever Top Placement Guard**: Added a hard cantilever filter (`balanceErr <= 0.68`) and raised `balanceErrorPenalty` (`4.6 → 11.2`) + `supportCountGain` (`1.4 → 2.2`) after telemetry showed overhanging outer-edge drops caused 2 of 4 losses.
+  - **Speedrun Wager Urgency Boost**: Wired `Speedrun Wager` into the bot's urgent extraction path (`2.6×` pull & lift speed), strengthened `upperLoadPenalty` (`-18 → -30`), and tightened `speedrunMaxRisk` (`0.44 → 0.24`) so the bot no longer times out pulling heavy lower-row bricks on a 6-second clock.
+  - **Single-Pillar Bottleneck Counter-Balance**: Added lower-layer 1-block bottleneck overhang penalties and widened `fullThreeCenter` vs `fullThreeEdge` (`162` vs `124`) to counter single-pillar edge traps.
+- **🔐 Secret AI Self-Play Training Lab**:
+  - Added a hidden, code-gated **AI Self-Play Training Lab** where 2–4 AI bots battle each other autonomously in live 3D Rapier physics (including off-turn ambushes and Bot-vs-Bot Standoffs) with configurable modes, difficulty pairings, `1× / 2× / 3×` simulation speeds, live learned-weight inspection, and continuous auto-rematch loops.
+- **📊 Capture All Human Matches (Local & Online Multiplayer)**:
+  - Local Solo / Pass & Play matches and Online Multiplayer human-vs-human matches now capture pulls, human top-layer placement metrics, ability win-rate outcomes, and collapse traps for AI imitation + reinforcement training (Host uploads each online match once to Supabase `jenga_ai_telemetry`).
+
 ## v1.0.49
 ### Local Bot Match Mode (1v1 vs Smart AI) & Update-to-Update Self-Learning AI Engine
 - **🤖 New Local Bot Match Mode (`Easy` / `Normal` / `Hard`)**:

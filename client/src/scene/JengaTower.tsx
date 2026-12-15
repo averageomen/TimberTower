@@ -142,6 +142,8 @@ interface JengaTowerProps {
   botDifficulty?: BotDifficulty | null;
   botReadyToMove?: boolean;
   botWantsMysteryPowerUp?: boolean;
+  botSpeedMultiplier?: number;
+  speedrunUrgent?: boolean;
   onBotHoverBlock?: (blockId: number | null) => void;
   onBotClearedTower?: (blockId: number) => void;
   onBotStuckCommitted?: (blockId: number, stuckMs: number) => void;
@@ -701,6 +703,8 @@ function TowerPhysicsContent({
   botDifficulty = null,
   botReadyToMove = false,
   botWantsMysteryPowerUp = false,
+  botSpeedMultiplier = 1,
+  speedrunUrgent = false,
   onBotHoverBlock,
   onBotClearedTower,
   onBotStuckCommitted,
@@ -1708,7 +1712,33 @@ function TowerPhysicsContent({
         supportCount: number;
         balanceErr: number;
       }> = [];
+      const fallbackCantilevered: typeof scored = [];
       const placeWeights = getActiveBotModel().placementWeights;
+
+      // Detect any lower 1-block bottleneck pillars so we don't stack overhanging the unsupported side!
+      const layerMap = new Map<number, Array<{ x: number; z: number }>>();
+      for (const b of blocks) {
+        if (b.id === blockId || b.isRemoved || b.layer >= baseLayer) continue;
+        const ob = getLiveBody(b.id);
+        let bx = b.position[0];
+        let bz = b.position[2];
+        if (ob) {
+          try {
+            const ot = ob.translation();
+            bx = ot.x;
+            bz = ot.z;
+          } catch {
+            // fallback
+          }
+        }
+        const arr = layerMap.get(b.layer) ?? [];
+        arr.push({ x: bx, z: bz });
+        layerMap.set(b.layer, arr);
+      }
+      const singlePillars: Array<{ x: number; z: number }> = [];
+      for (const arr of layerMap.values()) {
+        if (arr.length === 1) singlePillars.push(arr[0]);
+      }
 
       for (const cand of rawCandidates) {
         const nearby = liveBoxes.filter((b) => b.y >= cand.baseY - BLOCK_HEIGHT * 2.2);
@@ -1762,26 +1792,42 @@ function TowerPhysicsContent({
         const supCx = weightedX / supportArea;
         const supCz = weightedZ / supportArea;
         const balanceErr = Math.hypot(resolved.x - supCx, resolved.z - supCz);
+        let bottleneckPenalty = 0;
+        for (const sp of singlePillars) {
+          bottleneckPenalty += Math.hypot(resolved.x - sp.x, resolved.z - sp.z) * 2.4;
+        }
         const score =
           supportArea * placeWeights.supportAreaGain +
           supportCount * placeWeights.supportCountGain -
           balanceErr * placeWeights.balanceErrorPenalty -
+          bottleneckPenalty -
           cand.layerPenalty;
 
         const resolvedLayer = Math.max(
           0,
           Math.round((resolved.y - BLOCK_HEIGHT / 2) / BLOCK_HEIGHT)
         );
-        scored.push({
+        const entry = {
           layer: resolvedLayer,
           slot: cand.slot,
-          pos: [resolved.x, resolved.y - 0.02, resolved.z],
+          pos: [resolved.x, resolved.y - 0.02, resolved.z] as Vec3,
           quat: cand.quat,
           score,
           supportArea,
           supportCount,
           balanceErr,
-        });
+        };
+        // Reject cantilevered overhang > 0.68 units that tips under gravity (learned from telemetry!)
+        if (balanceErr <= 0.68) {
+          scored.push(entry);
+        } else {
+          fallbackCantilevered.push(entry);
+        }
+      }
+
+      if (scored.length === 0 && fallbackCantilevered.length > 0) {
+        fallbackCantilevered.sort((a, b) => a.balanceErr - b.balanceErr);
+        scored.push(fallbackCantilevered[0]);
       }
 
       scored.sort((a, b) => b.score - a.score);
@@ -2188,6 +2234,55 @@ function TowerPhysicsContent({
         stashedOrientationRef.current = null;
         setDragBlockId(null);
         setStashedBlockId(null);
+
+        // Compute & record human placement support/balance metrics for AI imitation learning!
+        {
+          const placedExt = getWorldHalfExtents(finalQuat);
+          const bottomY = dropPos[1] - placedExt.hy;
+          let supArea = 0;
+          let wX = 0;
+          let wZ = 0;
+          let supCnt = 0;
+          for (const other of blocks) {
+            if (other.id === session.blockId || other.isRemoved) continue;
+            const ob = getLiveBody(other.id);
+            if (!ob) continue;
+            try {
+              const ot = ob.translation();
+              const orot = ob.rotation();
+              tempQuatB.set(orot.x, orot.y, orot.z, orot.w);
+              const oExt = getWorldHalfExtents(tempQuatB);
+              if (Math.abs(ot.y + oExt.hy - bottomY) > 0.3) continue;
+              const ox =
+                Math.min(dropPos[0] + placedExt.hx, ot.x + oExt.hx) -
+                Math.max(dropPos[0] - placedExt.hx, ot.x - oExt.hx);
+              const oz =
+                Math.min(dropPos[2] + placedExt.hz, ot.z + oExt.hz) -
+                Math.max(dropPos[2] - placedExt.hz, ot.z - oExt.hz);
+              if (ox > 0.04 && oz > 0.04) {
+                const area = ox * oz;
+                const cx =
+                  (Math.min(dropPos[0] + placedExt.hx, ot.x + oExt.hx) +
+                    Math.max(dropPos[0] - placedExt.hx, ot.x - oExt.hx)) /
+                  2;
+                const cz =
+                  (Math.min(dropPos[2] + placedExt.hz, ot.z + oExt.hz) +
+                    Math.max(dropPos[2] - placedExt.hz, ot.z - oExt.hz)) /
+                  2;
+                supArea += area;
+                wX += cx * area;
+                wZ += cz * area;
+                supCnt++;
+              }
+            } catch {
+              // ignore
+            }
+          }
+          if (supArea > 0.05) {
+            const balErr = Math.hypot(dropPos[0] - wX / supArea, dropPos[2] - wZ / supArea);
+            recordPendingPlacementMetrics(supArea, supCnt, balErr);
+          }
+        }
 
         // Wait until the placed block stops moving before starting the 3s SETTLING timer
         pendingPlacementRef.current = {
@@ -3308,7 +3403,10 @@ function TowerPhysicsContent({
       } else if (botReadyToMove || Boolean(thisAintMine)) {
         const profile = getBotProfile(botDifficulty);
         const dt = Math.min(delta, 0.05);
-        const isUrgent = Boolean(thisAintMine || burningBlockId !== null);
+        const speedMult = Math.max(1, Math.min(3.5, botSpeedMultiplier));
+        const isUrgent = Boolean(
+          thisAintMine || burningBlockId !== null || speedrunUrgent || speedMult >= 2
+        );
 
         // Pick a smart top-layer placement pose using live Rapier box support analysis
         const pickBotPlacementPose = (bid: number) => {
@@ -3471,7 +3569,13 @@ function TowerPhysicsContent({
             body.wakeUp();
             const pullElapsedMs = nowMs - bSession.pullStartedMs;
             const speedBoost =
-              isUrgent ? 2.4 : pullElapsedMs > 3200 ? 1.65 : 1.0;
+              Boolean(thisAintMine || burningBlockId !== null || speedrunUrgent)
+                ? 2.6 * Math.max(1, speedMult * 0.75)
+                : speedMult > 1
+                  ? speedMult * 1.35
+                  : pullElapsedMs > 3200
+                    ? 1.65
+                    : 1.0;
             const effectivePullSpeed = profile.pullSpeed * speedBoost;
             bSession.pullDistTarget = Math.min(
               6.6,

@@ -108,9 +108,16 @@ export interface RecordedAbilitySample {
   actorWonMatch: boolean;
 }
 
+export type AiMatchSource =
+  | 'BOT_MATCH'
+  | 'SELF_PLAY'
+  | 'LOCAL_HUMAN'
+  | 'ONLINE_HUMAN';
+
 export interface RecordedMatchSample {
   ts: number;
   ver: string;
+  source?: AiMatchSource;
   difficulty: BotDifficulty;
   presetMode: GamePresetMode;
   rulesMode: GameRulesMode;
@@ -335,9 +342,9 @@ export function evaluateAndTrainDataset(
         );
         nextModel.placementWeights.balanceErrorPenalty = clamp(
           nextModel.placementWeights.balanceErrorPenalty -
-            pStep * (sample.placement.balanceErr - 0.15) * 3.0,
-          2.5,
-          8.5
+            pStep * (sample.placement.balanceErr - 0.15) * 4.5,
+          3.5,
+          16.0
         );
       }
     }
@@ -446,6 +453,7 @@ let initialized = false;
 const listeners = new Set<() => void>();
 
 let pendingMove: {
+  actorId: string;
   actorIsBot: boolean;
   difficulty: BotDifficulty;
   features: PullFeatureVector;
@@ -457,6 +465,7 @@ let pendingMove: {
 } | null = null;
 
 let currentMatchAbilities: Array<{
+  actorId: string;
   actorIsBot: boolean;
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
@@ -644,10 +653,11 @@ export function startNewBotMatchTelemetry(): void {
   currentMatchMovesBuffer = [];
 }
 
-/** Records a committed block pull so we can score whether this feature choice survived or collapsed. */
+/** Records a committed block pull (from Bot OR Human in local/online play) for AI learning. */
 export function recordPendingPullMove(params: {
   blocks: readonly BlockState[];
   blockId: number;
+  actorId?: string;
   actorIsBot: boolean;
   difficulty: BotDifficulty;
   wantsMysteryPowerUp: boolean;
@@ -655,6 +665,7 @@ export function recordPendingPullMove(params: {
   const target = params.blocks.find((b) => b.id === params.blockId);
   if (!target) return;
   pendingMove = {
+    actorId: params.actorId ?? (params.actorIsBot ? 'bot' : 'human'),
     actorIsBot: params.actorIsBot,
     difficulty: params.difficulty,
     features: extractPullFeatures(params.blocks, target, params.wantsMysteryPowerUp),
@@ -690,7 +701,7 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
 
   if (!survived && dataset.moves.length > 0) {
     const prev = dataset.moves[dataset.moves.length - 1];
-    if (prev && prev.actorIsBot !== pendingMove.actorIsBot && Date.now() - prev.ts < 60_000) {
+    if (prev && Date.now() - prev.ts < 60_000) {
       prev.causedNextTurnCollapse = true;
     }
   }
@@ -718,14 +729,16 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
   }
 }
 
-/** Records an ability activation during a Bot Match. */
+/** Records an ability activation during ANY match (Bot Match, Self-Play, Local Human, or Online Human). */
 export function recordBotAbilityActivation(params: {
+  actorId?: string;
   actorIsBot: boolean;
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
   towerRisk: number;
 }): void {
   currentMatchAbilities.push({
+    actorId: params.actorId ?? (params.actorIsBot ? 'bot' : 'human'),
     actorIsBot: params.actorIsBot,
     powerUp: params.powerUp,
     timing: params.timing,
@@ -761,6 +774,7 @@ async function uploadTelemetryToSupabase(
         total_moves: matchSample.totalMoves,
         peak_layers: matchSample.peakLayers,
         payload: {
+          source: matchSample.source ?? 'BOT_MATCH',
           moves: movesBatch.slice(-60),
           abilities: abilitiesBatch.slice(-30),
           reason: matchSample.reason,
@@ -774,20 +788,49 @@ async function uploadTelemetryToSupabase(
   }
 }
 
-/** Finalizes a completed Bot Match: labels ability outcomes, retrains weights, saves to disk, & syncs telemetry! */
-export function recordBotMatchFinished(state: RoomState): void {
-  const bot = state.players.find((p) => p.isBot);
-  if (!bot) return;
-
-  // Ensure any un-resolved pending move on the losing turn is marked collapsed
+/**
+ * Finalizes ANY completed match (Bot Match, Bot-vs-Bot Self-Play, Local Human, or Online Human):
+ * labels per-player ability outcomes, retrains weights, saves to disk, & optionally syncs to Supabase!
+ */
+export function recordBotMatchFinished(
+  state: RoomState,
+  options?: {
+    source?: AiMatchSource;
+    uploadToCloud?: boolean;
+  }
+): void {
   if (pendingMove) {
     resolvePendingMoveOutcome(false);
   }
 
+  const bots = state.players.filter((p) => p.isBot);
+  const humans = state.players.filter((p) => !p.isBot);
+  const source: AiMatchSource =
+    options?.source ??
+    (bots.length > 0 && humans.length === 0
+      ? 'SELF_PLAY'
+      : bots.length > 0
+        ? 'BOT_MATCH'
+        : 'LOCAL_HUMAN');
+
+  const didPlayerWin = (pid: string): boolean => {
+    if (state.winnerId) return state.winnerId === pid;
+    if (state.loserId) {
+      const pl = state.players.find((p) => p.id === pid);
+      return state.loserId !== pid && !pl?.eliminated;
+    }
+    return false;
+  };
+
+  const primaryBot = bots[0] ?? null;
+  const anyBotWon = bots.some((b) => didPlayerWin(b.id));
   const botWon =
-    state.winnerId === bot.id ||
-    (state.loserId !== null && state.loserId !== bot.id && !bot.eliminated);
-  const difficulty = bot.botDifficulty ?? 'NORMAL';
+    source === 'SELF_PLAY'
+      ? true
+      : primaryBot
+        ? anyBotWon
+        : Boolean(state.winnerId);
+  const difficulty: BotDifficulty = primaryBot?.botDifficulty ?? 'HARD';
   const { highestLayer } = getHighestOccupiedLayer([...state.blocks]);
 
   const resolvedAbilities: RecordedAbilitySample[] = currentMatchAbilities.map((ab) => ({
@@ -797,12 +840,13 @@ export function recordBotMatchFinished(state: RoomState): void {
     powerUp: ab.powerUp,
     timing: ab.timing,
     towerRisk: ab.towerRisk,
-    actorWonMatch: ab.actorIsBot ? botWon : !botWon,
+    actorWonMatch: didPlayerWin(ab.actorId),
   }));
 
   const matchSample: RecordedMatchSample = {
     ts: Date.now(),
     ver: APP_VERSION,
+    source,
     difficulty,
     presetMode: state.presetMode ?? 'STANDARD',
     rulesMode: state.rulesMode,
@@ -815,7 +859,9 @@ export function recordBotMatchFinished(state: RoomState): void {
   dataset.abilities = [...dataset.abilities, ...resolvedAbilities].slice(-MAX_STORED_ABILITIES);
   dataset.matches = [...dataset.matches, matchSample].slice(-MAX_STORED_MATCHES);
   dataset.totalMatchesEver += 1;
-  if (botWon) dataset.botWinsEver += 1;
+  if (source === 'BOT_MATCH' && botWon) {
+    dataset.botWinsEver += 1;
+  }
 
   const movesToUpload = [...currentMatchMovesBuffer];
   currentMatchAbilities = [];
@@ -824,5 +870,7 @@ export function recordBotMatchFinished(state: RoomState): void {
   evaluateAndTrainDataset(dataset, APP_VERSION, false);
   void persistDataset();
   notifyListeners();
-  void uploadTelemetryToSupabase(matchSample, movesToUpload, resolvedAbilities);
+  if (options?.uploadToCloud !== false) {
+    void uploadTelemetryToSupabase(matchSample, movesToUpload, resolvedAbilities);
+  }
 }
