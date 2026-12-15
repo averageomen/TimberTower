@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Check,
@@ -61,8 +61,17 @@ import {
 import { BOT_NAMES } from '../ai/botBrain';
 import {
   AiLearningSummary,
+  AiPatchResult,
+  checkAndInstallLiveAiUpdate,
+  deleteLocalModelSnapshot,
   getActiveBotModel,
   getAiLearningSummary,
+  listAllSavedAndCloudModels,
+  loadModelSnapshotLocally,
+  patchAndUpgradeAiModel,
+  saveCurrentModelSnapshot,
+  SavedAiModelSnapshot,
+  setGlobalLiveAiModel,
   subscribeAiLearning,
 } from '../ai/botLearning';
 
@@ -858,6 +867,38 @@ export function Lobby({
   const [codeDraft, setCodeDraft] = useState('');
   const [codeError, setCodeError] = useState(false);
   const [trainingLabOpen, setTrainingLabOpen] = useState<boolean>(initialOpenTrainingLab);
+  const [aiLabTab, setAiLabTab] = useState<'SELF_PLAY' | 'MODELS'>('SELF_PLAY');
+  const [aiOtaState, setAiOtaState] = useState<{
+    status: 'idle' | 'updating' | 'updated';
+    percent: number;
+    stage: string;
+    fromGen?: number;
+    toGen?: number;
+    label?: string;
+  }>({ status: 'idle', percent: 0, stage: '' });
+  const aiOtaCheckingRef = useRef<boolean>(false);
+
+  // AI Lab Model Manager & Live Distribution state
+  const [savedModelsList, setSavedModelsList] = useState<SavedAiModelSnapshot[]>([]);
+  const [liveGlobalModelId, setLiveGlobalModelId] = useState<string | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [modelsCloudAvailable, setModelsCloudAvailable] = useState<boolean>(true);
+  const [loadingModelsList, setLoadingModelsList] = useState<boolean>(false);
+  const [patchLabelDraft, setPatchLabelDraft] = useState<string>('');
+  const [patchNotesDraft, setPatchNotesDraft] = useState<string>('');
+  const [patchPublishLive, setPatchPublishLive] = useState<boolean>(true);
+  const [patchingAi, setPatchingAi] = useState<boolean>(false);
+  const [patchProgress, setPatchProgress] = useState<{ pct: number; stage: string }>({
+    pct: 0,
+    stage: '',
+  });
+  const [lastPatchResult, setLastPatchResult] = useState<AiPatchResult | null>(null);
+  const [modelActionStatus, setModelActionStatus] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [busyModelAction, setBusyModelAction] = useState<boolean>(false);
+
   const [selfPlayConfig, setSelfPlayConfig] = useState<SelfPlayTrainingConfig>({
     botCount: 2,
     difficultyMode: 'HARD_VS_HARD',
@@ -910,6 +951,63 @@ export function Lobby({
       setAiSummary(getAiLearningSummary());
     });
   }, []);
+
+  const refreshAiModelsRegistry = useCallback(async () => {
+    setLoadingModelsList(true);
+    try {
+      const res = await listAllSavedAndCloudModels();
+      setSavedModelsList(res.models);
+      setLiveGlobalModelId(res.activeGlobalId);
+      setModelsCloudAvailable(res.cloudAvailable);
+      setSelectedModelId((prev) => {
+        if (prev && res.models.some((m) => m.id === prev)) return prev;
+        return res.activeGlobalId ?? res.models[0]?.id ?? '';
+      });
+    } finally {
+      setLoadingModelsList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (trainingLabOpen) {
+      void refreshAiModelsRegistry();
+    }
+  }, [trainingLabOpen, refreshAiModelsRegistry]);
+
+  // Automatic live OTA AI-only update check whenever the user enters "Local / Bot Match"
+  const triggerLiveAiOtaCheck = useCallback(async () => {
+    if (aiOtaCheckingRef.current) return;
+    aiOtaCheckingRef.current = true;
+    let showedBar = false;
+    try {
+      const res = await checkAndInstallLiveAiUpdate((pct, stage) => {
+        if (pct >= 30) {
+          showedBar = true;
+          setAiOtaState({ status: 'updating', percent: pct, stage });
+        }
+      });
+      if (res.status === 'updated') {
+        setAiOtaState({
+          status: 'updated',
+          percent: 100,
+          stage: `AI Brain Gen #${res.toGen} active immediately — no restart needed!`,
+          fromGen: res.fromGen,
+          toGen: res.toGen,
+          label: res.label,
+        });
+      } else if (showedBar) {
+        setAiOtaState({ status: 'idle', percent: 0, stage: '' });
+      }
+    } finally {
+      aiOtaCheckingRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'LOCAL') {
+      void triggerLiveAiOtaCheck();
+    }
+  }, [tab, triggerLiveAiOtaCheck]);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copyFallbackHint, setCopyFallbackHint] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_VERSION);
@@ -2039,7 +2137,10 @@ export function Lobby({
                   </button>
                 )}
                 <button
-                  onClick={() => setTab('LOCAL')}
+                  onClick={() => {
+                    setTab('LOCAL');
+                    void triggerLiveAiOtaCheck();
+                  }}
                   className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
                     tab === 'LOCAL' || hasUpdateAvailable
                       ? 'bg-amber-500 text-stone-950 shadow'
@@ -2143,6 +2244,63 @@ export function Lobby({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Live OTA AI-Only Update Progress Bar (hot-swaps Gen # with zero restart!) */}
+                  {aiOtaState.status !== 'idle' && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs shadow-lg transition ${
+                        aiOtaState.status === 'updated'
+                          ? 'border-emerald-400/60 bg-emerald-950/55 text-emerald-100'
+                          : 'border-cyan-400/60 bg-cyan-950/55 text-cyan-100'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-bold">
+                          {aiOtaState.status === 'updating' ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                          ) : (
+                            <span>🧠</span>
+                          )}
+                          <span>
+                            {aiOtaState.status === 'updating'
+                              ? 'AI Brain Update Installing...'
+                              : `AI Brain Updated Live (Gen #${aiOtaState.fromGen} → Gen #${aiOtaState.toGen})`}
+                          </span>
+                        </div>
+                        {aiOtaState.status === 'updating' ? (
+                          <span className="font-mono text-[11px] font-bold text-cyan-200">
+                            {aiOtaState.percent}%
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setAiOtaState({ status: 'idle', percent: 0, stage: '' })}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-bold text-emerald-200/80 hover:bg-emerald-500/20 hover:text-emerald-100"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-950/80">
+                        <div
+                          className={`h-full rounded-full transition-all duration-200 ${
+                            aiOtaState.status === 'updated'
+                              ? 'bg-gradient-to-r from-emerald-400 to-cyan-300'
+                              : 'bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300'
+                          }`}
+                          style={{ width: `${Math.max(8, Math.min(100, aiOtaState.percent))}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[10.5px] opacity-90">
+                        <span>{aiOtaState.stage}</span>
+                        {aiOtaState.label && (
+                          <span className="font-mono text-[10px] text-emerald-200/90">
+                            {aiOtaState.label}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Local Play Style Switcher: Bot Match vs Solo / Pass & Play */}
                   <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-800 bg-stone-950/85 p-1">
                     <button
@@ -2393,19 +2551,24 @@ export function Lobby({
           .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
           .slice(0, 4);
 
+        const selectedModelSnap =
+          savedModelsList.find((m) => m.id === selectedModelId) ?? savedModelsList[0] ?? null;
+        const liveGlobalSnap =
+          savedModelsList.find((m) => m.id === liveGlobalModelId) ?? null;
+
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/82 p-4 backdrop-blur-md">
-            <div className="jenga-scroll max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-cyan-400/50 bg-gradient-to-b from-stone-900 via-stone-950 to-stone-950 p-5 text-stone-100 shadow-2xl shadow-cyan-500/20">
+            <div className="jenga-scroll max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-400/50 bg-gradient-to-b from-stone-900 via-stone-950 to-stone-950 p-5 text-stone-100 shadow-2xl shadow-cyan-500/20">
               <div className="flex items-start justify-between gap-3 border-b border-stone-800 pb-3.5">
                 <div>
                   <div className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest text-cyan-300">
-                    🔐 Classified Access • AI Self-Play Lab
+                    🔐 Classified Access • AI Lab &amp; Distribution
                   </div>
                   <h2 className="mt-1.5 text-lg font-black tracking-tight text-white">
-                    🧬 Train AI via Self-Play
+                    🧬 Timber Stack AI Command Lab
                   </h2>
                   <p className="text-[11px] text-stone-400">
-                    Let AI bots battle each other in live 3D physics — every move, placement, ability, and Standoff saves &amp; retrains the model automatically.
+                    Train via 3D Self-Play, evaluate global telemetry into new Gen models, save snapshots, and push live OTA upgrades or rollbacks to all players.
                   </p>
                 </div>
                 <button
@@ -2417,29 +2580,66 @@ export function Lobby({
                 </button>
               </div>
 
+              {/* AI Lab Mode Tabs */}
+              <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-stone-800 bg-stone-950/90 p-1">
+                <button
+                  type="button"
+                  onClick={() => setAiLabTab('SELF_PLAY')}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                    aiLabTab === 'SELF_PLAY'
+                      ? 'bg-gradient-to-r from-cyan-400 to-emerald-400 text-stone-950 shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  🧬 Self-Play Trainer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiLabTab('MODELS');
+                    void refreshAiModelsRegistry();
+                  }}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                    aiLabTab === 'MODELS'
+                      ? 'bg-gradient-to-r from-purple-400 via-cyan-400 to-emerald-400 text-stone-950 shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  🧠 Model Manager &amp; Live Rollout
+                </button>
+              </div>
+
               {/* Live Neural Telemetry & Weights Snapshot */}
-              <div className="mt-3.5 space-y-2 rounded-xl border border-cyan-500/25 bg-stone-900/75 p-3">
+              <div className="mt-3 space-y-2 rounded-xl border border-cyan-500/25 bg-stone-900/75 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-cyan-200">
-                    🧠 Model Gen #{aiSummary.generation} (v{aiSummary.trainedForVersion})
+                    🧠 Active Local: Gen #{aiSummary.generation} (v{aiSummary.trainedForVersion})
+                    {aiSummary.activeModelLabel ? ` · ${aiSummary.activeModelLabel}` : ''}
                   </span>
                   <span className="text-[11px] text-stone-300">
                     <strong className="text-emerald-300">{aiSummary.totalMovesLearned}</strong> moves •{' '}
-                    <strong className="text-amber-200">{aiSummary.totalMatchesLearned}</strong> matches
+                    <strong className="text-amber-200">{aiSummary.totalMatchesLearned}</strong> matches •{' '}
+                    <strong className="text-purple-300">{aiSummary.totalStandoffsLearned}</strong> duels
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] text-stone-300">
+                <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px] text-stone-300">
                   <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
                     <div className="text-[9px] text-stone-500">3-Row Center</div>
                     <div className="font-bold text-emerald-300">{pw.fullThreeCenter}</div>
                   </div>
                   <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">Balance Penalty</div>
+                    <div className="text-[9px] text-stone-500">? Block Hunt</div>
+                    <div className="font-bold text-purple-300">{pw.mysteryWantedBonus}</div>
+                  </div>
+                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
+                    <div className="text-[9px] text-stone-500">Balance Pen.</div>
                     <div className="font-bold text-cyan-300">{plw.balanceErrorPenalty}</div>
                   </div>
                   <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">Upper Load</div>
-                    <div className="font-bold text-amber-300">{pw.upperLoadPenalty}</div>
+                    <div className="text-[9px] text-stone-500">Standoff Aim</div>
+                    <div className="font-bold text-amber-300">
+                      {activeModel.standoffWeights?.aimSpreadRad ?? 0.085}
+                    </div>
                   </div>
                 </div>
                 {topPrefEntries.length > 0 && (
@@ -2465,7 +2665,344 @@ export function Lobby({
                 )}
               </div>
 
-              {/* Self-Play Configuration */}
+              {aiLabTab === 'MODELS' ? (
+                <div className="mt-3.5 space-y-3.5">
+                  {modelActionStatus && (
+                    <div
+                      className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        modelActionStatus.kind === 'ok'
+                          ? 'border-emerald-400/50 bg-emerald-950/50 text-emerald-200'
+                          : 'border-rose-400/50 bg-rose-950/50 text-rose-200'
+                      }`}
+                    >
+                      <span>{modelActionStatus.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => setModelActionStatus(null)}
+                        className="ml-2 text-[10px] opacity-75 hover:opacity-100"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 1. One-Click Patch & Upgrade Current AI */}
+                  <div className="space-y-2.5 rounded-xl border border-purple-400/35 bg-purple-950/20 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black uppercase tracking-wider text-purple-200">
+                          ⚡ One-Click AI Patcher (Evaluate → Gen #{aiSummary.generation + 1})
+                        </div>
+                        <p className="text-[10.5px] text-stone-400">
+                          Pulls global Supabase + local telemetry, evaluates all moves/abilities/duels, saves a new model snapshot, and optionally pushes it live to everyone.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={patchLabelDraft}
+                        onChange={(e) => setPatchLabelDraft(e.target.value)}
+                        placeholder={`Label (e.g. Gen #${aiSummary.generation + 1} Power-Up Patch)`}
+                        className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
+                      />
+                      <input
+                        type="text"
+                        value={patchNotesDraft}
+                        onChange={(e) => setPatchNotesDraft(e.target.value)}
+                        placeholder="Optional patch notes..."
+                        className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
+                      />
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-stone-300">
+                      <input
+                        type="checkbox"
+                        checked={patchPublishLive}
+                        onChange={(e) => setPatchPublishLive(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-emerald-400"
+                      />
+                      <span>Immediately publish new Gen live for all players (OTA auto-update)</span>
+                    </label>
+                    {patchingAi && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10.5px] text-cyan-200">
+                          <span>{patchProgress.stage}</span>
+                          <span className="font-mono font-bold">{patchProgress.pct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-950">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-purple-400 via-cyan-400 to-emerald-400 transition-all duration-200"
+                            style={{ width: `${patchProgress.pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {lastPatchResult && !patchingAi && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 text-[10.5px] text-emerald-200">
+                        ✅ Patched <strong>Gen #{lastPatchResult.prevGen} → Gen #{lastPatchResult.nextGen}</strong>{' '}
+                        ({lastPatchResult.totalMoves} moves, {lastPatchResult.totalMatches} matches,{' '}
+                        {lastPatchResult.totalStandoffs} duels · {lastPatchResult.survivalRatePct}% survival)
+                        {lastPatchResult.publishedLive
+                          ? ' · 🟢 Published LIVE globally!'
+                          : lastPatchResult.cloudSaved
+                            ? ' · ☁️ Saved to cloud archive'
+                            : ' · 💾 Saved locally'}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={patchingAi || busyModelAction}
+                      onClick={async () => {
+                        setPatchingAi(true);
+                        setModelActionStatus(null);
+                        try {
+                          const res = await patchAndUpgradeAiModel({
+                            label: patchLabelDraft,
+                            notes: patchNotesDraft,
+                            publishLive: patchPublishLive,
+                            onProgress: (pct, stage) => setPatchProgress({ pct, stage }),
+                          });
+                          setLastPatchResult(res);
+                          setPatchLabelDraft('');
+                          setPatchNotesDraft('');
+                          if (res.error) {
+                            setModelActionStatus({
+                              kind: 'err',
+                              text: `Patched locally to Gen #${res.nextGen}, but cloud sync reported: ${res.error}`,
+                            });
+                          } else {
+                            setModelActionStatus({
+                              kind: 'ok',
+                              text: res.publishedLive
+                                ? `🚀 Gen #${res.nextGen} trained & pushed LIVE to all players!`
+                                : `✅ Gen #${res.nextGen} trained & archived!`,
+                            });
+                          }
+                          await refreshAiModelsRegistry();
+                        } finally {
+                          setPatchingAi(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-500 via-cyan-400 to-emerald-400 px-4 py-2.5 text-xs font-black text-stone-950 shadow-lg shadow-purple-500/20 transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      {patchingAi ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          Evaluating &amp; Patching AI...
+                        </>
+                      ) : (
+                        <>⚡ Evaluate Data &amp; Patch AI → Gen #{aiSummary.generation + 1}</>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* 2. Global Live Model Distribution Dropdown (Upgrade / Rollback for Everyone) */}
+                  <div className="space-y-2.5 rounded-xl border border-emerald-400/35 bg-stone-900/80 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-black uppercase tracking-wider text-emerald-300">
+                        🌍 Live Model for Everyone (Upgrade / Rollback)
+                      </div>
+                      <button
+                        type="button"
+                        disabled={loadingModelsList}
+                        onClick={() => void refreshAiModelsRegistry()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-800"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${loadingModelsList ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
+                    </div>
+                    <div className="rounded-lg border border-stone-800 bg-stone-950/80 px-2.5 py-1.5 text-[11px] text-stone-300">
+                      Currently Live Globally:{' '}
+                      {liveGlobalSnap ? (
+                        <strong className="text-emerald-300">
+                          🟢 Gen #{liveGlobalSnap.generation} — {liveGlobalSnap.label}
+                        </strong>
+                      ) : modelsCloudAvailable ? (
+                        <span className="text-amber-300">
+                          No live cloud model published yet (players use bundled Gen #{aiSummary.generation})
+                        </span>
+                      ) : (
+                        <span className="text-rose-300">
+                          Cloud registry table unavailable — run the Supabase SQL migration first
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                        Select AI Model Version (Upgrade or Rollback)
+                      </label>
+                      <select
+                        value={selectedModelId}
+                        onChange={(e) => setSelectedModelId(e.target.value)}
+                        className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs font-semibold text-stone-100 outline-none focus:border-emerald-400"
+                      >
+                        {savedModelsList.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.isLiveGlobal ? '🟢 [LIVE] ' : m.source === 'SUPABASE_CLOUD' ? '☁️ ' : m.source === 'BUNDLED' ? '📦 ' : '💾 '}
+                            Gen #{m.generation} — {m.label} ({m.evaluatedMoves} moves · {m.evaluatedMatches} matches)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={!selectedModelSnap || busyModelAction || patchingAi}
+                        onClick={async () => {
+                          if (!selectedModelSnap) return;
+                          setBusyModelAction(true);
+                          setModelActionStatus(null);
+                          try {
+                            const res = await setGlobalLiveAiModel(selectedModelSnap);
+                            if (res.ok) {
+                              setModelActionStatus({
+                                kind: 'ok',
+                                text: `🌍 Gen #${selectedModelSnap.generation} (${selectedModelSnap.label}) is now LIVE for all players!`,
+                              });
+                              await refreshAiModelsRegistry();
+                            } else {
+                              setModelActionStatus({
+                                kind: 'err',
+                                text: res.error || 'Failed to publish model live.',
+                              });
+                            }
+                          } finally {
+                            setBusyModelAction(false);
+                          }
+                        }}
+                        className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-black text-stone-950 shadow transition hover:brightness-110 disabled:opacity-45"
+                      >
+                        🌍 Set Live for Everyone
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selectedModelSnap || busyModelAction || patchingAi}
+                        onClick={async () => {
+                          if (!selectedModelSnap) return;
+                          setBusyModelAction(true);
+                          setModelActionStatus(null);
+                          try {
+                            await loadModelSnapshotLocally(selectedModelSnap);
+                            setModelActionStatus({
+                              kind: 'ok',
+                              text: `⚡ Hot-swapped local AI to Gen #${selectedModelSnap.generation} (${selectedModelSnap.label}) — active immediately!`,
+                            });
+                          } finally {
+                            setBusyModelAction(false);
+                          }
+                        }}
+                        className="rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-45"
+                      >
+                        ⚡ Load Locally Only
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3. Saved Models Archive */}
+                  <div className="space-y-2 rounded-xl border border-stone-800 bg-stone-900/60 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-black uppercase tracking-wider text-stone-300">
+                        💾 Saved Models Archive ({savedModelsList.length})
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyModelAction || patchingAi}
+                        onClick={async () => {
+                          setBusyModelAction(true);
+                          setModelActionStatus(null);
+                          try {
+                            const res = await saveCurrentModelSnapshot(
+                              patchLabelDraft || undefined,
+                              patchNotesDraft || undefined,
+                              true
+                            );
+                            setModelActionStatus({
+                              kind: res.error ? 'err' : 'ok',
+                              text: res.cloudSaved
+                                ? `💾 Saved Gen #${res.snapshot.generation} to Local Archive & Supabase Cloud!`
+                                : `💾 Saved Gen #${res.snapshot.generation} locally (${res.error ?? 'offline'}).`,
+                            });
+                            await refreshAiModelsRegistry();
+                          } finally {
+                            setBusyModelAction(false);
+                          }
+                        }}
+                        className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45"
+                      >
+                        + Save Current Model
+                      </button>
+                    </div>
+
+                    <div className="jenga-scroll max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                      {savedModelsList.map((m) => (
+                        <div
+                          key={m.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                            m.isLiveGlobal
+                              ? 'border-emerald-400/50 bg-emerald-950/35'
+                              : 'border-stone-800 bg-stone-950/75'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 truncate font-bold text-stone-100">
+                              <span className="font-mono text-cyan-300">Gen #{m.generation}</span>
+                              <span className="truncate">{m.label}</span>
+                              {m.isLiveGlobal && (
+                                <span className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] font-black text-emerald-300">
+                                  LIVE
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[9.5px] text-stone-400">
+                              {m.evaluatedMoves} moves • {m.evaluatedMatches} matches • {m.evaluatedStandoffs} duels •{' '}
+                              {formatReleaseDate(m.trainedAt)}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busyModelAction}
+                              onClick={async () => {
+                                setBusyModelAction(true);
+                                try {
+                                  await loadModelSnapshotLocally(m);
+                                  setModelActionStatus({
+                                    kind: 'ok',
+                                    text: `⚡ Loaded Gen #${m.generation} locally!`,
+                                  });
+                                } finally {
+                                  setBusyModelAction(false);
+                                }
+                              }}
+                              className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/25"
+                            >
+                              Load
+                            </button>
+                            {m.source === 'LOCAL_ARCHIVE' && (
+                              <button
+                                type="button"
+                                disabled={busyModelAction}
+                                onClick={async () => {
+                                  await deleteLocalModelSnapshot(m.id);
+                                  await refreshAiModelsRegistry();
+                                }}
+                                className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25"
+                                title="Delete local snapshot"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+              /* Self-Play Configuration */
               <div className="mt-3.5 space-y-3">
                 {/* Bot Count & Matchup */}
                 <div className="grid grid-cols-2 gap-2.5">
@@ -2632,6 +3169,7 @@ export function Lobby({
                   Launch AI Self-Play Training ({selfPlayConfig.botCount} Bots • {selfPlayConfig.speedMultiplier}×)
                 </button>
               </div>
+              )}
             </div>
           </div>
         );

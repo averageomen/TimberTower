@@ -208,6 +208,46 @@ export interface AiUpdateEvaluationReport {
   adjustmentsSummary: string[];
 }
 
+export interface SavedAiModelSnapshot {
+  id: string;
+  cloudId?: number;
+  label: string;
+  generation: number;
+  trainedForVersion: string;
+  trainedAt: string;
+  evaluatedMatches: number;
+  evaluatedMoves: number;
+  evaluatedStandoffs: number;
+  notes?: string;
+  isLiveGlobal?: boolean;
+  source: 'BUNDLED' | 'LOCAL_ARCHIVE' | 'SUPABASE_CLOUD';
+  model: BotTrainedModel;
+}
+
+export interface AiOtaUpdateResult {
+  status: 'up-to-date' | 'updated' | 'offline';
+  fromGen: number;
+  toGen: number;
+  label?: string;
+  modelId?: string;
+}
+
+export interface AiPatchResult {
+  ok: boolean;
+  prevGen: number;
+  nextGen: number;
+  cloudTelemetryRows: number;
+  totalMatches: number;
+  totalMoves: number;
+  totalStandoffs: number;
+  botWinRatePct: number;
+  survivalRatePct: number;
+  snapshot: SavedAiModelSnapshot;
+  cloudSaved: boolean;
+  publishedLive: boolean;
+  error?: string;
+}
+
 export interface AiLearningDataset {
   schemaVersion: 1;
   lastEvaluatedVersion: string;
@@ -216,6 +256,9 @@ export interface AiLearningDataset {
   totalStandoffsEver: number;
   botWinsEver: number;
   learnedModel: BotTrainedModel;
+  installedLiveModelId?: string | null;
+  activeModelLabel?: string | null;
+  savedModels?: SavedAiModelSnapshot[];
   moves: RecordedMoveSample[];
   abilities: RecordedAbilitySample[];
   standoffs: RecordedStandoffSample[];
@@ -262,8 +305,8 @@ const WEIGHT_BOUNDS: Record<keyof BotPullWeights, [number, number]> = {
   oilPenalty: [-55, -5],
   bouncyPenalty: [-45, -4],
   poopedPenalty: [-30, -2],
-  mysteryWantedBonus: [12, 72],
-  mysteryDenyBonus: [0, 28],
+  mysteryWantedBonus: [35, 135],
+  mysteryDenyBonus: [5, 55],
 };
 
 function clamp(val: number, min: number, max: number): number {
@@ -777,6 +820,13 @@ function parseDatasetJson(raw: string | null): AiLearningDataset | null {
       updateReports: Array.isArray(parsed.updateReports)
         ? parsed.updateReports.slice(-MAX_STORED_REPORTS)
         : [],
+      installedLiveModelId:
+        typeof parsed.installedLiveModelId === 'string' ? parsed.installedLiveModelId : null,
+      activeModelLabel:
+        typeof parsed.activeModelLabel === 'string' ? parsed.activeModelLabel : null,
+      savedModels: Array.isArray(parsed.savedModels)
+        ? parsed.savedModels.slice(-30)
+        : [],
     };
   } catch {
     return null;
@@ -853,6 +903,9 @@ export function getActiveBotModel(): BotTrainedModel {
 export interface AiLearningSummary {
   generation: number;
   trainedForVersion: string;
+  activeModelLabel: string | null;
+  installedLiveModelId: string | null;
+  savedModelsCount: number;
   totalMovesLearned: number;
   totalMatchesLearned: number;
   totalStandoffsLearned: number;
@@ -867,6 +920,9 @@ export function getAiLearningSummary(): AiLearningSummary {
   return {
     generation: dataset.learnedModel.generation,
     trainedForVersion: dataset.learnedModel.trainedForVersion || APP_VERSION,
+    activeModelLabel: dataset.activeModelLabel ?? null,
+    installedLiveModelId: dataset.installedLiveModelId ?? null,
+    savedModelsCount: dataset.savedModels?.length ?? 0,
     totalMovesLearned: Math.max(
       dataset.totalMovesEver,
       dataset.learnedModel.evaluatedMoves,
@@ -1198,4 +1254,660 @@ export function recordBotMatchFinished(
       standoffsToUpload
     );
   }
+}
+
+// ============================================================================
+// Live OTA AI Model Updates, Model Archive & AI Lab Admin Distribution
+// ============================================================================
+
+const MAX_SAVED_MODELS = 30;
+
+function normalizeTrainedModel(raw: Partial<BotTrainedModel> | null | undefined): BotTrainedModel {
+  if (!raw || typeof raw !== 'object') return cloneModel(SHIPPED_MODEL);
+  return {
+    ...cloneModel(SHIPPED_MODEL),
+    ...raw,
+    pullWeights: {
+      ...SHIPPED_MODEL.pullWeights,
+      ...(raw.pullWeights ?? {}),
+    },
+    placementWeights: {
+      ...SHIPPED_MODEL.placementWeights,
+      ...(raw.placementWeights ?? {}),
+    },
+    abilityWeights: {
+      ...SHIPPED_MODEL.abilityWeights,
+      ...(raw.abilityWeights ?? {}),
+      powerUpPreference: {
+        ...(SHIPPED_MODEL.abilityWeights.powerUpPreference ?? {}),
+        ...(raw.abilityWeights?.powerUpPreference ?? {}),
+      },
+      abilityProfiles: {
+        ...(SHIPPED_MODEL.abilityWeights.abilityProfiles ?? {}),
+        ...(raw.abilityWeights?.abilityProfiles ?? {}),
+      },
+    },
+    standoffWeights: {
+      ...SHIPPED_MODEL.standoffWeights,
+      ...(raw.standoffWeights ?? {}),
+    },
+  };
+}
+
+function upsertLocalSavedModel(snapshot: SavedAiModelSnapshot): void {
+  const existing = dataset.savedModels ?? [];
+  const filtered = existing.filter((s) => s.id !== snapshot.id);
+  dataset.savedModels = [snapshot, ...filtered].slice(0, MAX_SAVED_MODELS);
+}
+
+interface CloudAiModelRow {
+  id: number;
+  generation: number;
+  label: string;
+  client_version: string;
+  evaluated_matches: number;
+  evaluated_moves: number;
+  evaluated_standoffs: number;
+  notes?: string | null;
+  weights: Partial<BotTrainedModel>;
+  is_active: boolean;
+  created_at: string;
+}
+
+function mapCloudRowToSnapshot(row: CloudAiModelRow): SavedAiModelSnapshot {
+  const norm = normalizeTrainedModel(row.weights);
+  norm.generation = Number(row.generation || norm.generation || 1);
+  norm.trainedForVersion = row.client_version || norm.trainedForVersion || APP_VERSION;
+  norm.evaluatedMatches = Number(row.evaluated_matches ?? norm.evaluatedMatches ?? 0);
+  norm.evaluatedMoves = Number(row.evaluated_moves ?? norm.evaluatedMoves ?? 0);
+  norm.evaluatedStandoffs = Number(row.evaluated_standoffs ?? norm.evaluatedStandoffs ?? 0);
+  return {
+    id: `cloud-${row.id}`,
+    cloudId: row.id,
+    label: row.label || `Gen #${norm.generation}`,
+    generation: norm.generation,
+    trainedForVersion: norm.trainedForVersion,
+    trainedAt: row.created_at || norm.trainedAt || new Date().toISOString(),
+    evaluatedMatches: norm.evaluatedMatches,
+    evaluatedMoves: norm.evaluatedMoves,
+    evaluatedStandoffs: norm.evaluatedStandoffs ?? 0,
+    notes: row.notes ?? undefined,
+    isLiveGlobal: Boolean(row.is_active),
+    source: 'SUPABASE_CLOUD',
+    model: norm,
+  };
+}
+
+/** Fetches all saved AI models from Supabase `public.jenga_ai_models`. */
+export async function fetchCloudAiModels(): Promise<{
+  models: SavedAiModelSnapshot[];
+  available: boolean;
+}> {
+  const cfg = supabaseMultiplayer.getConfig();
+  if (!cfg.isConfigured || !cfg.url || !cfg.anonKey) {
+    return { models: [], available: false };
+  }
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(
+      `${cfg.url.replace(/\/+$/, '')}/rest/v1/jenga_ai_models?select=*&order=created_at.desc&limit=40`,
+      {
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${cfg.anonKey}`,
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(tid);
+    if (!res.ok) return { models: [], available: false };
+    const rows = (await res.json()) as CloudAiModelRow[];
+    if (!Array.isArray(rows)) return { models: [], available: false };
+    return {
+      models: rows.map(mapCloudRowToSnapshot),
+      available: true,
+    };
+  } catch {
+    return { models: [], available: false };
+  }
+}
+
+/**
+ * Checks Supabase for the live published AI model (`is_active = true`) when entering
+ * "Local & Bot Mode". If a different model/Gen is live, downloads & hot-swaps it
+ * immediately with ZERO client restart required!
+ */
+export async function checkAndInstallLiveAiUpdate(
+  onProgress?: (percent: number, stage: string) => void
+): Promise<AiOtaUpdateResult> {
+  const fromGen = dataset.learnedModel.generation;
+  const cfg = supabaseMultiplayer.getConfig();
+  if (!cfg.isConfigured || !cfg.url || !cfg.anonKey) {
+    return { status: 'offline', fromGen, toGen: fromGen };
+  }
+
+  try {
+    onProgress?.(14, 'Checking for live AI Brain updates...');
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(
+      `${cfg.url.replace(/\/+$/, '')}/rest/v1/jenga_ai_models?select=*&is_active=eq.true&order=created_at.desc&limit=1`,
+      {
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${cfg.anonKey}`,
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(tid);
+    if (!res.ok) {
+      return { status: 'offline', fromGen, toGen: fromGen };
+    }
+    const rows = (await res.json()) as CloudAiModelRow[];
+    const activeRow = Array.isArray(rows) ? rows[0] : null;
+    if (!activeRow || !activeRow.weights) {
+      return { status: 'up-to-date', fromGen, toGen: fromGen };
+    }
+
+    const remoteSnap = mapCloudRowToSnapshot(activeRow);
+    const alreadyInstalled =
+      dataset.installedLiveModelId === remoteSnap.id &&
+      dataset.learnedModel.generation === remoteSnap.generation;
+
+    if (alreadyInstalled) {
+      return {
+        status: 'up-to-date',
+        fromGen,
+        toGen: fromGen,
+        label: remoteSnap.label,
+        modelId: remoteSnap.id,
+      };
+    }
+
+    // Smooth visual progress stages while hot-swapping & persisting the new AI Brain
+    onProgress?.(42, `Downloading ${remoteSnap.label} (Gen #${remoteSnap.generation})...`);
+    await new Promise((r) => setTimeout(r, 180));
+
+    // Archive current model locally before swapping so user/admin never loses it
+    if ((dataset.savedModels ?? []).length === 0) {
+      upsertLocalSavedModel({
+        id: `local-pre-ota-gen-${fromGen}-${Date.now()}`,
+        label: dataset.activeModelLabel || `Previous Gen #${fromGen}`,
+        generation: fromGen,
+        trainedForVersion: dataset.learnedModel.trainedForVersion || APP_VERSION,
+        trainedAt: dataset.learnedModel.trainedAt || new Date().toISOString(),
+        evaluatedMatches: dataset.learnedModel.evaluatedMatches,
+        evaluatedMoves: dataset.learnedModel.evaluatedMoves,
+        evaluatedStandoffs: dataset.learnedModel.evaluatedStandoffs ?? 0,
+        source: 'LOCAL_ARCHIVE',
+        model: cloneModel(dataset.learnedModel),
+      });
+    }
+
+    onProgress?.(74, `Applying Gen #${remoteSnap.generation} weights live...`);
+    await new Promise((r) => setTimeout(r, 160));
+
+    // Hot-swap active model immediately — zero client restart required!
+    dataset.learnedModel = cloneModel(remoteSnap.model);
+    dataset.installedLiveModelId = remoteSnap.id;
+    dataset.activeModelLabel = remoteSnap.label;
+    upsertLocalSavedModel(remoteSnap);
+    await persistDataset();
+    notifyListeners();
+
+    onProgress?.(100, `AI Brain Gen #${remoteSnap.generation} is now active!`);
+    return {
+      status: 'updated',
+      fromGen,
+      toGen: remoteSnap.generation,
+      label: remoteSnap.label,
+      modelId: remoteSnap.id,
+    };
+  } catch {
+    return { status: 'offline', fromGen, toGen: fromGen };
+  }
+}
+
+/** Returns all saved local + Supabase cloud models + bundled baseline for the AI Lab Model Manager. */
+export async function listAllSavedAndCloudModels(): Promise<{
+  models: SavedAiModelSnapshot[];
+  activeGlobalId: string | null;
+  activeLocalGen: number;
+  cloudAvailable: boolean;
+}> {
+  const { models: cloudModels, available: cloudAvailable } = await fetchCloudAiModels();
+  const byId = new Map<string, SavedAiModelSnapshot>();
+  let activeGlobalId: string | null = null;
+
+  for (const cm of cloudModels) {
+    byId.set(cm.id, cm);
+    if (cm.isLiveGlobal && !activeGlobalId) {
+      activeGlobalId = cm.id;
+    }
+  }
+
+  for (const lm of dataset.savedModels ?? []) {
+    if (!byId.has(lm.id)) {
+      byId.set(lm.id, { ...lm, isLiveGlobal: lm.id === activeGlobalId });
+    }
+  }
+
+  // Always include the bundled shipped model as a safe rollback baseline
+  const bundledId = `bundled-v${SHIPPED_MODEL.trainedForVersion}-gen-${SHIPPED_MODEL.generation}`;
+  if (!byId.has(bundledId)) {
+    byId.set(bundledId, {
+      id: bundledId,
+      label: `Bundled Gen #${SHIPPED_MODEL.generation} (v${SHIPPED_MODEL.trainedForVersion})`,
+      generation: SHIPPED_MODEL.generation,
+      trainedForVersion: SHIPPED_MODEL.trainedForVersion,
+      trainedAt: SHIPPED_MODEL.trainedAt,
+      evaluatedMatches: SHIPPED_MODEL.evaluatedMatches,
+      evaluatedMoves: SHIPPED_MODEL.evaluatedMoves,
+      evaluatedStandoffs: SHIPPED_MODEL.evaluatedStandoffs ?? 0,
+      source: 'BUNDLED',
+      model: cloneModel(SHIPPED_MODEL),
+    });
+  }
+
+  const merged = Array.from(byId.values()).sort((a, b) => {
+    if (a.isLiveGlobal && !b.isLiveGlobal) return -1;
+    if (!a.isLiveGlobal && b.isLiveGlobal) return 1;
+    if (b.generation !== a.generation) return b.generation - a.generation;
+    return new Date(b.trainedAt).getTime() - new Date(a.trainedAt).getTime();
+  });
+
+  return {
+    models: merged,
+    activeGlobalId,
+    activeLocalGen: dataset.learnedModel.generation,
+    cloudAvailable,
+  };
+}
+
+/** Uploads a model snapshot to Supabase `public.jenga_ai_models` and returns its cloud row snapshot. */
+async function uploadModelSnapshotToCloud(
+  snapshot: SavedAiModelSnapshot,
+  isActive = false
+): Promise<{ cloudSnapshot: SavedAiModelSnapshot | null; error?: string }> {
+  const cfg = supabaseMultiplayer.getConfig();
+  if (!cfg.isConfigured || !cfg.url || !cfg.anonKey) {
+    return { cloudSnapshot: null, error: 'Supabase is not configured.' };
+  }
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(`${cfg.url.replace(/\/+$/, '')}/rest/v1/jenga_ai_models`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${cfg.anonKey}`,
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify({
+        generation: snapshot.generation,
+        label: snapshot.label,
+        client_version: snapshot.trainedForVersion || APP_VERSION,
+        evaluated_matches: snapshot.evaluatedMatches,
+        evaluated_moves: snapshot.evaluatedMoves,
+        evaluated_standoffs: snapshot.evaluatedStandoffs,
+        notes: snapshot.notes ?? null,
+        weights: snapshot.model,
+        is_active: isActive,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(tid);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        cloudSnapshot: null,
+        error: `Cloud upload failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`,
+      };
+    }
+    const rows = (await res.json()) as CloudAiModelRow[];
+    const inserted = Array.isArray(rows) ? rows[0] : null;
+    if (!inserted) return { cloudSnapshot: null, error: 'No row returned from Supabase.' };
+    return { cloudSnapshot: mapCloudRowToSnapshot(inserted) };
+  } catch (err) {
+    return {
+      cloudSnapshot: null,
+      error: err instanceof Error ? err.message : 'Network error uploading model.',
+    };
+  }
+}
+
+/** Saves the current active AI model to the local archive (and optionally Supabase cloud). */
+export async function saveCurrentModelSnapshot(
+  label?: string,
+  notes?: string,
+  uploadToCloud = true
+): Promise<{ snapshot: SavedAiModelSnapshot; cloudSaved: boolean; error?: string }> {
+  const cur = cloneModel(dataset.learnedModel);
+  const nowIso = new Date().toISOString();
+  const baseSnap: SavedAiModelSnapshot = {
+    id: `local-gen-${cur.generation}-${Date.now()}`,
+    label: label?.trim() || `Gen #${cur.generation} Snapshot (${cur.evaluatedMoves} moves)`,
+    generation: cur.generation,
+    trainedForVersion: cur.trainedForVersion || APP_VERSION,
+    trainedAt: nowIso,
+    evaluatedMatches: Math.max(cur.evaluatedMatches, dataset.matches.length),
+    evaluatedMoves: Math.max(cur.evaluatedMoves, dataset.moves.length),
+    evaluatedStandoffs: Math.max(cur.evaluatedStandoffs ?? 0, dataset.standoffs.length),
+    notes: notes?.trim() || undefined,
+    source: 'LOCAL_ARCHIVE',
+    model: cur,
+  };
+
+  let finalSnap = baseSnap;
+  let cloudSaved = false;
+  let error: string | undefined;
+
+  if (uploadToCloud) {
+    const up = await uploadModelSnapshotToCloud(baseSnap, false);
+    if (up.cloudSnapshot) {
+      finalSnap = up.cloudSnapshot;
+      cloudSaved = true;
+    } else {
+      error = up.error;
+    }
+  }
+
+  upsertLocalSavedModel(finalSnap);
+  await persistDataset();
+  notifyListeners();
+  return { snapshot: finalSnap, cloudSaved, error };
+}
+
+/** Instantly hot-swaps any saved/archived/previous AI model locally (zero restart). */
+export async function loadModelSnapshotLocally(snapshot: SavedAiModelSnapshot): Promise<void> {
+  dataset.learnedModel = cloneModel(normalizeTrainedModel(snapshot.model));
+  dataset.activeModelLabel = snapshot.label;
+  if (snapshot.source === 'SUPABASE_CLOUD') {
+    dataset.installedLiveModelId = snapshot.id;
+  }
+  upsertLocalSavedModel(snapshot);
+  await persistDataset();
+  notifyListeners();
+}
+
+/** Deletes a local-only saved model snapshot from the local archive. */
+export async function deleteLocalModelSnapshot(snapshotId: string): Promise<void> {
+  dataset.savedModels = (dataset.savedModels ?? []).filter((s) => s.id !== snapshotId);
+  await persistDataset();
+  notifyListeners();
+}
+
+/**
+ * Sets ANY saved model (upgrade OR rollback to an earlier Gen!) as the LIVE global model
+ * in Supabase `public.jenga_ai_models` so all players auto-download it when opening Local & Bot Mode.
+ */
+export async function setGlobalLiveAiModel(
+  snapshot: SavedAiModelSnapshot
+): Promise<{ ok: boolean; cloudId?: number; error?: string }> {
+  const cfg = supabaseMultiplayer.getConfig();
+  if (!cfg.isConfigured || !cfg.url || !cfg.anonKey) {
+    return { ok: false, error: 'Supabase is not configured.' };
+  }
+
+  let targetCloudId = snapshot.cloudId;
+  let targetSnap = snapshot;
+
+  // If this snapshot only exists locally/bundled, upload it to Supabase first!
+  if (!targetCloudId) {
+    const up = await uploadModelSnapshotToCloud(snapshot, false);
+    if (!up.cloudSnapshot?.cloudId) {
+      return { ok: false, error: up.error || 'Could not upload model to Supabase.' };
+    }
+    targetCloudId = up.cloudSnapshot.cloudId;
+    targetSnap = up.cloudSnapshot;
+  }
+
+  const baseUrl = cfg.url.replace(/\/+$/, '');
+  const headers = {
+    'Content-Type': 'application/json',
+    apikey: cfg.anonKey,
+    Authorization: `Bearer ${cfg.anonKey}`,
+  };
+
+  try {
+    // 1. Try atomic Postgres RPC first (cleanest, single transaction)
+    const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/set_active_jenga_ai_model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ target_model_id: targetCloudId }),
+    });
+
+    if (!rpcRes.ok) {
+      // 2. Fallback: deactivate all active rows, then activate targetCloudId
+      await fetch(`${baseUrl}/rest/v1/jenga_ai_models?is_active=eq.true`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ is_active: false }),
+      });
+      const actRes = await fetch(`${baseUrl}/rest/v1/jenga_ai_models?id=eq.${targetCloudId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ is_active: true }),
+      });
+      if (!actRes.ok) {
+        const txt = await actRes.text().catch(() => '');
+        return {
+          ok: false,
+          error: `Failed to publish live model (HTTP ${actRes.status})${txt ? `: ${txt.slice(0, 120)}` : ''}`,
+        };
+      }
+    }
+
+    // Also hot-swap locally so admin immediately runs the newly published model
+    const liveSnap: SavedAiModelSnapshot = {
+      ...targetSnap,
+      cloudId: targetCloudId,
+      id: `cloud-${targetCloudId}`,
+      isLiveGlobal: true,
+      source: 'SUPABASE_CLOUD',
+    };
+    dataset.learnedModel = cloneModel(normalizeTrainedModel(liveSnap.model));
+    dataset.installedLiveModelId = liveSnap.id;
+    dataset.activeModelLabel = liveSnap.label;
+    upsertLocalSavedModel(liveSnap);
+    await persistDataset();
+    notifyListeners();
+
+    return { ok: true, cloudId: targetCloudId };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error publishing live model.',
+    };
+  }
+}
+
+/**
+ * One-Click AI Lab Patcher:
+ * 1. Fetches global telemetry from Supabase `public.jenga_ai_telemetry` and merges with local data.
+ * 2. Evaluates all moves, abilities & standoffs and trains a brand-new `Gen #(N+1)` model.
+ * 3. Saves the new model to both local archive & Supabase `public.jenga_ai_models`.
+ * 4. Optionally publishes it live for everyone immediately!
+ */
+export async function patchAndUpgradeAiModel(options?: {
+  label?: string;
+  notes?: string;
+  publishLive?: boolean;
+  onProgress?: (pct: number, stage: string) => void;
+}): Promise<AiPatchResult> {
+  const prevGen = dataset.learnedModel.generation;
+  options?.onProgress?.(15, 'Fetching global Supabase telemetry...');
+
+  let cloudRowsCount = 0;
+  const cfg = supabaseMultiplayer.getConfig();
+  if (cfg.isConfigured && cfg.url && cfg.anonKey) {
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(
+        `${cfg.url.replace(/\/+$/, '')}/rest/v1/jenga_ai_telemetry?select=*&order=created_at.desc&limit=400`,
+        {
+          headers: {
+            apikey: cfg.anonKey,
+            Authorization: `Bearer ${cfg.anonKey}`,
+          },
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(tid);
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          created_at?: string;
+          client_version?: string;
+          difficulty?: BotDifficulty;
+          preset_mode?: GamePresetMode;
+          rules_mode?: GameRulesMode;
+          bot_won?: boolean;
+          total_moves?: number;
+          peak_layers?: number;
+          payload?: {
+            source?: AiMatchSource;
+            moves?: RecordedMoveSample[];
+            abilities?: RecordedAbilitySample[];
+            standoffs?: RecordedStandoffSample[];
+            reason?: string;
+          };
+        }>;
+        if (Array.isArray(rows)) {
+          cloudRowsCount = rows.length;
+          // Merge & deduplicate cloud telemetry into dataset
+          const seenMoves = new Set(
+            dataset.moves.map(
+              (m) => `${m.ts}-${m.actorIsBot ? 1 : 0}-${m.survived ? 1 : 0}-${m.features.layerHeightNorm}`
+            )
+          );
+          const seenStandoffs = new Set(
+            dataset.standoffs.map(
+              (s) => `${s.ts}-${s.botWon ? 1 : 0}-${s.shotsFired}-${s.damageDealt}`
+            )
+          );
+          const seenMatches = new Set(
+            dataset.matches.map((mt) => `${mt.ts}-${mt.difficulty}-${mt.totalMoves}-${mt.botWon ? 1 : 0}`)
+          );
+          for (const row of rows) {
+            const mt: RecordedMatchSample = {
+              ts: new Date(row.created_at || Date.now()).getTime(),
+              ver: row.client_version || APP_VERSION,
+              source: row.payload?.source ?? 'BOT_MATCH',
+              difficulty: row.difficulty || 'NORMAL',
+              presetMode: row.preset_mode || 'STANDARD',
+              rulesMode: row.rules_mode || 'CLASSIC',
+              botWon: Boolean(row.bot_won),
+              totalMoves: Number(row.total_moves || 0),
+              peakLayers: Number(row.peak_layers || 18),
+              reason: row.payload?.reason || 'COLLAPSE',
+            };
+            const mKey = `${mt.ts}-${mt.difficulty}-${mt.totalMoves}-${mt.botWon ? 1 : 0}`;
+            if (!seenMatches.has(mKey)) {
+              seenMatches.add(mKey);
+              dataset.matches.push(mt);
+            }
+            if (Array.isArray(row.payload?.moves)) {
+              for (const mv of row.payload.moves) {
+                if (!mv?.features) continue;
+                const k = `${mv.ts}-${mv.actorIsBot ? 1 : 0}-${mv.survived ? 1 : 0}-${mv.features.layerHeightNorm}`;
+                if (!seenMoves.has(k)) {
+                  seenMoves.add(k);
+                  dataset.moves.push(mv);
+                }
+              }
+            }
+            if (Array.isArray(row.payload?.abilities)) {
+              for (const ab of row.payload.abilities) {
+                if (ab?.powerUp) dataset.abilities.push(ab);
+              }
+            }
+            if (Array.isArray(row.payload?.standoffs)) {
+              for (const st of row.payload.standoffs) {
+                if (!st) continue;
+                const sk = `${st.ts}-${st.botWon ? 1 : 0}-${st.shotsFired}-${st.damageDealt}`;
+                if (!seenStandoffs.has(sk)) {
+                  seenStandoffs.add(sk);
+                  dataset.standoffs.push(st);
+                }
+              }
+            }
+          }
+          dataset.moves = dataset.moves.slice(-MAX_STORED_MOVES);
+          dataset.abilities = dataset.abilities.slice(-MAX_STORED_ABILITIES);
+          dataset.standoffs = dataset.standoffs.slice(-MAX_STORED_STANDOFFS);
+          dataset.matches = dataset.matches.slice(-MAX_STORED_MATCHES);
+          dataset.totalMovesEver = Math.max(dataset.totalMovesEver, dataset.moves.length);
+          dataset.totalMatchesEver = Math.max(dataset.totalMatchesEver, dataset.matches.length);
+          dataset.totalStandoffsEver = Math.max(
+            dataset.totalStandoffsEver,
+            dataset.standoffs.length
+          );
+        }
+      }
+    } catch {
+      // Proceed with local data if offline
+    }
+  }
+
+  options?.onProgress?.(52, 'Evaluating dataset & training next Gen weights...');
+
+  // Archive previous model before patching
+  upsertLocalSavedModel({
+    id: `local-gen-${prevGen}-${Date.now() - 1}`,
+    label: dataset.activeModelLabel || `Gen #${prevGen} (Pre-Patch)`,
+    generation: prevGen,
+    trainedForVersion: dataset.learnedModel.trainedForVersion || APP_VERSION,
+    trainedAt: dataset.learnedModel.trainedAt || new Date().toISOString(),
+    evaluatedMatches: dataset.learnedModel.evaluatedMatches,
+    evaluatedMoves: dataset.learnedModel.evaluatedMoves,
+    evaluatedStandoffs: dataset.learnedModel.evaluatedStandoffs ?? 0,
+    source: 'LOCAL_ARCHIVE',
+    model: cloneModel(dataset.learnedModel),
+  });
+
+  // Train new model and bump generation!
+  const report = evaluateAndTrainDataset(dataset, APP_VERSION, true);
+  // Guarantee generation strictly increments by +1 on manual patch
+  if (dataset.learnedModel.generation <= prevGen) {
+    dataset.learnedModel.generation = prevGen + 1;
+    report.generation = dataset.learnedModel.generation;
+  }
+  const nextGen = dataset.learnedModel.generation;
+  const patchLabel =
+    options?.label?.trim() ||
+    `Gen #${nextGen} Patch (${dataset.moves.length} moves · ${dataset.standoffs.length} duels)`;
+  dataset.activeModelLabel = patchLabel;
+
+  options?.onProgress?.(78, `Saving Gen #${nextGen} to archive & Supabase...`);
+  const saved = await saveCurrentModelSnapshot(patchLabel, options?.notes, true);
+
+  let publishedLive = false;
+  let pubError = saved.error;
+  if (options?.publishLive) {
+    options?.onProgress?.(92, `Publishing Gen #${nextGen} live for all players...`);
+    const pub = await setGlobalLiveAiModel(saved.snapshot);
+    publishedLive = pub.ok;
+    if (!pub.ok) pubError = pub.error;
+  }
+
+  options?.onProgress?.(100, `Gen #${nextGen} ready!`);
+  return {
+    ok: true,
+    prevGen,
+    nextGen,
+    cloudTelemetryRows: cloudRowsCount,
+    totalMatches: dataset.matches.length,
+    totalMoves: dataset.moves.length,
+    totalStandoffs: dataset.standoffs.length,
+    botWinRatePct: Math.round(report.botWinRate * 100),
+    survivalRatePct: Math.round(report.pullSurvivalRate * 100),
+    snapshot: saved.snapshot,
+    cloudSaved: saved.cloudSaved,
+    publishedLive,
+    error: pubError,
+  };
 }

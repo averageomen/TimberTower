@@ -457,3 +457,66 @@ CREATE POLICY "Allow guest read jenga_ai_telemetry"
   FOR SELECT
   TO anon, authenticated
   USING (true);
+
+-- ============================================================================
+-- Live Over-The-Air (OTA) AI Model Registry & Rollback Distribution
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.jenga_ai_models (
+  id BIGSERIAL PRIMARY KEY,
+  generation INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  client_version TEXT NOT NULL DEFAULT '1.0.52',
+  evaluated_matches INTEGER NOT NULL DEFAULT 0,
+  evaluated_moves INTEGER NOT NULL DEFAULT 0,
+  evaluated_standoffs INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  weights JSONB NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_jenga_ai_models_active
+  ON public.jenga_ai_models (is_active, created_at DESC);
+
+ALTER TABLE public.jenga_ai_models ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow guest read jenga_ai_models" ON public.jenga_ai_models;
+CREATE POLICY "Allow guest read jenga_ai_models"
+  ON public.jenga_ai_models
+  FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "Allow guest insert jenga_ai_models" ON public.jenga_ai_models;
+CREATE POLICY "Allow guest insert jenga_ai_models"
+  ON public.jenga_ai_models
+  FOR INSERT
+  TO anon, authenticated
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow guest update jenga_ai_models" ON public.jenga_ai_models;
+CREATE POLICY "Allow guest update jenga_ai_models"
+  ON public.jenga_ai_models
+  FOR UPDATE
+  TO anon, authenticated
+  USING (true)
+  WITH CHECK (true);
+
+-- Atomic RPC to switch the live global AI model (upgrade OR rollback) in one transaction
+CREATE OR REPLACE FUNCTION public.set_active_jenga_ai_model(target_model_id BIGINT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  UPDATE public.jenga_ai_models
+  SET is_active = false
+  WHERE is_active = true;
+
+  UPDATE public.jenga_ai_models
+  SET is_active = true
+  WHERE id = target_model_id;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.set_active_jenga_ai_model(BIGINT) TO anon, authenticated;

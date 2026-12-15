@@ -1,19 +1,19 @@
 {
-  "trainedForVersion": "1.0.51",
-  "generation": 3,
-  "trainedAt": "2026-12-15T20:52:00.000Z",
-  "evaluatedMatches": 13,
-  "evaluatedMoves": 79,
-  "evaluatedStandoffs": 1,
+  "trainedForVersion": "1.0.52",
+  "generation": 4,
+  "trainedAt": "2026-12-15T21:41:00.000Z",
+  "evaluatedMatches": 26,
+  "evaluatedMoves": 166,
+  "evaluatedStandoffs": 9,
   "pullWeights": {
-    "fullThreeCenter": 162,
-    "fullThreeEdge": 128,
-    "twoWithCenterEdge": 54,
-    "twoCenterRisky": -125,
-    "twoOuterRisky": -106,
-    "singlePillar": -340,
-    "layerHeightGain": 1.65,
-    "upperLoadPenalty": -28,
+    "fullThreeCenter": 164,
+    "fullThreeEdge": 132,
+    "twoWithCenterEdge": 58,
+    "twoCenterRisky": -132,
+    "twoOuterRisky": -116,
+    "singlePillar": -345,
+    "layerHeightGain": 1.45,
+    "upperLoadPenalty": -24,
     "tungstenPenalty": -130,
     "heavyPenalty": -62,
     "burnPenalty": -30,
@@ -21,13 +21,13 @@
     "oilPenalty": -16,
     "bouncyPenalty": -12,
     "poopedPenalty": -8,
-    "mysteryWantedBonus": 38,
-    "mysteryDenyBonus": 10
+    "mysteryWantedBonus": 82,
+    "mysteryDenyBonus": 28
   },
   "placementWeights": {
-    "supportAreaGain": 4.1,
-    "supportCountGain": 2.3,
-    "balanceErrorPenalty": 12.8
+    "supportAreaGain": 4.35,
+    "supportCountGain": 3.2,
+    "balanceErrorPenalty": 15.5
   },
   "abilityWeights": {
     "divineMinRisk": 0.2,
@@ -36,20 +36,57 @@
     "speedrunMaxRisk": 0.24,
     "offTurnAmbushDelayMs": 1900,
     "powerUpPreference": {
-      "THE_RAPTURE": 6.5,
-      "DOUBLE_PULL": 6.5,
-      "STANDOFF": -3.5,
-      "SPEEDRUN_WAGER": -6.5
+      "THE_RAPTURE": 3.5,
+      "DOUBLE_PULL": 11.2,
+      "STANDOFF": 1.5,
+      "SPEEDRUN_WAGER": -6.5,
+      "PIECE_ON_HAND": 6.8,
+      "KARATE_FLICK": 11.2,
+      "BURNING_HAND": 10.4,
+      "DIDDY_PARTY": 15.8
     },
-    "abilityProfiles": {}
+    "abilityProfiles": {
+      "DOUBLE_PULL": {
+        "uses": 2,
+        "winRate": 0.7,
+        "trapRate": 0,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.22,
+        "usePriorityDelta": 11.2
+      },
+      "KARATE_FLICK": {
+        "uses": 2,
+        "winRate": 0.7,
+        "trapRate": 0,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.22,
+        "usePriorityDelta": 11.2
+      },
+      "BURNING_HAND": {
+        "uses": 3,
+        "winRate": 0.583,
+        "trapRate": 0.333,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.24,
+        "usePriorityDelta": 10.4
+      },
+      "DIDDY_PARTY": {
+        "uses": 3,
+        "winRate": 0.583,
+        "trapRate": 0.667,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.2,
+        "usePriorityDelta": 15.8
+      }
+    }
   },
   "standoffWeights": {
-    "aimSpreadRad": 0.085,
-    "headshotBias": 0.34,
-    "fireCooldownMs": 470,
-    "crouchOnHitChance": 0.45,
+    "aimSpreadRad": 0.082,
+    "headshotBias": 0.36,
+    "fireCooldownMs": 455,
+    "crouchOnHitChance": 0.48,
     "edgeMargin": 0.32,
-    "strafeIntervalMs": 820,
-    "aggression": 0.58
+    "strafeIntervalMs": 790,
+    "aggression": 0.62
   }
 }

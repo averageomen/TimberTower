@@ -41,8 +41,8 @@ const WEIGHT_BOUNDS = {
   oilPenalty: [-55, -5],
   bouncyPenalty: [-45, -4],
   poopedPenalty: [-30, -2],
-  mysteryWantedBonus: [12, 72],
-  mysteryDenyBonus: [0, 28],
+  mysteryWantedBonus: [35, 135],
+  mysteryDenyBonus: [5, 55],
 };
 
 function clamp(v, lo, hi) {

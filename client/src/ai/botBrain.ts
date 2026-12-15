@@ -193,11 +193,11 @@ export function rankBotPullCandidates(
       score += layerRatio * 10;
       if (inLayer.length === 3 && b.slot === 1) score += 8;
     } else if (archetype === 'TRICKSTER') {
-      if (b.hasMysteryPowerUp) score += 20;
+      if (b.hasMysteryPowerUp) score += 26;
       if (inLayer.length === 3 && b.slot !== 1) score += 12; // Leaves an asymmetric 2-block row
       if (layerRatio >= 0.28 && layerRatio <= 0.72) score += 9;
     } else if (archetype === 'GAMBLER') {
-      if (b.hasMysteryPowerUp) score += 16;
+      if (b.hasMysteryPowerUp) score += 24;
       if (layerRatio >= 0.18 && layerRatio <= 0.62) score += 14 * riskAppetite;
       // Bold calculated risk: willing to attempt a 2-block outer pull when riskAppetite is high
       if (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1) {
@@ -208,6 +208,22 @@ export function rankBotPullCandidates(
       // SNIPER: surgical mid-tower traps that thin rows for the opponent
       if (layerRatio >= 0.25 && layerRatio <= 0.68) score += 10;
       if (inLayer.length === 3 && b.slot === 1) score += 14 * riskAppetite;
+    }
+
+    // Active Power-Up Hunter: when a '?' mystery block sits on a structurally safe row,
+    // prioritize grabbing it like a real human player (instead of always taking a plain upper-center brick!)
+    if (b.hasMysteryPowerUp) {
+      const isStructurallySafeRow =
+        inLayer.length >= 3 ||
+        (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1);
+      if (isStructurallySafeRow) {
+        if (wantsMysteryPowerUp) {
+          score += difficulty === 'EASY' ? 32 : 52;
+        } else {
+          // Even when holding a power-up, mildly prefer denying '?' blocks from the opponent
+          score += 18;
+        }
+      }
     }
 
     // Dynamic risk boost when trailing / holding Divine safety net
