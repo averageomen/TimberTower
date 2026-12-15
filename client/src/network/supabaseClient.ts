@@ -12,6 +12,7 @@ import {
   applyLawAndOrderMovesToBlocks,
   BABY_OIL_ROUNDS,
   BlockState,
+  BotDifficulty,
   BURN_DURATION_MS,
   BURN_MAX_TURNS,
   ChatMessage,
@@ -641,8 +642,14 @@ class SupabaseRoomController {
     if (!this.roomState) return false;
     const myPlayer = this.roomState.players.find((p) => p.id === this.clientId);
     if (myPlayer?.isHost && myPlayer.connected) return true;
-    const firstConnected = this.roomState.players.find((p) => p.connected);
-    return firstConnected?.id === this.clientId;
+    const firstConnectedHuman = this.roomState.players.find((p) => p.connected && !p.isBot);
+    return firstConnectedHuman?.id === this.clientId;
+  }
+
+  private canControlActiveTurn(active?: Player | null): boolean {
+    return Boolean(
+      active && (active.id === this.clientId || (active.isBot && this.isCoordinator()))
+    );
   }
 
   private syncCoordinatorTimers(state: RoomState): void {
@@ -2427,6 +2434,56 @@ class SupabaseRoomController {
     await this.setPresetMode(enabled ? 'STANDARD' : 'CLASSIC');
   }
 
+  public async addBotPlayer(difficulty: BotDifficulty = 'NORMAL'): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'WAITING') return;
+    const me = this.roomState.players.find((p) => p.id === this.clientId);
+    if (!me?.isHost) {
+      this.callbacks?.onError('Only the host can add AI bots.');
+      return;
+    }
+    if (this.roomState.players.length >= 6) {
+      this.callbacks?.onError('Lobby is full (max 6 players).');
+      return;
+    }
+    const existingBots = this.roomState.players.filter((p) => p.isBot).length;
+    const baseName =
+      difficulty === 'EASY'
+        ? '🤖 Rookie Bot'
+        : difficulty === 'HARD'
+          ? '🤖 Grandmaster Bot'
+          : '🤖 Timber Bot';
+    const botName = existingBots === 0 ? baseName : `${baseName} #${existingBots + 1}`;
+    const botPlayer: Player = {
+      id: `bot-${nanoid(8)}`,
+      name: botName,
+      score: 0,
+      isHost: false,
+      connected: true,
+      eliminated: false,
+      isBot: true,
+      botDifficulty: difficulty,
+      clientVersion: APP_VERSION,
+    };
+    const nextState: RoomState = {
+      ...this.roomState,
+      players: [...this.roomState.players, botPlayer],
+    };
+    await this.commitAndBroadcastState(nextState, false, 'WAITING');
+  }
+
+  public async removeBotPlayer(botId: string): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'WAITING') return;
+    const me = this.roomState.players.find((p) => p.id === this.clientId);
+    if (!me?.isHost) return;
+    const target = this.roomState.players.find((p) => p.id === botId && p.isBot);
+    if (!target) return;
+    const nextState: RoomState = {
+      ...this.roomState,
+      players: this.roomState.players.filter((p) => p.id !== botId),
+    };
+    await this.commitAndBroadcastState(nextState, false, 'WAITING');
+  }
+
   public async startGame(): Promise<void> {
     if (!this.roomState) return;
     const me = this.roomState.players.find((p) => p.id === this.clientId);
@@ -3209,14 +3266,15 @@ class SupabaseRoomController {
     }
 
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (!this.canControlActiveTurn(active)) return;
+    const actingPlayerId = active!.id;
 
     // A block conjured via "Piece on Hand" is already pulled & committed in hand; allow immediate dragging/placing
     if (this.roomState.pieceOnHandBlockId === blockId) {
       void this.channel.send({
         type: 'broadcast',
         event: 'block:grabbed',
-        payload: { blockId, playerId: this.clientId, committed: true },
+        payload: { blockId, playerId: actingPlayerId, committed: true },
       });
       return;
     }
@@ -3226,7 +3284,7 @@ class SupabaseRoomController {
       void this.channel.send({
         type: 'broadcast',
         event: 'block:grabbed',
-        payload: { blockId, playerId: this.clientId, committed: true },
+        payload: { blockId, playerId: actingPlayerId, committed: true },
       });
       return;
     }
@@ -3236,7 +3294,7 @@ class SupabaseRoomController {
       void this.channel.send({
         type: 'broadcast',
         event: 'block:grabbed',
-        payload: { blockId, playerId: this.clientId, committed: true },
+        payload: { blockId, playerId: actingPlayerId, committed: true },
       });
       return;
     }
@@ -3557,6 +3615,7 @@ class SupabaseRoomController {
   public async usePowerUp(
     blockId?: number,
     options?: {
+      actorPlayerId?: string;
       zoneCall?: ZoneCallTarget;
       rowCall?: number;
       standoffTargetId?: string;
@@ -3593,12 +3652,18 @@ class SupabaseRoomController {
     }
 
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    const meIdx = this.roomState.players.findIndex((p) => p.id === this.clientId);
+    const requestedActorId = options?.actorPlayerId;
+    const requestedActor = requestedActorId
+      ? this.roomState.players.find((p) => p.id === requestedActorId)
+      : null;
+    const actingForBot = Boolean(requestedActor?.isBot && this.isCoordinator());
+    const effectiveActorId = actingForBot && requestedActor ? requestedActor.id : this.clientId;
+    const meIdx = this.roomState.players.findIndex((p) => p.id === effectiveActorId);
     const me = meIdx >= 0 ? this.roomState.players[meIdx] : null;
     if (!me || !me.powerUp) return;
 
     const powerUp = me.powerUp;
-    const isMyTurn = active?.id === this.clientId;
+    const isMyTurn = active?.id === effectiveActorId;
 
     const blockingAbility = getActiveBlockingAbilityLabel(
       this.roomState,
@@ -4712,7 +4777,7 @@ class SupabaseRoomController {
       if (!this.isCoordinator()) return;
     } else {
       const active = this.roomState.players[this.roomState.currentTurnIndex];
-      if (active?.id !== this.clientId) return;
+      if (!this.canControlActiveTurn(active)) return;
     }
 
     // Keep local roomState blocks aligned with latest simulated transforms
@@ -4758,7 +4823,7 @@ class SupabaseRoomController {
     }
 
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (!this.canControlActiveTurn(active)) return;
 
     const fallbackSlot = getValidTopPlacements(this.roomState.blocks, blockId)[0];
     const resolvedLayer =
@@ -4851,7 +4916,7 @@ class SupabaseRoomController {
       if (!this.isCoordinator()) return;
     } else {
       const active = this.roomState.players[this.roomState.currentTurnIndex];
-      if (active?.id !== this.clientId) return;
+      if (!this.canControlActiveTurn(active)) return;
     }
 
     this.desiredSettlingPaused = paused;
@@ -4911,7 +4976,7 @@ class SupabaseRoomController {
   public async completeKarateFlick(blockId: number): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (!this.canControlActiveTurn(active)) return;
 
     const nextPlayers = this.roomState.players.map((p, idx) =>
       idx === this.roomState!.currentTurnIndex ? { ...p, score: p.score + 1 } : p
@@ -4950,7 +5015,7 @@ class SupabaseRoomController {
       return;
     }
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (!this.canControlActiveTurn(active)) return;
 
     const isPerfect = Boolean(this.roomState.lawAndOrder.isPerfectAlignment);
     const aligned = applyLawAndOrderMovesToBlocks(
@@ -5335,7 +5400,7 @@ class SupabaseRoomController {
   public async blinkPlaceFallback(blockId: number): Promise<void> {
     if (!this.roomState || this.roomState.status !== 'PLAYING') return;
     const active = this.roomState.players[this.roomState.currentTurnIndex];
-    if (active?.id !== this.clientId) return;
+    if (!this.canControlActiveTurn(active)) return;
 
     const powerUpsOn = isPowerUpsActiveInRoom(this.roomState);
     const restored = sanitizeStableBlocks(

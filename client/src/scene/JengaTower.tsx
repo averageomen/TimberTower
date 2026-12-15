@@ -143,6 +143,8 @@ interface JengaTowerProps {
   standoffSensitivity?: number;
   isLocalMode?: boolean;
   isBotTurn?: boolean;
+  isBotSettling?: boolean;
+  botFighterIds?: readonly string[];
   botDifficulty?: BotDifficulty | null;
   botArchetype?: BotArchetype;
   botRiskAppetite?: number;
@@ -706,6 +708,8 @@ function TowerPhysicsContent({
   standoffSensitivity = 1.0,
   isLocalMode = false,
   isBotTurn = false,
+  isBotSettling = false,
+  botFighterIds,
   botDifficulty = null,
   botArchetype = 'SNIPER',
   botRiskAppetite = 0.45,
@@ -950,7 +954,8 @@ function TowerPhysicsContent({
 
   const isLocalSimulator = isGroupEffort
     ? Boolean(isPhysicsHost) && (status === 'PLAYING' || status === 'SETTLING')
-    : (isMyTurn || Boolean(isLocalMode)) && (status === 'PLAYING' || status === 'SETTLING');
+    : (isMyTurn || Boolean(isBotTurn) || Boolean(isBotSettling) || Boolean(isLocalMode)) &&
+      (status === 'PLAYING' || status === 'SETTLING');
 
   const canActLocally = isMyTurn && status === 'PLAYING' && !wheelSpinActive;
 
@@ -5387,6 +5392,8 @@ function TowerPhysicsContent({
             liveBlockBodiesRef={bodyRefs}
             myPlayerId={myPlayerId}
             isLocalMode={isLocalMode}
+            isBotHost={Boolean(isLocalMode || isPhysicsHost)}
+            botFighterIds={botFighterIds}
             botDifficulty={botDifficulty}
             mouseSensitivity={standoffSensitivity}
             controlsRef={controlsRef}

@@ -806,6 +806,8 @@ interface LobbyProps {
   onSetOnlineSuperPowerUpsEnabled: (enabled: boolean) => void;
   onCreateOnlineRoom: (playerName: string) => void;
   onJoinOnlineRoom: (roomId: string, playerName: string) => void;
+  onAddOnlineBot?: (difficulty: BotDifficulty) => void;
+  onRemoveOnlineBot?: (botId: string) => void;
   onStartOnlineGame: () => void;
   onStartLocalGame: (
     playerNames: string[],
@@ -813,7 +815,7 @@ interface LobbyProps {
     presetMode: GamePresetMode,
     customConfig: CustomGameConfig,
     superPowerUpsEnabled: boolean,
-    botDifficulty?: BotDifficulty | null
+    botOpponents?: BotDifficulty[] | null
   ) => void;
   onStartSelfPlayTraining?: (config: SelfPlayTrainingConfig) => void;
   initialOpenTrainingLab?: boolean;
@@ -839,6 +841,8 @@ export function Lobby({
   onSetOnlineSuperPowerUpsEnabled,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
+  onAddOnlineBot,
+  onRemoveOnlineBot,
   onStartOnlineGame,
   onStartLocalGame,
   onStartSelfPlayTraining,
@@ -861,7 +865,8 @@ export function Lobby({
   );
   const [localPlayers, setLocalPlayers] = useState<string[]>(['Player 1', 'Player 2']);
   const [localPlayStyle, setLocalPlayStyle] = useState<'BOT' | 'PASS_AND_PLAY'>('BOT');
-  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('NORMAL');
+  const [localBotOpponents, setLocalBotOpponents] = useState<BotDifficulty[]>(['NORMAL']);
+  const [onlineBotDifficulty, setOnlineBotDifficulty] = useState<BotDifficulty>('NORMAL');
   const [aiSummary, setAiSummary] = useState<AiLearningSummary>(() => getAiLearningSummary());
   const [showCodePrompt, setShowCodePrompt] = useState(false);
   const [codeDraft, setCodeDraft] = useState('');
@@ -2034,18 +2039,50 @@ export function Lobby({
               />
 
               <div>
-                <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-stone-400">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
                   <span>Players at the Table ({roomState.players.length}/6)</span>
+                  {isHost && onAddOnlineBot && roomState.players.length < 6 && (
+                    <div className="flex items-center gap-1.5 normal-case">
+                      <select
+                        value={onlineBotDifficulty}
+                        onChange={(e) => setOnlineBotDifficulty(e.target.value as BotDifficulty)}
+                        className="rounded-lg border border-emerald-500/40 bg-stone-950 px-2 py-1 text-[11px] font-bold text-emerald-200 outline-none focus:border-emerald-400"
+                        title="AI Bot Difficulty"
+                      >
+                        <option value="EASY">Easy AI</option>
+                        <option value="NORMAL">Normal AI</option>
+                        <option value="HARD">Hard AI</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => onAddOnlineBot(onlineBotDifficulty)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add AI Bot
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-2">
                   {roomState.players.map((player) => (
                     <div
                       key={player.id}
-                      className="flex items-center justify-between rounded-xl border border-stone-800 bg-stone-950/60 px-3.5 py-2.5"
+                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${
+                        player.isBot
+                          ? 'border-emerald-500/35 bg-emerald-950/25'
+                          : 'border-stone-800 bg-stone-950/60'
+                      }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-500/15 text-xs font-bold text-amber-300">
-                          {player.name.slice(0, 1).toUpperCase()}
+                        <div
+                          className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
+                            player.isBot
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {player.isBot ? '🤖' : player.name.slice(0, 1).toUpperCase()}
                         </div>
                         <span className="text-sm font-medium text-stone-100">
                           {player.name}
@@ -2053,13 +2090,30 @@ export function Lobby({
                             <span className="ml-2 text-xs text-amber-300/80">(You)</span>
                           )}
                         </span>
+                        {player.isBot && (
+                          <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                            {player.botDifficulty ?? 'NORMAL'} AI
+                          </span>
+                        )}
                       </div>
-                      {player.isHost && (
-                        <span className="flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
-                          <Crown className="h-3 w-3" />
-                          Host
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {player.isHost && (
+                          <span className="flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                            <Crown className="h-3 w-3" />
+                            Host
+                          </span>
+                        )}
+                        {isHost && player.isBot && onRemoveOnlineBot && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveOnlineBot(player.id)}
+                            className="rounded-lg border border-stone-700 bg-stone-900 p-1 text-stone-400 transition hover:border-rose-500/50 hover:text-rose-300"
+                            title="Remove AI Bot"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -2347,75 +2401,92 @@ export function Lobby({
 
                   {localPlayStyle === 'BOT' ? (
                     <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3">
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                            Your Name
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={20}
-                            value={localPlayers[0] ?? 'Player 1'}
-                            onChange={(e) => {
-                              const updated = [...localPlayers];
-                              updated[0] = e.target.value;
-                              setLocalPlayers(updated);
-                            }}
-                            placeholder="Player 1"
-                            className="w-full rounded-xl border border-stone-700 bg-stone-950/85 px-3 py-2 text-sm text-stone-100 outline-none focus:border-emerald-400"
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-emerald-300/90">
-                            AI Opponent
-                          </label>
-                          <div className="flex h-[38px] items-center justify-between rounded-xl border border-emerald-400/40 bg-stone-950/85 px-3 text-sm font-bold text-emerald-200">
-                            <span className="truncate">{BOT_NAMES[botDifficulty]}</span>
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
-                              Smart AI
-                            </span>
-                          </div>
-                        </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                          Your Name
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={20}
+                          value={localPlayers[0] ?? 'Player 1'}
+                          onChange={(e) => {
+                            const updated = [...localPlayers];
+                            updated[0] = e.target.value;
+                            setLocalPlayers(updated);
+                          }}
+                          placeholder="Player 1"
+                          className="w-full rounded-xl border border-stone-700 bg-stone-950/85 px-3 py-2 text-sm text-stone-100 outline-none focus:border-emerald-400"
+                        />
                       </div>
 
                       <div>
                         <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                          <span className="font-semibold uppercase tracking-wider text-stone-400">
-                            Bot Intelligence
+                          <span className="font-semibold uppercase tracking-wider text-emerald-300/90">
+                            AI Opponents ({localBotOpponents.length}/5)
                           </span>
-                          <span className="text-[10.5px] text-emerald-300/85">
-                            {botDifficulty === 'EASY'
-                              ? 'Relaxed pulls & forgiving play'
-                              : botDifficulty === 'HARD'
-                                ? 'Probes loose blocks & ruthless ability combos'
-                                : 'Tests tower stability & smart ability timing'}
-                          </span>
+                          <button
+                            type="button"
+                            disabled={localBotOpponents.length >= 5}
+                            onClick={() =>
+                              setLocalBotOpponents((prev) =>
+                                prev.length >= 5 ? prev : [...prev, prev[prev.length - 1] ?? 'NORMAL']
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-40"
+                          >
+                            <Plus className="h-3 w-3" />
+                            Add AI Bot
+                          </button>
                         </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {(
-                            [
-                              { id: 'EASY', label: 'Easy', sub: 'Rookie' },
-                              { id: 'NORMAL', label: 'Normal', sub: 'Smart' },
-                              { id: 'HARD', label: 'Hard', sub: 'Grandmaster' },
-                            ] as const
-                          ).map((tier) => {
-                            const active = botDifficulty === tier.id;
-                            return (
-                              <button
-                                key={tier.id}
-                                type="button"
-                                onClick={() => setBotDifficulty(tier.id)}
-                                className={`rounded-xl border px-2.5 py-2 text-center transition ${
-                                  active
-                                    ? 'border-emerald-400/85 bg-emerald-500/25 text-emerald-100 shadow-sm shadow-emerald-500/20'
-                                    : 'border-stone-800 bg-stone-950/75 text-stone-400 hover:text-stone-200'
-                                }`}
-                              >
-                                <div className="text-xs font-bold">{tier.label}</div>
-                                <div className="text-[10px] opacity-80">{tier.sub}</div>
-                              </button>
-                            );
-                          })}
+
+                        <div className="jenga-scroll max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                          {localBotOpponents.map((diff, idx) => (
+                            <div
+                              key={idx}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-stone-950/80 px-2.5 py-2"
+                            >
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-200">
+                                <span>🤖</span>
+                                <span>
+                                  {localBotOpponents.length === 1
+                                    ? BOT_NAMES[diff].replace(/^🤖\s*/, '')
+                                    : `${BOT_NAMES[diff].replace(/^🤖\s*/, '')} #${idx + 1}`}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {(['EASY', 'NORMAL', 'HARD'] as const).map((tier) => (
+                                  <button
+                                    key={tier}
+                                    type="button"
+                                    onClick={() =>
+                                      setLocalBotOpponents((prev) =>
+                                        prev.map((d, i) => (i === idx ? tier : d))
+                                      )
+                                    }
+                                    className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                      diff === tier
+                                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                                        : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                                    }`}
+                                  >
+                                    {tier === 'EASY' ? 'Easy' : tier === 'NORMAL' ? 'Normal' : 'Hard'}
+                                  </button>
+                                ))}
+                                {localBotOpponents.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLocalBotOpponents((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    className="ml-0.5 rounded-lg border border-stone-800 bg-stone-900 p-1 text-stone-400 hover:text-rose-300"
+                                    title="Remove AI Bot"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
 
@@ -2507,7 +2578,7 @@ export function Lobby({
                         localPresetMode,
                         localCustomConfig,
                         localSuperPowerUpsEnabled,
-                        localPlayStyle === 'BOT' ? botDifficulty : null
+                        localPlayStyle === 'BOT' ? localBotOpponents : null
                       )
                     }
                     className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-stone-950 shadow-lg transition hover:brightness-110 ${
@@ -2518,7 +2589,9 @@ export function Lobby({
                   >
                     <Play className="h-4 w-4 fill-current" />
                     {localPlayStyle === 'BOT'
-                      ? `Start Bot Match vs ${BOT_NAMES[botDifficulty].replace(/^🤖\s*/, '')}`
+                      ? localBotOpponents.length === 1
+                        ? `Start Bot Match vs ${BOT_NAMES[localBotOpponents[0]].replace(/^🤖\s*/, '')}`
+                        : `Start Bot Match vs ${localBotOpponents.length} AI Bots`
                       : localRulesMode === 'ELIMINATION'
                         ? 'Start Elimination Tower'
                         : localPlayers.length === 1

@@ -396,8 +396,7 @@ async function main() {
       standW.crouchOnHitChance = Number(clamp(standW.crouchOnHitChance + 0.05, 0.2, 0.78).toFixed(3));
       standW.strafeIntervalMs = Math.round(clamp(standW.strafeIntervalMs - 35, 520, 1100));
     } else if (standoffWinRate > 0.72) {
-      standW.aimSpreadRad = Number(clamp(standW.aimSpreadRad + 0.004, 0.042, 0.14).toFixed(4));
-      standW.aggression = Number(clamp(standW.aggression + 0.03, 0.35, 0.85).toFixed(3));
+      standW.aggression = Number(clamp(standW.aggression + 0.025, 0.35, 0.85).toFixed(3));
     }
   }
 

@@ -109,8 +109,11 @@ interface SoldierRuntime {
   grounded: boolean;
   eliminated: boolean;
   botStrafeDir: number;
+  botForwardDir?: number;
   botNextChangeAt: number;
   botCrouchUntilAt: number;
+  botNextJumpAt?: number;
+  botFlankUntilAt?: number;
 }
 
 function raySphereDist(
@@ -1339,6 +1342,8 @@ export interface StandoffArena3DProps {
   liveBlockBodiesRef?: React.MutableRefObject<Map<number, RapierRigidBody>>;
   myPlayerId: string | null;
   isLocalMode: boolean;
+  isBotHost?: boolean;
+  botFighterIds?: readonly string[];
   botDifficulty?: BotDifficulty | null;
   mouseSensitivity?: number;
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
@@ -1366,6 +1371,8 @@ export function StandoffArena3D({
   liveBlockBodiesRef,
   myPlayerId,
   isLocalMode,
+  isBotHost = false,
+  botFighterIds,
   botDifficulty = null,
   mouseSensitivity = 1.0,
   controlsRef,
@@ -1534,6 +1541,11 @@ export function StandoffArena3D({
   const reloadStageFiredRef = useRef<number>(0);
   const muzzleFlashUntilRef = useRef<number>(0);
   const lastPoseSentRef = useRef<number>(0);
+  const botLastPoseSentRef = useRef<Map<string, number>>(new Map());
+  const botFighterIdSet = useMemo(
+    () => new Set<string>(botFighterIds ?? []),
+    [botFighterIds]
+  );
   const lastHudSentRef = useRef<number>(0);
   const hitMarkerRef = useRef<{ isHeadshot: boolean; id: number } | null>(null);
   const damageFlashIdRef = useRef<number>(0);
@@ -1942,20 +1954,25 @@ export function StandoffArena3D({
         fightersList[0].playerId;
       resolvedSentRef.current = true;
 
-      // Record Standoff combat telemetry in Local Mode so the Bot learns aim, dodging, and edge safety!
-      if (isLocalMode) {
+      // Record Standoff combat telemetry when simulating AI bots (Local Mode OR Online Host with Bots)
+      if (isLocalMode || (isBotHost && botFighterIdSet.size > 0)) {
         const st = botStandoffStatsRef.current;
         const durationMs = st.activeStartedAt
           ? Math.max(400, Math.round(performance.now() - st.activeStartedAt))
           : 1000;
-        const botWon = winnerId !== localRoleId;
+        const botWon = isLocalMode
+          ? winnerId !== localRoleId
+          : botFighterIdSet.has(winnerId);
         recordStandoffTelemetry({
           difficulty: botDifficulty ?? 'NORMAL',
           isFreeForAll: fightersList.length > 2,
           fighterCount: fightersList.length,
           botWon,
           reason,
-          botFellOff: st.botFellOff || (reason === 'FELL_OFF' && victimId !== localRoleId),
+          botFellOff:
+            st.botFellOff ||
+            (reason === 'FELL_OFF' &&
+              (isLocalMode ? victimId !== localRoleId : botFighterIdSet.has(victimId))),
           shotsFired: st.shotsFired,
           shotsHit: st.shotsHit,
           headshots: st.headshots,
@@ -2256,9 +2273,13 @@ export function StandoffArena3D({
 
     const allColliders = allBlockCollidersRef.current;
 
-    // 3. Local Mode Tactical Bot AI (supports 1v1 bot AND multi-bot GunJenga FFA!)
+    // 3. Tactical Bot AI (supports Local 1v1 / multi-bot FFA AND Online Host-controlled AI Bots!)
     // Driven by learned Standoff combat weights (aim spread, headshot bias, crouch-dodge, edge safety)
-    if (isLocalMode && localPhaseRef.current === 'ACTIVE' && !resolvedSentRef.current) {
+    const shouldSimulateBots =
+      (isLocalMode || (isBotHost && botFighterIdSet.size > 0)) &&
+      localPhaseRef.current === 'ACTIVE' &&
+      !resolvedSentRef.current;
+    if (shouldSimulateBots) {
       const sw = getActiveBotModel().standoffWeights;
       const diffAimScale =
         botDifficulty === 'EASY' ? 1.45 : botDifficulty === 'HARD' ? 0.82 : 1.0;
@@ -2269,7 +2290,10 @@ export function StandoffArena3D({
       }
 
       for (const botMeta of fightersList) {
-        if (botMeta.playerId === localRoleId) continue;
+        const isControlledBot = isLocalMode
+          ? botMeta.playerId !== localRoleId
+          : botFighterIdSet.has(botMeta.playerId);
+        if (!isControlledBot) continue;
         const bot = fightersMapRef.current.get(botMeta.playerId);
         if (!bot || bot.eliminated || bot.hp <= 0) continue;
 
@@ -2300,63 +2324,237 @@ export function StandoffArena3D({
           0.6
         );
 
-        if (now > bot.botNextChangeAt) {
-          bot.botStrafeDir = Math.random() < 0.5 ? -1 : 1;
-          const baseStrafe = sw.strafeIntervalMs;
-          bot.botNextChangeAt = now + baseStrafe * (0.72 + Math.random() * 0.56);
-          if (Math.random() < sw.crouchOnHitChance * 0.72) {
-            bot.botCrouchUntilAt = now + 580 + Math.random() * 520;
+        // Compute target head/body positions & check real Line-of-Sight (LOS) BEFORE moving or firing!
+        const targetHeadY =
+          targetRt.pos.y +
+          THREE.MathUtils.lerp(STAND_HEAD_CENTER_Y, CROUCH_HEAD_CENTER_Y, targetRt.crouchBlend);
+        const targetBodyMaxY =
+          targetRt.pos.y +
+          THREE.MathUtils.lerp(STAND_BODY_MAX_Y, CROUCH_BODY_MAX_Y, targetRt.crouchBlend);
+        const targetBodyMidY = (targetRt.pos.y + BODY_MIN_Y + targetBodyMaxY) * 0.5;
+        const botMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
+        const originVec = new THREE.Vector3(bot.pos.x, botMuzzleY, bot.pos.z);
+
+        const checkLosFrom = (ox: number, oy: number, oz: number, ty: number): boolean => {
+          const from = new THREE.Vector3(ox, oy, oz);
+          const to = new THREE.Vector3(targetRt.pos.x, ty, targetRt.pos.z);
+          const dist = from.distanceTo(to);
+          if (dist < 0.15) return true;
+          const dir = to.sub(from).normalize();
+          const wallHit = raycastAllBlocks(from, dir, allColliders, dist - 0.08);
+          return wallHit === null;
+        };
+
+        const hasHeadLOS = checkLosFrom(originVec.x, originVec.y, originVec.z, targetHeadY);
+        const hasBodyLOS = checkLosFrom(originVec.x, originVec.y, originVec.z, targetBodyMidY);
+        const hasLOS = hasHeadLOS || hasBodyLOS;
+
+        const fwdX = dx / horizDist;
+        const fwdZ = dz / horizDist;
+        const rightX = Math.cos(bot.yaw);
+        const rightZ = -Math.sin(bot.yaw);
+
+        // Tactical movement & flanking:
+        // - If LOS is blocked by a wall/brick, stand up and actively flank around cover or jump-peek!
+        // - If LOS is clear, strafe unpredictably, manage distance, crouch-dodge, and hop frequently!
+        if (!hasLOS) {
+          // Stand up to move faster and see over low bricks
+          bot.botCrouchUntilAt = 0;
+          if (now > (bot.botFlankUntilAt ?? 0)) {
+            const flankOptions: Array<{ s: number; f: number }> = [
+              { s: 1, f: 0.35 },
+              { s: -1, f: 0.35 },
+              { s: 1, f: 0.75 },
+              { s: -1, f: 0.75 },
+              { s: 1, f: -0.2 },
+              { s: -1, f: -0.2 },
+            ];
+            let bestOpt = { s: bot.botStrafeDir || 1, f: 0.45 };
+            let bestOptScore = -Infinity;
+            for (const opt of flankOptions) {
+              const probeDist = 0.85;
+              const px = bot.pos.x + (rightX * opt.s + fwdX * opt.f) * probeDist;
+              const pz = bot.pos.z + (rightZ * opt.s + fwdZ * opt.f) * probeDist;
+              const pFloor = sampleAllBlocksFloorY(px, pz, bot.pos.y + 0.55, allColliders, 0.04, 0.65);
+              if (!Number.isFinite(pFloor)) continue;
+              const stepUp = pFloor - bot.pos.y;
+              if (stepUp > 0.58) continue;
+              const seesHead = checkLosFrom(px, pFloor + 0.42, pz, targetHeadY);
+              const seesBody = checkLosFrom(px, pFloor + 0.42, pz, targetBodyMidY);
+              const score =
+                (seesHead ? 120 : 0) +
+                (seesBody ? 90 : 0) +
+                (stepUp > 0.1 ? 22 : 0) + // Prefer climbing to high ground for sightlines!
+                (opt.s === bot.botStrafeDir ? 8 : 0) +
+                Math.random() * 14;
+              if (score > bestOptScore) {
+                bestOptScore = score;
+                bestOpt = opt;
+              }
+            }
+            bot.botStrafeDir = bestOpt.s;
+            bot.botForwardDir = bestOpt.f;
+            bot.botFlankUntilAt = now + 850 + Math.random() * 450;
+          }
+          // Jump-peek over cover if jumping would grant LOS (or periodically while flanking)
+          const jumpWouldSee = checkLosFrom(bot.pos.x, bot.pos.y + 0.88, bot.pos.z, targetHeadY);
+          if (bot.grounded && (jumpWouldSee || now > (bot.botNextJumpAt ?? 0))) {
+            bot.velY = JUMP_VELOCITY;
+            bot.grounded = false;
+            bot.botNextJumpAt = now + 1100 + Math.random() * 850;
+          }
+        } else {
+          // Clear LOS: dynamic strafing, spacing, occasional crouch-dodge, and frequent tactical jumping!
+          if (now > bot.botNextChangeAt) {
+            bot.botStrafeDir = Math.random() < 0.5 ? -1 : 1;
+            bot.botForwardDir =
+              horizDist < 1.05 ? -0.45 : horizDist > 2.85 ? 0.3 : (Math.random() - 0.5) * 0.35;
+            const baseStrafe = sw.strafeIntervalMs;
+            bot.botNextChangeAt = now + baseStrafe * (0.68 + Math.random() * 0.55);
+            if (Math.random() < sw.crouchOnHitChance * 0.58) {
+              bot.botCrouchUntilAt = now + 480 + Math.random() * 460;
+            }
+          }
+          if (bot.grounded && now > (bot.botNextJumpAt ?? 0)) {
+            bot.velY = JUMP_VELOCITY * (0.92 + Math.random() * 0.1);
+            bot.grounded = false;
+            bot.botCrouchUntilAt = 0;
+            bot.botNextJumpAt = now + 1350 + Math.random() * 1150;
           }
         }
-        bot.crouching = now < bot.botCrouchUntilAt;
+
+        bot.crouching = bot.grounded && now < bot.botCrouchUntilAt;
         if (bot.crouching) {
           botStandoffStatsRef.current.crouchTimeSec += dt;
         }
 
-        const rightX = Math.cos(bot.yaw);
-        const rightZ = -Math.sin(bot.yaw);
-        const botSpeed = (bot.crouching ? 0.76 : 1.24) * (0.88 + sw.aggression * 0.24);
+        const moveFwd = bot.botForwardDir ?? 0;
+        const rawDirX = rightX * bot.botStrafeDir + fwdX * moveFwd;
+        const rawDirZ = rightZ * bot.botStrafeDir + fwdZ * moveFwd;
+        const rawDirLen = Math.hypot(rawDirX, rawDirZ) || 1;
+        const moveDirX = rawDirX / rawDirLen;
+        const moveDirZ = rawDirZ / rawDirLen;
+
+        const botSpeed =
+          (bot.crouching ? 0.78 : hasLOS ? 1.32 : 1.52) * (0.9 + sw.aggression * 0.22);
         const botHeight = bot.crouching ? CROUCH_HEIGHT : SOLDIER_HEIGHT;
         const [candX, candZ] = resolveHorizontalAllBlockCollision(
-          bot.pos.x + rightX * bot.botStrafeDir * botSpeed * dt,
-          bot.pos.z + rightZ * bot.botStrafeDir * botSpeed * dt,
+          bot.pos.x + moveDirX * botSpeed * dt,
+          bot.pos.z + moveDirZ * botSpeed * dt,
           bot.pos.y,
           botHeight,
           allColliders
         );
-        // Probe both the next step AND a cliff-edge lookahead margin (sw.edgeMargin) so the bot doesn't strafe off the tower!
-        const candFloor = sampleAllBlocksFloorY(candX, candZ, bot.pos.y, allColliders, 0.04, 0.24);
-        const lookaheadX = candX + rightX * bot.botStrafeDir * sw.edgeMargin;
-        const lookaheadZ = candZ + rightZ * bot.botStrafeDir * sw.edgeMargin;
+
+        // Probe next step & cliff-edge lookahead margin (sw.edgeMargin) so the bot never jumps or strafes off the tower!
+        const candFloor = sampleAllBlocksFloorY(
+          candX,
+          candZ,
+          bot.pos.y + (bot.grounded ? 0.18 : 0.06),
+          allColliders,
+          0.04,
+          0.62
+        );
+        const lookaheadX = candX + moveDirX * sw.edgeMargin;
+        const lookaheadZ = candZ + moveDirZ * sw.edgeMargin;
         const edgeFloor = sampleAllBlocksFloorY(
           lookaheadX,
           lookaheadZ,
+          bot.pos.y + 0.55,
+          allColliders,
+          0.04,
+          0.75
+        );
+        const highStepAhead = sampleAllBlocksFloorY(
+          candX + moveDirX * 0.24,
+          candZ + moveDirZ * 0.24,
+          bot.pos.y + 0.62,
+          allColliders,
+          0.04,
+          0.62
+        );
+
+        // Vault up onto a higher brick if there is a climbable step ahead!
+        if (
+          bot.grounded &&
+          Number.isFinite(highStepAhead) &&
+          highStepAhead - bot.pos.y > 0.16 &&
+          highStepAhead - bot.pos.y <= 0.6
+        ) {
+          bot.velY = JUMP_VELOCITY;
+          bot.grounded = false;
+          bot.botNextJumpAt = now + 950;
+        }
+
+        const safeToAdvance =
+          Number.isFinite(candFloor) &&
+          Number.isFinite(edgeFloor) &&
+          (bot.grounded ? candFloor - bot.pos.y <= 0.28 : true);
+
+        if (safeToAdvance) {
+          bot.pos.x = candX;
+          bot.pos.z = candZ;
+          bot.walking = true;
+        } else {
+          // Blocked by a cliff edge or tall wall -> pivot flank direction immediately!
+          bot.botStrafeDir *= -1;
+          bot.botForwardDir = hasLOS ? 0 : 0.25;
+          bot.botFlankUntilAt = 0;
+          bot.walking = false;
+        }
+
+        // Full vertical jump & gravity simulation for bots
+        const currentFloor = sampleAllBlocksFloorY(
+          bot.pos.x,
+          bot.pos.z,
           bot.pos.y,
           allColliders,
           0.04,
-          0.35
+          0.26
         );
-        if (
-          Number.isFinite(candFloor) &&
-          Math.abs(candFloor - bot.pos.y) < 0.26 &&
-          Number.isFinite(edgeFloor)
-        ) {
-          bot.pos.x = candX;
-          bot.pos.z = candZ;
-          bot.pos.y = candFloor;
+        if (!bot.grounded || !Number.isFinite(currentFloor) || bot.pos.y > currentFloor + 0.04) {
+          bot.velY -= GRAVITY * dt;
+          const nextY = bot.pos.y + bot.velY * dt;
+          if (Number.isFinite(currentFloor) && bot.velY <= 0 && nextY <= currentFloor + 0.04) {
+            bot.pos.y = currentFloor;
+            bot.velY = 0;
+            bot.grounded = true;
+          } else {
+            bot.pos.y = nextY;
+            bot.grounded = false;
+          }
+        } else {
+          bot.pos.y = currentFloor;
           bot.velY = 0;
           bot.grounded = true;
-          bot.walking = true;
-        } else {
-          bot.botStrafeDir *= -1;
-          bot.walking = false;
         }
 
         if (bot.pos.y <= FALL_LOSS_Y && !bot.eliminated) {
           bot.pos.y = 0;
           botStandoffStatsRef.current.botFellOff = true;
-          markFighterEliminated(botMeta.playerId, null, 'FELL_OFF', false);
+          markFighterEliminated(botMeta.playerId, null, 'FELL_OFF', !isLocalMode);
           continue;
+        }
+
+        // In Online Mode, broadcast this Bot's live pose so all online players see it move & crouch smoothly!
+        if (!isLocalMode) {
+          const lastSent = botLastPoseSentRef.current.get(botMeta.playerId) ?? 0;
+          if (now - lastSent >= 45) {
+            botLastPoseSentRef.current.set(botMeta.playerId, now);
+            onSendPose({
+              standoffId: standoff.id,
+              playerId: botMeta.playerId,
+              position: [bot.pos.x, bot.pos.y, bot.pos.z],
+              yaw: bot.yaw,
+              pitch: bot.pitch,
+              hp: bot.hp,
+              ammo: bot.ammo,
+              reloading: bot.reloading,
+              walking: bot.walking,
+              crouching: bot.crouching,
+              ts: now,
+            });
+          }
         }
 
         if (bot.reloading) {
@@ -2364,23 +2562,22 @@ export function StandoffArena3D({
             bot.reloading = false;
             bot.ammo = STANDOFF_MAG_SIZE;
           }
+        } else if (!hasLOS && bot.ammo <= 2) {
+          // Smart tactical reload while safely behind cover!
+          bot.reloading = true;
+          bot.reloadStartedAt = now;
         } else if (
+          hasLOS &&
           now - bot.lastShotAt >=
-          sw.fireCooldownMs * diffCooldownScale * (0.85 + Math.random() * 0.32)
+            sw.fireCooldownMs * diffCooldownScale * (0.85 + Math.random() * 0.32)
         ) {
           bot.lastShotAt = now;
           bot.ammo = Math.max(0, bot.ammo - 1);
           botStandoffStatsRef.current.shotsFired += 1;
-          const botMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
-          const originVec = new THREE.Vector3(bot.pos.x, botMuzzleY, bot.pos.z);
-          const targetHeadY =
-            targetRt.pos.y +
-            THREE.MathUtils.lerp(STAND_HEAD_CENTER_Y, CROUCH_HEAD_CENTER_Y, targetRt.crouchBlend);
-          const targetBodyMaxY =
-            targetRt.pos.y +
-            THREE.MathUtils.lerp(STAND_BODY_MAX_Y, CROUCH_BODY_MAX_Y, targetRt.crouchBlend);
-          const targetBodyMidY = (targetRt.pos.y + BODY_MIN_Y + targetBodyMaxY) * 0.5;
-          const aimForHead = Math.random() < sw.headshotBias;
+          const liveMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
+          const shotOrigin = new THREE.Vector3(bot.pos.x, liveMuzzleY, bot.pos.z);
+          // Aim at whichever part of the enemy actually has clear Line of Sight!
+          const aimForHead = hasHeadLOS && (!hasBodyLOS || Math.random() < sw.headshotBias);
           const aimTargetY = aimForHead ? targetHeadY : targetBodyMidY + 0.04;
           const rawSpread = horizDist * sw.aimSpreadRad * diffAimScale;
           const spread = THREE.MathUtils.clamp(
@@ -2389,22 +2586,22 @@ export function StandoffArena3D({
             0.46
           );
           const aimVec = new THREE.Vector3(
-            targetRt.pos.x - originVec.x + (Math.random() - 0.5) * spread,
-            aimTargetY - originVec.y + (Math.random() - 0.5) * (spread * 0.65),
-            targetRt.pos.z - originVec.z + (Math.random() - 0.5) * spread
+            targetRt.pos.x - shotOrigin.x + (Math.random() - 0.5) * spread,
+            aimTargetY - shotOrigin.y + (Math.random() - 0.5) * (spread * 0.65),
+            targetRt.pos.z - shotOrigin.z + (Math.random() - 0.5) * spread
           ).normalize();
-          const distToTarget = originVec.distanceTo(
+          const distToTarget = shotOrigin.distanceTo(
             new THREE.Vector3(targetRt.pos.x, aimTargetY, targetRt.pos.z)
           );
-          const blockHit = raycastAllBlocks(originVec, aimVec, allColliders, distToTarget);
+          const blockHit = raycastAllBlocks(shotOrigin, aimVec, allColliders, distToTarget);
           const headHit = raySphereDist(
-            originVec,
+            shotOrigin,
             aimVec,
             new THREE.Vector3(targetRt.pos.x, targetHeadY, targetRt.pos.z),
             HEAD_RADIUS * 0.8
           );
           const bodyHit = rayCylinderDist(
-            originVec,
+            shotOrigin,
             aimVec,
             targetRt.pos.x,
             targetRt.pos.z,
@@ -2420,15 +2617,33 @@ export function StandoffArena3D({
           } else if (bodyHit !== null && (blockHit === null || bodyHit < blockHit)) {
             hitDist = bodyHit;
           }
-          const endVec = originVec
+          const endVec = shotOrigin
             .clone()
             .addScaledVector(aimVec, hitDist ?? blockHit ?? 24);
           pushTracer(
-            [originVec.x, originVec.y, originVec.z],
+            [shotOrigin.x, shotOrigin.y, shotOrigin.z],
             [endVec.x, endVec.y, endVec.z],
             isHead
           );
           soundEngine.playStandoffShot(false);
+          if (!isLocalMode) {
+            const shotDmg =
+              hitDist !== null
+                ? isHead
+                  ? STANDOFF_HEADSHOT_DAMAGE
+                  : STANDOFF_BODY_DAMAGE
+                : 0;
+            onSendShot({
+              standoffId: standoff.id,
+              shooterId: botMeta.playerId,
+              origin: [shotOrigin.x, shotOrigin.y, shotOrigin.z],
+              endPoint: [endVec.x, endVec.y, endVec.z],
+              hitTargetId: hitDist !== null ? targetId : null,
+              damage: shotDmg,
+              isHeadshot: isHead,
+              ts: now,
+            });
+          }
           if (hitDist !== null) {
             const dmg = isHead ? STANDOFF_HEADSHOT_DAMAGE : STANDOFF_BODY_DAMAGE;
             botStandoffStatsRef.current.shotsHit += 1;
@@ -2440,8 +2655,20 @@ export function StandoffArena3D({
             }
             soundEngine.playStandoffHit(isHead);
             recordDamagePopup(targetId, dmg, isHead, [endVec.x, endVec.y, endVec.z]);
+            if (!isLocalMode) {
+              onSendHit({
+                standoffId: standoff.id,
+                shooterId: botMeta.playerId,
+                targetId,
+                damage: dmg,
+                isHeadshot: isHead,
+                newHp: targetRt.hp,
+                hitPoint: [endVec.x, endVec.y, endVec.z],
+                ts: now,
+              });
+            }
             if (targetRt.hp <= 0 && !targetRt.eliminated) {
-              markFighterEliminated(targetId, botMeta.playerId, 'ELIMINATED', false);
+              markFighterEliminated(targetId, botMeta.playerId, 'ELIMINATED', !isLocalMode);
             }
           }
           if (bot.ammo <= 0) {
@@ -2785,11 +3012,16 @@ export function StandoffArena3D({
               if (victimRt) {
                 const newHp = Math.max(0, victimRt.hp - damage);
                 victimRt.hp = newHp;
-                if (isLocalMode && bestHitTargetId !== localRoleId) {
+                if ((isLocalMode || isBotHost) && bestHitTargetId !== localRoleId) {
                   botStandoffStatsRef.current.damageTaken += damage;
                   const sw = getActiveBotModel().standoffWeights;
-                  // Reactive crouch-dodge & strafe juke when hit!
-                  if (Math.random() < sw.crouchOnHitChance) {
+                  // Reactive evasion when hit: evasive jump OR crouch-dodge + strafe juke!
+                  if (victimRt.grounded && Math.random() < 0.52) {
+                    victimRt.velY = JUMP_VELOCITY;
+                    victimRt.grounded = false;
+                    victimRt.botCrouchUntilAt = 0;
+                    victimRt.botStrafeDir *= -1;
+                  } else if (Math.random() < sw.crouchOnHitChance) {
                     victimRt.botCrouchUntilAt = now + 520 + Math.random() * 420;
                     victimRt.botStrafeDir *= -1;
                   }

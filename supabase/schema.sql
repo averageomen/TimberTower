@@ -442,6 +442,35 @@ CREATE TABLE IF NOT EXISTS public.jenga_ai_telemetry (
 CREATE INDEX IF NOT EXISTS idx_jenga_ai_telemetry_created_at
   ON public.jenga_ai_telemetry (created_at DESC);
 
+ALTER TABLE public.jenga_ai_telemetry
+  ADD COLUMN IF NOT EXISTS match_source TEXT
+    GENERATED ALWAYS AS (COALESCE(payload->>'source', 'BOT_MATCH')) STORED,
+  ADD COLUMN IF NOT EXISTS ai_model_generation INTEGER
+    GENERATED ALWAYS AS (
+      CASE WHEN (payload->>'modelGeneration') ~ '^[0-9]+$'
+           THEN (payload->>'modelGeneration')::INTEGER
+           ELSE NULL END
+    ) STORED,
+  ADD COLUMN IF NOT EXISTS ai_model_id TEXT
+    GENERATED ALWAYS AS (NULLIF(payload->>'modelId', '')) STORED,
+  ADD COLUMN IF NOT EXISTS ai_model_label TEXT
+    GENERATED ALWAYS AS (NULLIF(payload->>'modelLabel', '')) STORED,
+  ADD COLUMN IF NOT EXISTS ability_count INTEGER
+    GENERATED ALWAYS AS (
+      CASE WHEN jsonb_typeof(payload->'abilities') = 'array'
+           THEN jsonb_array_length(payload->'abilities')
+           ELSE 0 END
+    ) STORED,
+  ADD COLUMN IF NOT EXISTS standoff_count INTEGER
+    GENERATED ALWAYS AS (
+      CASE WHEN jsonb_typeof(payload->'standoffs') = 'array'
+           THEN jsonb_array_length(payload->'standoffs')
+           ELSE 0 END
+    ) STORED;
+
+CREATE INDEX IF NOT EXISTS idx_jenga_ai_telemetry_model
+  ON public.jenga_ai_telemetry (ai_model_generation, ai_model_label);
+
 ALTER TABLE public.jenga_ai_telemetry ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow guest insert jenga_ai_telemetry" ON public.jenga_ai_telemetry;
@@ -465,7 +494,7 @@ CREATE TABLE IF NOT EXISTS public.jenga_ai_models (
   id BIGSERIAL PRIMARY KEY,
   generation INTEGER NOT NULL,
   label TEXT NOT NULL,
-  client_version TEXT NOT NULL DEFAULT '1.0.52',
+  client_version TEXT NOT NULL DEFAULT '1.0.53',
   evaluated_matches INTEGER NOT NULL DEFAULT 0,
   evaluated_moves INTEGER NOT NULL DEFAULT 0,
   evaluated_standoffs INTEGER NOT NULL DEFAULT 0,

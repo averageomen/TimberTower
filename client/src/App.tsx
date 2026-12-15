@@ -199,11 +199,11 @@ function createLocalRoomState(
   presetMode: GamePresetMode = 'STANDARD',
   customConfig: CustomGameConfig = createDefaultCustomConfig(),
   superPowerUpsEnabled: boolean = true,
-  botDifficulty: BotDifficulty | null = null,
+  botOpponents: BotDifficulty[] | null = null,
   selfPlayBots: Array<{ name: string; difficulty: BotDifficulty }> | null = null
 ): RoomState {
   const isSelfPlay = Boolean(selfPlayBots && selfPlayBots.length >= 2);
-  const isBotMatch = isSelfPlay || botDifficulty !== null;
+  const isBotMatch = isSelfPlay || Boolean(botOpponents && botOpponents.length > 0);
   const localCustomConfig: CustomGameConfig = {
     ...customConfig,
     enabledPowerUps: isBotMatch
@@ -230,7 +230,7 @@ function createLocalRoomState(
         isBot: true,
         botDifficulty: b.difficulty,
       }))
-    : isBotMatch && botDifficulty
+    : isBotMatch && botOpponents && botOpponents.length > 0
       ? [
           {
             id: 'local-0',
@@ -241,16 +241,19 @@ function createLocalRoomState(
             eliminated: false,
             isBot: false,
           },
-          {
-            id: 'bot-1',
-            name: BOT_NAMES[botDifficulty],
+          ...botOpponents.slice(0, 5).map((diff, idx) => ({
+            id: `bot-${idx + 1}`,
+            name:
+              botOpponents.length === 1
+                ? BOT_NAMES[diff]
+                : `${BOT_NAMES[diff]} #${idx + 1}`,
             score: 0,
             isHost: false,
             connected: true,
             eliminated: false,
             isBot: true,
-            botDifficulty,
-          },
+            botDifficulty: diff,
+          })),
         ]
       : playerNames.map((name, idx) => ({
           id: `local-${idx}`,
@@ -1065,7 +1068,7 @@ export default function App() {
     presetMode: GamePresetMode,
     customConfig: CustomGameConfig,
     superPowerUpsEnabled: boolean,
-    botDifficulty: BotDifficulty | null = null
+    botOpponents: BotDifficulty[] | null = null
   ) => {
     soundEngine.unlock();
     clearLocalTimers();
@@ -1077,8 +1080,13 @@ export default function App() {
     startNewBotMatchTelemetry();
     setMode('LOCAL');
     const rosterNames =
-      botDifficulty !== null
-        ? [playerNames[0]?.trim() || 'Player 1', BOT_NAMES[botDifficulty]]
+      botOpponents && botOpponents.length > 0
+        ? [
+            playerNames[0]?.trim() || 'Player 1',
+            ...botOpponents.slice(0, 5).map((d, idx) =>
+              botOpponents.length === 1 ? BOT_NAMES[d] : `${BOT_NAMES[d]} #${idx + 1}`
+            ),
+          ]
         : playerNames;
     const modeLabel =
       presetMode === 'GROUP_EFFORT'
@@ -1134,7 +1142,7 @@ export default function App() {
         presetMode,
         customConfig,
         superPowerUpsEnabled,
-        botDifficulty
+        botOpponents
       )
     );
     setMatchResetVersion((v) => v + 1);
@@ -3780,14 +3788,18 @@ export default function App() {
         if (!prev) return prev;
         if (prev.presetMode === 'GROUP_EFFORT') {
           const allBots = prev.players.length >= 2 && prev.players.every((p) => p.isBot);
-          const existingBot = prev.players.find((p) => p.isBot);
+          const existingBots = prev.players.filter((p) => p.isBot);
           const fresh = createLocalRoomState(
             prev.players.map((p) => p.name),
             'CLASSIC',
             'GROUP_EFFORT',
             prev.customConfig,
             prev.superPowerUpsEnabled !== false,
-            allBots ? null : existingBot?.botDifficulty ?? (existingBot ? 'NORMAL' : null),
+            allBots
+              ? null
+              : existingBots.length > 0
+                ? existingBots.map((b) => b.botDifficulty ?? 'NORMAL')
+                : null,
             allBots
               ? prev.players.map((p) => ({
                   name: p.name,
@@ -3913,8 +3925,18 @@ export default function App() {
   const isGroupEffort = Boolean(
     activeRoomState?.presetMode === 'GROUP_EFFORT' && activeRoomState.groupEffort
   );
+  const isPhysicsHost = useMemo(() => {
+    if (mode === 'LOCAL') return true;
+    if (!activeRoomState || !mySocketId) return false;
+    const me = activeRoomState.players.find((p) => p.id === mySocketId);
+    if (me?.isHost && me.connected) return true;
+    const firstConnectedHuman = activeRoomState.players.find((p) => p.connected && !p.isBot);
+    return firstConnectedHuman?.id === mySocketId;
+  }, [mode, activeRoomState, mySocketId]);
+
   const isBotMatch = Boolean(
-    mode === 'LOCAL' && activeRoomState?.players.some((p) => p.isBot)
+    activeRoomState?.players.some((p) => p.isBot) &&
+      (mode === 'LOCAL' || (mode === 'ONLINE' && isPhysicsHost))
   );
   const isSelfPlayMatch = Boolean(
     mode === 'LOCAL' &&
@@ -3935,13 +3957,6 @@ export default function App() {
     }
     return mySocketId;
   }, [activeRoomState, mode, mySocketId, isBotMatch, isSelfPlayMatch]);
-
-  const isPhysicsHost = useMemo(() => {
-    if (mode === 'LOCAL') return true;
-    if (!activeRoomState || !mySocketId) return false;
-    const me = activeRoomState.players.find((p) => p.id === mySocketId);
-    return Boolean(me?.isHost);
-  }, [mode, activeRoomState, mySocketId]);
 
   // Re-render right when the Group Effort wheel spin finishes so controls unlock immediately
   useEffect(() => {
@@ -4385,6 +4400,37 @@ export default function App() {
     localRoomState?.gunJengaReward?.id,
     localRoomState?.currentTurnIndex,
     finalizeLocalGunJengaReward,
+  ]);
+
+  // Online GunJenga Reward Auto-Pick when an Online AI Bot wins the Standoff (Host executes)
+  useEffect(() => {
+    if (
+      mode !== 'ONLINE' ||
+      !isPhysicsHost ||
+      !onlineRoomState ||
+      onlineRoomState.status !== 'PLAYING' ||
+      !onlineRoomState.gunJengaReward
+    ) {
+      return;
+    }
+    const rw = onlineRoomState.gunJengaReward;
+    if (rw.winnerChosenPowerUp) return;
+    const winnerObj = onlineRoomState.players.find((p) => p.id === rw.winnerId);
+    if (!winnerObj?.isBot) return;
+    const tId = window.setTimeout(() => {
+      const botPick = chooseSmartBotGunJengaReward(
+        rw.winnerCurrentPowerUp,
+        winnerObj.botDifficulty ?? 'NORMAL'
+      );
+      void supabaseMultiplayer.selectGunJengaReward(botPick, true);
+    }, 900);
+    return () => window.clearTimeout(tId);
+  }, [
+    mode,
+    isPhysicsHost,
+    onlineRoomState?.status,
+    onlineRoomState?.gunJengaReward?.id,
+    onlineRoomState?.gunJengaReward?.winnerChosenPowerUp,
   ]);
 
   const handleStandoffOutroDone = useCallback(() => {
@@ -4869,35 +4915,36 @@ export default function App() {
     };
   }, [mode, onlineRoomState, isPhysicsHost]);
 
-  // Local Bot Match: Pre-pull thinking + intelligent pre-pull ability execution
-  const localRoomStateRef = useRef<RoomState | null>(null);
-  localRoomStateRef.current = localRoomState;
+  // Local & Online (Host-authoritative) Bot Match: Pre-pull thinking + intelligent pre-pull ability execution
+  const activeBotRoomRef = useRef<RoomState | null>(null);
+  activeBotRoomRef.current = mode === 'LOCAL' ? localRoomState : onlineRoomState;
   const handleApplyPowerUpRef = useRef(handleApplyPowerUp);
   handleApplyPowerUpRef.current = handleApplyPowerUp;
 
   useEffect(() => {
-    if (!isBotTurn || !localRoomState || localRoomState.status !== 'PLAYING') {
+    const botRoom = mode === 'LOCAL' ? localRoomState : onlineRoomState;
+    if (!isBotTurn || !botRoom || botRoom.status !== 'PLAYING') {
       setBotReadyToMove(false);
       setBotHoveredBlockId(null);
       return;
     }
-    const curBot = localRoomState.players[localRoomState.currentTurnIndex];
+    const curBot = botRoom.players[botRoom.currentTurnIndex];
     if (!curBot?.isBot) {
       setBotReadyToMove(false);
       return;
     }
     // Wait while blocking cinematics (Law & Order, Karate Smash, Standoff, Reward Wheel) are running
     if (
-      localRoomState.lawAndOrder ||
-      localRoomState.karateSmash ||
-      localRoomState.standoff ||
-      localRoomState.gunJengaReward
+      botRoom.lawAndOrder ||
+      botRoom.karateSmash ||
+      botRoom.standoff ||
+      botRoom.gunJengaReward
     ) {
       setBotReadyToMove(false);
       return;
     }
     // Hot potato ("This ain't mine") -> react fast!
-    if (localRoomState.thisAintMine) {
+    if (botRoom.thisAintMine) {
       const fastId = window.setTimeout(() => setBotReadyToMove(true), 240);
       return () => window.clearTimeout(fastId);
     }
@@ -4906,9 +4953,9 @@ export default function App() {
     const diff = curBot.botDifficulty ?? 'NORMAL';
     const profile = getBotProfile(diff);
     const urgentTurn =
-      Boolean(localRoomState.activeTurnSpeedrunWager) ||
-      Boolean(localRoomState.burningBlock);
-    const spSpeed = selfPlaySpeedRef.current;
+      Boolean(botRoom.activeTurnSpeedrunWager) ||
+      Boolean(botRoom.burningBlock);
+    const spSpeed = mode === 'LOCAL' ? selfPlaySpeedRef.current : 1;
     const rawThinkMs = urgentTurn
       ? 260
       : Math.round(
@@ -4919,7 +4966,7 @@ export default function App() {
 
     let postAbilityTimer: number | null = null;
     const thinkTimer = window.setTimeout(() => {
-      const latest = localRoomStateRef.current;
+      const latest = activeBotRoomRef.current;
       if (!latest || latest.status !== 'PLAYING') return;
       const latestBot = latest.players[latest.currentTurnIndex];
       if (!latestBot?.isBot) return;
@@ -4962,37 +5009,39 @@ export default function App() {
       if (postAbilityTimer !== null) window.clearTimeout(postAbilityTimer);
     };
   }, [
+    mode,
     isBotTurn,
-    localRoomState?.status,
-    localRoomState?.currentTurnIndex,
-    localRoomState?.turnStartedAt,
-    localRoomState?.pullsRemainingThisTurn,
-    localRoomState?.towerRestoreVersion,
-    Boolean(localRoomState?.lawAndOrder),
-    Boolean(localRoomState?.karateSmash),
-    Boolean(localRoomState?.standoff),
-    Boolean(localRoomState?.gunJengaReward),
-    localRoomState?.thisAintMine?.id,
+    activeRoomState?.status,
+    activeRoomState?.currentTurnIndex,
+    activeRoomState?.turnStartedAt,
+    activeRoomState?.pullsRemainingThisTurn,
+    activeRoomState?.towerRestoreVersion,
+    Boolean(activeRoomState?.lawAndOrder),
+    Boolean(activeRoomState?.karateSmash),
+    Boolean(activeRoomState?.standoff),
+    Boolean(activeRoomState?.gunJengaReward),
+    activeRoomState?.thisAintMine?.id,
   ]);
 
-  // Local Bot Match & Bot-vs-Bot Self-Play: Off-turn reactive ambush during an opponent's turn!
+  // Local & Online (Host-authoritative) Bot Match: Off-turn reactive ambush during an opponent's turn!
   useEffect(() => {
+    const botRoom = mode === 'LOCAL' ? localRoomState : onlineRoomState;
     if (
       !isBotMatch ||
-      !localRoomState ||
-      localRoomState.status !== 'PLAYING' ||
-      localRoomState.powerUpsEnabled === false
+      !botRoom ||
+      botRoom.status !== 'PLAYING' ||
+      botRoom.powerUpsEnabled === false
     ) {
       return;
     }
-    const activeTurnPlayer = localRoomState.players[localRoomState.currentTurnIndex];
-    const ambushBot = localRoomState.players.find(
+    const activeTurnPlayer = botRoom.players[botRoom.currentTurnIndex];
+    const ambushBot = botRoom.players.find(
       (p) => p.isBot && p.id !== activeTurnPlayer?.id && !p.eliminated && p.powerUp
     );
     if (!ambushBot) return;
 
     const interval = window.setInterval(() => {
-      const latest = localRoomStateRef.current;
+      const latest = activeBotRoomRef.current;
       if (!latest || latest.status !== 'PLAYING') return;
       if (latest.standoff || latest.gunJengaReward || latest.lawAndOrder || latest.karateSmash) {
         return;
@@ -5001,8 +5050,9 @@ export default function App() {
       if (!curBot?.powerUp) return;
       const checkKey = `${latest.turnStartedAt}-${curBot.id}-${curBot.powerUp}-${latest.activeBlockId ?? 'none'}`;
       if (botOffTurnCheckedKeyRef.current === checkKey) return;
-      const minAmbushDelay = selfPlaySpeedRef.current > 1 ? 650 : 1800;
-      const elapsed = Date.now() - latest.turnStartedAt;
+      const minAmbushDelay = mode === 'LOCAL' && selfPlaySpeedRef.current > 1 ? 650 : 1800;
+      const clockNow = mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now();
+      const elapsed = clockNow - latest.turnStartedAt;
       if (elapsed < minAmbushDelay) return;
       botOffTurnCheckedKeyRef.current = checkKey;
 
@@ -5021,16 +5071,17 @@ export default function App() {
 
     return () => window.clearInterval(interval);
   }, [
+    mode,
     isBotMatch,
-    localRoomState?.status,
-    localRoomState?.currentTurnIndex,
-    localRoomState?.turnStartedAt,
-    localRoomState?.powerUpsEnabled,
-    localRoomState?.players,
+    activeRoomState?.status,
+    activeRoomState?.currentTurnIndex,
+    activeRoomState?.turnStartedAt,
+    activeRoomState?.powerUpsEnabled,
+    activeRoomState?.players,
   ]);
 
   const handleBotClearedTower = useCallback((clearedBlockId: number) => {
-    const latest = localRoomStateRef.current;
+    const latest = activeBotRoomRef.current;
     if (!latest || latest.status !== 'PLAYING') return;
     const curBot = latest.players[latest.currentTurnIndex];
     if (!curBot?.isBot || !curBot.powerUp) return;
@@ -5046,7 +5097,7 @@ export default function App() {
   }, []);
 
   const handleBotStuckCommitted = useCallback((_stuckBlockId: number, stuckMs: number) => {
-    const latest = localRoomStateRef.current;
+    const latest = activeBotRoomRef.current;
     if (!latest || latest.status !== 'PLAYING') return;
     const curBot = latest.players[latest.currentTurnIndex];
     if (!curBot?.isBot) return;
@@ -5108,6 +5159,14 @@ export default function App() {
             standoffSensitivity={standoffSensitivity}
             isLocalMode={mode === 'LOCAL'}
             isBotTurn={isBotTurn}
+            isBotSettling={Boolean(
+              activeBotPlayer &&
+                activeRoomState?.status === 'SETTLING' &&
+                (mode === 'LOCAL' || isPhysicsHost)
+            )}
+            botFighterIds={
+              activeRoomState?.players.filter((p) => p.isBot).map((p) => p.id) ?? []
+            }
             botDifficulty={activeBotPlayer?.botDifficulty ?? 'NORMAL'}
             botArchetype={getBotArchetypeForPlayer(activeBotPlayer?.id)}
             botRiskAppetite={
@@ -5200,6 +5259,8 @@ export default function App() {
           onSetOnlineSuperPowerUpsEnabled={handleSetOnlineSuperPowerUpsEnabled}
           onCreateOnlineRoom={handleCreateOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
+          onAddOnlineBot={(diff) => void supabaseMultiplayer.addBotPlayer(diff)}
+          onRemoveOnlineBot={(botId) => void supabaseMultiplayer.removeBotPlayer(botId)}
           onStartOnlineGame={handleStartOnlineGame}
           onStartLocalGame={handleStartLocalGame}
           onStartSelfPlayTraining={handleStartSelfPlayTraining}

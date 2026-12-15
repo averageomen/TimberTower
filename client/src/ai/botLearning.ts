@@ -185,6 +185,9 @@ export interface RecordedMatchSample {
   ts: number;
   ver: string;
   source?: AiMatchSource;
+  modelGeneration?: number;
+  modelId?: string | null;
+  modelLabel?: string | null;
   difficulty: BotDifficulty;
   presetMode: GamePresetMode;
   rulesMode: GameRulesMode;
@@ -643,7 +646,7 @@ export function evaluateAndTrainDataset(
       sw.crouchOnHitChance = Number(clamp(sw.crouchOnHitChance + 0.1, 0.2, 0.8).toFixed(2));
       sw.strafeIntervalMs = Math.round(clamp(sw.strafeIntervalMs * 0.88, 480, 1200));
     } else if (standoffWinRate > 0.78 && standoffs.length >= 5) {
-      sw.aimSpreadRad = Number(clamp(sw.aimSpreadRad * 1.08, 0.035, 0.18).toFixed(4));
+      sw.aggression = Number(clamp(sw.aggression + 0.03, 0.35, 0.85).toFixed(2));
     }
     if (hsRate < 0.22 && standoffWinRate < 0.55) {
       sw.headshotBias = Number(clamp(sw.headshotBias + 0.08, 0.2, 0.65).toFixed(2));
@@ -1137,6 +1140,15 @@ async function uploadTelemetryToSupabase(
         peak_layers: matchSample.peakLayers,
         payload: {
           source: matchSample.source ?? 'BOT_MATCH',
+          modelGeneration: matchSample.modelGeneration ?? dataset.learnedModel.generation,
+          modelId:
+            matchSample.modelId ??
+            dataset.installedLiveModelId ??
+            `bundled-gen-${dataset.learnedModel.generation}`,
+          modelLabel:
+            matchSample.modelLabel ??
+            dataset.activeModelLabel ??
+            `Gen #${dataset.learnedModel.generation} (v${dataset.learnedModel.trainedForVersion || APP_VERSION})`,
           moves: movesBatch.slice(-60),
           abilities: abilitiesBatch.slice(-30),
           standoffs: standoffsBatch.slice(-10),
@@ -1217,10 +1229,20 @@ export function recordBotMatchFinished(
     actorWonMatch: didPlayerWin(ab.actorId),
   }));
 
+  const activeModelGen = dataset.learnedModel.generation;
+  const activeModelId =
+    dataset.installedLiveModelId ?? `bundled-gen-${activeModelGen}`;
+  const activeModelLabel =
+    dataset.activeModelLabel ??
+    `Gen #${activeModelGen} (v${dataset.learnedModel.trainedForVersion || APP_VERSION})`;
+
   const matchSample: RecordedMatchSample = {
     ts: Date.now(),
     ver: APP_VERSION,
     source,
+    modelGeneration: activeModelGen,
+    modelId: activeModelId,
+    modelLabel: activeModelLabel,
     difficulty,
     presetMode: state.presetMode ?? 'STANDARD',
     rulesMode: state.rulesMode,
@@ -1702,6 +1724,10 @@ export async function setGlobalLiveAiModel(
     }
 
     // Also hot-swap locally so admin immediately runs the newly published model
+    dataset.savedModels = (dataset.savedModels ?? []).map((s) => ({
+      ...s,
+      isLiveGlobal: false,
+    }));
     const liveSnap: SavedAiModelSnapshot = {
       ...targetSnap,
       cloudId: targetCloudId,
