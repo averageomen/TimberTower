@@ -78,7 +78,11 @@ import { JengaBlock } from './JengaBlock';
 import { EnvironmentScene } from './EnvironmentScene';
 import { StandoffArena3D } from './StandoffArena3D';
 import { getBotProfile, rankBotPullCandidates } from '../ai/botBrain';
-import { getActiveBotModel, recordPendingPlacementMetrics } from '../ai/botLearning';
+import {
+  BotArchetype,
+  getActiveBotModel,
+  recordPendingPlacementMetrics,
+} from '../ai/botLearning';
 
 /** Local error boundary around StandoffArena3D so any unexpected GPU/runtime hiccup never crashes the whole app. */
 class StandoffErrorBoundary extends Component<
@@ -140,6 +144,8 @@ interface JengaTowerProps {
   isLocalMode?: boolean;
   isBotTurn?: boolean;
   botDifficulty?: BotDifficulty | null;
+  botArchetype?: BotArchetype;
+  botRiskAppetite?: number;
   botReadyToMove?: boolean;
   botWantsMysteryPowerUp?: boolean;
   botSpeedMultiplier?: number;
@@ -701,6 +707,8 @@ function TowerPhysicsContent({
   isLocalMode = false,
   isBotTurn = false,
   botDifficulty = null,
+  botArchetype = 'SNIPER',
+  botRiskAppetite = 0.45,
   botReadyToMove = false,
   botWantsMysteryPowerUp = false,
   botSpeedMultiplier = 1,
@@ -810,6 +818,7 @@ function TowerPhysicsContent({
     pullDistTarget: number;
     committed: boolean;
     hasClearedTop: boolean;
+    alignedOverSlot?: boolean;
     stagePoint: THREE.Vector3;
     chosenPlace: {
       layer: number;
@@ -1655,6 +1664,9 @@ function TowerPhysicsContent({
       }
 
       // 2. Also add next layer up (rotated 90° and centered) in case the top partial layer is shifted/missing support
+      // Strongly penalize skipping open slots on the current incomplete top layer so bots complete 3-block rows cleanly
+      const hasOpenCurrentLayerSlots = orderedSlots.length > 0;
+      const nextLayerGridPenalty = hasOpenCurrentLayerSlots ? 5.5 : 0.9;
       const baseLayer = orderedSlots[0]?.layer ?? Math.round(maxTopSurfaceY / BLOCK_HEIGHT);
       const nextLayer = baseLayer + 1;
       const nextLayerY = BLOCK_HEIGHT / 2 + nextLayer * BLOCK_HEIGHT;
@@ -1669,7 +1681,7 @@ function TowerPhysicsContent({
           z: isOdd ? offset : 0,
           baseY: nextLayerY,
           quat: nextQ,
-          layerPenalty: 0.9,
+          layerPenalty: nextLayerGridPenalty,
         });
       }
 
@@ -1689,7 +1701,7 @@ function TowerPhysicsContent({
           z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
           baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
           quat: nextQ,
-          layerPenalty: 0.45,
+          layerPenalty: hasOpenCurrentLayerSlots ? 5.8 : 0.45,
         });
         rawCandidates.push({
           layer: nextLayer,
@@ -1698,7 +1710,7 @@ function TowerPhysicsContent({
           z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
           baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
           quat: buildPlacementQuaternion((nextLayer + 1) % 2, false),
-          layerPenalty: 0.65,
+          layerPenalty: hasOpenCurrentLayerSlots ? 6.1 : 0.65,
         });
       }
 
@@ -3457,7 +3469,9 @@ function TowerPhysicsContent({
               botDifficulty ?? 'NORMAL',
               botTriedIdsRef.current,
               loosestPingBlockId,
-              botWantsMysteryPowerUp
+              botWantsMysteryPowerUp,
+              botArchetype,
+              botRiskAppetite
             );
             let targetId: number | undefined =
               activeBlockId !== null ? activeBlockId : ranked[0];
@@ -3470,7 +3484,9 @@ function TowerPhysicsContent({
                 botDifficulty ?? 'NORMAL',
                 undefined,
                 loosestPingBlockId,
-                botWantsMysteryPowerUp
+                botWantsMysteryPowerUp,
+                botArchetype,
+                botRiskAppetite
               );
               targetId = fallbackRanked[0];
             }
@@ -3707,6 +3723,7 @@ function TowerPhysicsContent({
                   bSession.alignedSinceMs = null;
                   bSession.committed = true;
                   bSession.hasClearedTop = false;
+                  bSession.alignedOverSlot = false;
                 }
               }
             }
@@ -3721,10 +3738,12 @@ function TowerPhysicsContent({
               const topSlot = validTopSlots[0] ?? null;
               const baseSlotY =
                 bSession.chosenPlace?.pos[1] ?? topSlot?.position[1] ?? 9.25;
-              const liftClearY = baseSlotY + 0.85;
+              // Stage 1: Lift well ABOVE the top layer bricks (bottom clears baseSlotY + BLOCK_HEIGHT)
+              const liftClearY = baseSlotY + BLOCK_HEIGHT + 0.55;
 
-              if (!bSession.hasClearedTop && cur.y >= baseSlotY - 0.12) {
+              if (!bSession.hasClearedTop && cur.y >= liftClearY - 0.14) {
                 bSession.hasClearedTop = true;
+                bSession.alignedOverSlot = false;
                 bSession.chosenPlace =
                   pickBotPlacementPose(bSession.blockId) ?? bSession.chosenPlace;
               }
@@ -3752,33 +3771,53 @@ function TowerPhysicsContent({
                   };
                 bSession.chosenPlace = chosen;
 
-                const hoverTargetY = chosen.pos[1] + 0.28;
-                driveBodyTowardPose(
-                  body,
-                  chosen.pos[0],
-                  hoverTargetY,
-                  chosen.pos[2],
-                  chosen.quat,
-                  isUrgent ? 17 : 12.5
-                );
-
                 const horizErr = Math.hypot(cur.x - chosen.pos[0], cur.z - chosen.pos[2]);
-                const vertErr = Math.abs(cur.y - hoverTargetY);
+                const highGlideY = chosen.pos[1] + BLOCK_HEIGHT + 0.42;
+                const lowerTargetY = chosen.pos[1] + 0.1;
+
+                // Stage 2: Glide horizontally HIGH above existing top-layer bricks so we never sweep/bulldoze them!
+                if (!bSession.alignedOverSlot) {
+                  driveBodyTowardPose(
+                    body,
+                    chosen.pos[0],
+                    highGlideY,
+                    chosen.pos[2],
+                    chosen.quat,
+                    isUrgent ? 17 : 13
+                  );
+                  if (horizErr < 0.095 && cur.y >= chosen.pos[1] + BLOCK_HEIGHT + 0.18) {
+                    bSession.alignedOverSlot = true;
+                    bSession.alignedSinceMs = null;
+                  }
+                } else {
+                  // Stage 3: Descend straight down vertically into the open slot & release gently
+                  driveBodyTowardPose(
+                    body,
+                    chosen.pos[0],
+                    lowerTargetY,
+                    chosen.pos[2],
+                    chosen.quat,
+                    isUrgent ? 16 : 11.5
+                  );
+                }
+
+                const vertErr = Math.abs(cur.y - lowerTargetY);
                 const placeElapsed = nowMs - bSession.placeStartedMs;
 
-                if (horizErr < 0.085 && vertErr < 0.32) {
+                if (bSession.alignedOverSlot && horizErr < 0.085 && vertErr < 0.16) {
                   if (bSession.alignedSinceMs === null) {
                     bSession.alignedSinceMs = nowMs;
                   }
-                } else {
+                } else if (!bSession.alignedOverSlot) {
                   bSession.alignedSinceMs = null;
                 }
 
-                const holdNeedMs = isUrgent ? 70 : 180;
+                const holdNeedMs = isUrgent ? 60 : 140;
                 const readyToDrop =
-                  (bSession.alignedSinceMs !== null &&
+                  (bSession.alignedOverSlot &&
+                    bSession.alignedSinceMs !== null &&
                     nowMs - bSession.alignedSinceMs >= holdNeedMs) ||
-                  placeElapsed >= 2800;
+                  placeElapsed >= 3200;
 
                 if (readyToDrop) {
                   const dropPos: Vec3 = [
@@ -3790,7 +3829,7 @@ function TowerPhysicsContent({
                   body.setTranslation(
                     {
                       x: dropPos[0],
-                      y: THREE.MathUtils.clamp(cur.y, dropPos[1] + 0.02, dropPos[1] + 0.12),
+                      y: THREE.MathUtils.clamp(cur.y, dropPos[1] + 0.02, dropPos[1] + 0.1),
                       z: dropPos[2],
                     },
                     true
@@ -5348,6 +5387,7 @@ function TowerPhysicsContent({
             liveBlockBodiesRef={bodyRefs}
             myPlayerId={myPlayerId}
             isLocalMode={isLocalMode}
+            botDifficulty={botDifficulty}
             mouseSensitivity={standoffSensitivity}
             controlsRef={controlsRef}
             incomingPoseRef={standoffPosesRef ?? fallbackStandoffPosesRef}

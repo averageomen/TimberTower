@@ -8,14 +8,18 @@ import {
   getHighestOccupiedLayer,
   PowerUpType,
   RoomState,
+  ZoneCallTarget,
 } from '../types';
 import { APP_VERSION } from '../utils/updater';
 
 const LOCAL_STORAGE_KEY = 'timberstack_ai_learning_v1';
-const MAX_STORED_MOVES = 1500;
-const MAX_STORED_ABILITIES = 600;
-const MAX_STORED_MATCHES = 300;
+const MAX_STORED_MOVES = 1800;
+const MAX_STORED_ABILITIES = 900;
+const MAX_STORED_STANDOFFS = 350;
+const MAX_STORED_MATCHES = 350;
 const MAX_STORED_REPORTS = 24;
+
+export type BotArchetype = 'ARCHITECT' | 'TRICKSTER' | 'GAMBLER' | 'SNIPER';
 
 export interface BotPullWeights {
   fullThreeCenter: number;
@@ -43,6 +47,18 @@ export interface BotPlacementWeights {
   balanceErrorPenalty: number;
 }
 
+export interface LearnedAbilityProfile {
+  uses: number;
+  winRate: number;
+  trapRate: number;
+  survivalRate: number;
+  /** Learned ideal tower risk band where this ability wins most often. */
+  sweetSpotRisk: number;
+  /** -20..+25 tactical value adjustment learned from match & 2-turn outcomes. */
+  usePriorityDelta: number;
+  bestZone?: ZoneCallTarget;
+}
+
 export interface BotAbilityWeights {
   divineMinRisk: number;
   lawAndOrderMinRisk: number;
@@ -50,6 +66,24 @@ export interface BotAbilityWeights {
   speedrunMaxRisk: number;
   offTurnAmbushDelayMs: number;
   powerUpPreference: Partial<Record<PowerUpType, number>>;
+  abilityProfiles?: Partial<Record<PowerUpType, LearnedAbilityProfile>>;
+}
+
+export interface BotStandoffWeights {
+  /** Angular aim jitter in radians (lower = crisper aim). */
+  aimSpreadRad: number;
+  /** Probability of aiming at head hitbox vs chest (0.15..0.68). */
+  headshotBias: number;
+  /** Base ms between bot revolver shots (390..760). */
+  fireCooldownMs: number;
+  /** Probability of ducking/crouching when taking bullet fire. */
+  crouchOnHitChance: number;
+  /** Minimum safe distance from tower cliff edge when strafing. */
+  edgeMargin: number;
+  /** Average ms between strafe direction changes. */
+  strafeIntervalMs: number;
+  /** 0.2..0.95 willingness to close distance vs hold cover. */
+  aggression: number;
 }
 
 export interface BotTrainedModel {
@@ -58,9 +92,11 @@ export interface BotTrainedModel {
   trainedAt: string;
   evaluatedMatches: number;
   evaluatedMoves: number;
+  evaluatedStandoffs?: number;
   pullWeights: BotPullWeights;
   placementWeights: BotPlacementWeights;
   abilityWeights: BotAbilityWeights;
+  standoffWeights: BotStandoffWeights;
 }
 
 export interface PullFeatureVector {
@@ -88,6 +124,8 @@ export interface RecordedMoveSample {
   ver: string;
   actorIsBot: boolean;
   difficulty: BotDifficulty;
+  archetype?: BotArchetype;
+  riskAppetite?: number;
   features: PullFeatureVector;
   placement?: {
     supportArea: number;
@@ -105,7 +143,36 @@ export interface RecordedAbilitySample {
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
   towerRisk: number;
+  highestLayer?: number;
+  singleBlockLayers?: number;
+  opponentHasPowerUp?: boolean;
+  targetZone?: ZoneCallTarget;
+  targetRow?: number;
+  targetLayerRatio?: number;
+  archetype?: BotArchetype;
+  /** Did the actor survive their own turn after activating? */
+  survivedOwnTurn?: boolean;
+  /** Did an opponent collapse/eliminate within 2 turns of this ability? */
+  causedOpponentCollapseSoon?: boolean;
   actorWonMatch: boolean;
+}
+
+export interface RecordedStandoffSample {
+  ts: number;
+  ver: string;
+  difficulty: BotDifficulty;
+  isFreeForAll: boolean;
+  fighterCount: number;
+  botWon: boolean;
+  reason: 'ELIMINATED' | 'FELL_OFF';
+  botFellOff: boolean;
+  shotsFired: number;
+  shotsHit: number;
+  headshots: number;
+  damageDealt: number;
+  damageTaken: number;
+  crouchTimeSec: number;
+  duelDurationMs: number;
 }
 
 export type AiMatchSource =
@@ -133,8 +200,10 @@ export interface AiUpdateEvaluationReport {
   generation: number;
   matchesAnalyzed: number;
   movesAnalyzed: number;
+  standoffsAnalyzed: number;
   botWinRate: number;
   pullSurvivalRate: number;
+  standoffWinRate: number | null;
   topAbilities: string[];
   adjustmentsSummary: string[];
 }
@@ -144,20 +213,43 @@ export interface AiLearningDataset {
   lastEvaluatedVersion: string;
   totalMovesEver: number;
   totalMatchesEver: number;
+  totalStandoffsEver: number;
   botWinsEver: number;
   learnedModel: BotTrainedModel;
   moves: RecordedMoveSample[];
   abilities: RecordedAbilitySample[];
+  standoffs: RecordedStandoffSample[];
   matches: RecordedMatchSample[];
   updateReports: AiUpdateEvaluationReport[];
 }
 
-const SHIPPED_MODEL: BotTrainedModel = shippedWeightsJson as BotTrainedModel;
+const DEFAULT_STANDOFF_WEIGHTS: BotStandoffWeights = {
+  aimSpreadRad: 0.085,
+  headshotBias: 0.34,
+  fireCooldownMs: 470,
+  crouchOnHitChance: 0.45,
+  edgeMargin: 0.32,
+  strafeIntervalMs: 820,
+  aggression: 0.58,
+};
+
+const SHIPPED_MODEL: BotTrainedModel = {
+  ...(shippedWeightsJson as BotTrainedModel),
+  standoffWeights: {
+    ...DEFAULT_STANDOFF_WEIGHTS,
+    ...((shippedWeightsJson as Partial<BotTrainedModel>).standoffWeights ?? {}),
+  },
+  abilityWeights: {
+    ...(shippedWeightsJson as BotTrainedModel).abilityWeights,
+    abilityProfiles:
+      (shippedWeightsJson as BotTrainedModel).abilityWeights?.abilityProfiles ?? {},
+  },
+};
 
 const WEIGHT_BOUNDS: Record<keyof BotPullWeights, [number, number]> = {
   fullThreeCenter: [95, 220],
   fullThreeEdge: [80, 190],
-  twoWithCenterEdge: [15, 95],
+  twoWithCenterEdge: [15, 98],
   twoCenterRisky: [-220, -45],
   twoOuterRisky: [-200, -40],
   singlePillar: [-480, -180],
@@ -186,6 +278,11 @@ function cloneModel(m: BotTrainedModel): BotTrainedModel {
     abilityWeights: {
       ...m.abilityWeights,
       powerUpPreference: { ...(m.abilityWeights.powerUpPreference ?? {}) },
+      abilityProfiles: { ...(m.abilityWeights.abilityProfiles ?? {}) },
+    },
+    standoffWeights: {
+      ...DEFAULT_STANDOFF_WEIGHTS,
+      ...(m.standoffWeights ?? {}),
     },
   };
 }
@@ -196,10 +293,12 @@ function createEmptyDataset(): AiLearningDataset {
     lastEvaluatedVersion: '',
     totalMovesEver: SHIPPED_MODEL.evaluatedMoves ?? 0,
     totalMatchesEver: SHIPPED_MODEL.evaluatedMatches ?? 0,
+    totalStandoffsEver: SHIPPED_MODEL.evaluatedStandoffs ?? 0,
     botWinsEver: 0,
     learnedModel: cloneModel(SHIPPED_MODEL),
     moves: [],
     abilities: [],
+    standoffs: [],
     matches: [],
     updateReports: [],
   };
@@ -277,39 +376,39 @@ export function scorePullFeatures(f: PullFeatureVector, w: BotPullWeights): numb
 }
 
 /**
- * Evaluates accumulated AI move & match telemetry and trains updated weights
- * anchored to the latest shipped baseline priors.
+ * Evaluates accumulated pull, placement, per-ability, and Standoff combat telemetry
+ * and trains updated weights anchored to the latest shipped baseline priors.
  */
 export function evaluateAndTrainDataset(
   ds: AiLearningDataset,
   targetVersion: string,
   recordCheckpoint: boolean
 ): AiUpdateEvaluationReport {
-  // Start from shipped baseline priors (which themselves get updated every release via npm run ai:train!)
   const nextModel = cloneModel(SHIPPED_MODEL);
   const prior = SHIPPED_MODEL.pullWeights;
   const w = nextModel.pullWeights;
 
   const totalMoves = ds.moves.length;
   const totalMatches = ds.matches.length;
-  const botWins = ds.matches.filter((m) => m.botWon).length;
+  const botVsHumanMatches = ds.matches.filter(
+    (m) => (m.source ?? 'BOT_MATCH') === 'BOT_MATCH'
+  );
+  const botWins = botVsHumanMatches.filter((m) => m.botWon).length;
   const survivedMoves = ds.moves.filter((m) => m.survived).length;
 
-  const botWinRate = totalMatches > 0 ? botWins / totalMatches : 0.5;
+  const botWinRate =
+    botVsHumanMatches.length > 0 ? botWins / botVsHumanMatches.length : 0.5;
   const baselineSurvival = totalMoves > 0 ? survivedMoves / totalMoves : 0.88;
 
-  // 1. Train pull feature weights via regularized advantage gradient updates
+  // 1. Train pull & placement weights via regularized advantage gradient updates
   if (totalMoves >= 3) {
     const lr = clamp(6.0 / Math.sqrt(totalMoves + 12), 0.35, 2.4);
     for (const sample of ds.moves) {
-      // Moves that survived earn positive advantage; collapses earn strong negative signal;
-      // moves that trapped the next player into collapsing earn an extra tactical bonus!
       const rawReward = sample.survived
-        ? 1.0 + (sample.causedNextTurnCollapse ? 0.35 : 0)
+        ? 1.0 + (sample.causedNextTurnCollapse ? 0.42 : 0)
         : -2.2;
       const advantage = rawReward - (baselineSurvival * 1.0 - (1 - baselineSurvival) * 2.2);
-      // Learn from both Bot moves and Human moves (imitation + reinforcement)
-      const actorWeight = sample.actorIsBot ? 1.0 : 0.85;
+      const actorWeight = sample.actorIsBot ? 1.0 : 0.88;
       const step = lr * advantage * actorWeight;
       const f = sample.features;
 
@@ -331,25 +430,27 @@ export function evaluateAndTrainDataset(
       w.mysteryWantedBonus += step * 0.65 * f.mysteryWanted;
       w.mysteryDenyBonus += step * 0.35 * f.mysteryDeny;
 
-      // Train placement balance vs support area weights
       if (sample.placement) {
         const pStep = step * 0.025;
-        nextModel.placementWeights.supportAreaGain = clamp(
-          nextModel.placementWeights.supportAreaGain +
-            pStep * (sample.placement.supportArea - 1.5),
-          2.0,
-          6.5
+        nextModel.placementWeights.supportAreaGain = Number(
+          clamp(
+            nextModel.placementWeights.supportAreaGain +
+              pStep * (sample.placement.supportArea - 1.5),
+            2.0,
+            6.5
+          ).toFixed(3)
         );
-        nextModel.placementWeights.balanceErrorPenalty = clamp(
-          nextModel.placementWeights.balanceErrorPenalty -
-            pStep * (sample.placement.balanceErr - 0.15) * 4.5,
-          3.5,
-          16.0
+        nextModel.placementWeights.balanceErrorPenalty = Number(
+          clamp(
+            nextModel.placementWeights.balanceErrorPenalty -
+              pStep * (sample.placement.balanceErr - 0.15) * 4.5,
+            3.5,
+            16.0
+          ).toFixed(3)
         );
       }
     }
 
-    // L2 shrinkage toward shipped prior + hard physical safety bounds
     for (const key of Object.keys(WEIGHT_BOUNDS) as Array<keyof BotPullWeights>) {
       const [lo, hi] = WEIGHT_BOUNDS[key];
       const blended = w[key] * 0.88 + prior[key] * 0.12;
@@ -357,47 +458,152 @@ export function evaluateAndTrainDataset(
     }
   }
 
-  // 2. Evaluate & train per-ability win-rate preference multipliers
-  const abilityStats = new Map<PowerUpType, { uses: number; wins: number; avgRisk: number }>();
+  // 2. Deep per-ability evaluation & profile learning (sweet-spot risk, trap rate, best zone, priority delta!)
+  const abBuckets = new Map<
+    PowerUpType,
+    {
+      uses: number;
+      wins: number;
+      traps: number;
+      survivedOwn: number;
+      survivedOwnDenom: number;
+      winRiskSum: number;
+      winRiskCount: number;
+      zoneWins: Record<ZoneCallTarget, { n: number; w: number }>;
+    }
+  >();
+
   for (const ab of ds.abilities) {
-    const cur = abilityStats.get(ab.powerUp) ?? { uses: 0, wins: 0, avgRisk: 0 };
+    const cur = abBuckets.get(ab.powerUp) ?? {
+      uses: 0,
+      wins: 0,
+      traps: 0,
+      survivedOwn: 0,
+      survivedOwnDenom: 0,
+      winRiskSum: 0,
+      winRiskCount: 0,
+      zoneWins: {
+        BOTTOM: { n: 0, w: 0 },
+        MIDDLE: { n: 0, w: 0 },
+        TOP: { n: 0, w: 0 },
+      },
+    };
     cur.uses += 1;
-    if (ab.actorWonMatch) cur.wins += 1;
-    cur.avgRisk += ab.towerRisk;
-    abilityStats.set(ab.powerUp, cur);
+    if (ab.actorWonMatch) {
+      cur.wins += 1;
+      cur.winRiskSum += ab.towerRisk;
+      cur.winRiskCount += 1;
+    }
+    if (ab.causedOpponentCollapseSoon) cur.traps += 1;
+    if (typeof ab.survivedOwnTurn === 'boolean') {
+      cur.survivedOwnDenom += 1;
+      if (ab.survivedOwnTurn) cur.survivedOwn += 1;
+    }
+    if (ab.targetZone && cur.zoneWins[ab.targetZone]) {
+      cur.zoneWins[ab.targetZone].n += 1;
+      if (ab.actorWonMatch || ab.causedOpponentCollapseSoon) {
+        cur.zoneWins[ab.targetZone].w += 1;
+      }
+    }
+    abBuckets.set(ab.powerUp, cur);
   }
 
+  const profiles: Partial<Record<PowerUpType, LearnedAbilityProfile>> = {};
   const rankedAbilities: Array<{ powerUp: PowerUpType; lift: number; uses: number }> = [];
-  for (const [pw, st] of abilityStats.entries()) {
-    // Laplace-smoothed win rate vs baseline 0.5
+
+  for (const [pw, st] of abBuckets.entries()) {
     const smoothedWinRate = (st.wins + 1.5) / (st.uses + 3.0);
-    const lift = Number(((smoothedWinRate - 0.5) * 40).toFixed(2));
-    nextModel.abilityWeights.powerUpPreference[pw] = clamp(lift, -18, 24);
-    rankedAbilities.push({ powerUp: pw, lift, uses: st.uses });
+    const trapRate = st.uses > 0 ? st.traps / st.uses : 0;
+    const ownSurvRate =
+      st.survivedOwnDenom > 0 ? st.survivedOwn / st.survivedOwnDenom : 0.85;
+    const sweetSpotRisk =
+      st.winRiskCount > 0
+        ? Number((st.winRiskSum / st.winRiskCount).toFixed(3))
+        : 0.22;
+
+    // Combine match win-rate + immediate 2-turn trap rate + own-turn survival penalty
+    const combinedLift =
+      (smoothedWinRate - 0.5) * 34 + trapRate * 16 - (1 - ownSurvRate) * 14;
+    const clampedLift = Number(clamp(combinedLift, -20, 25).toFixed(2));
+
+    let bestZone: ZoneCallTarget | undefined;
+    if (pw === 'ZONE_CALL') {
+      let bestZScore = -1;
+      for (const z of ['BOTTOM', 'MIDDLE', 'TOP'] as const) {
+        const zInfo = st.zoneWins[z];
+        if (zInfo.n >= 2) {
+          const zRate = (zInfo.w + 0.5) / (zInfo.n + 1);
+          if (zRate > bestZScore) {
+            bestZScore = zRate;
+            bestZone = z;
+          }
+        }
+      }
+    }
+
+    profiles[pw] = {
+      uses: st.uses,
+      winRate: Number(smoothedWinRate.toFixed(3)),
+      trapRate: Number(trapRate.toFixed(3)),
+      survivalRate: Number(ownSurvRate.toFixed(3)),
+      sweetSpotRisk,
+      usePriorityDelta: clampedLift,
+      ...(bestZone ? { bestZone } : {}),
+    };
+    nextModel.abilityWeights.powerUpPreference[pw] = clampedLift;
+    rankedAbilities.push({ powerUp: pw, lift: clampedLift, uses: st.uses });
   }
+  nextModel.abilityWeights.abilityProfiles = profiles;
   rankedAbilities.sort((a, b) => b.lift - a.lift);
 
-  // Adaptive risk thresholds if bot is losing too many aggressive gambits or hoarding blessings
-  if (totalMatches >= 4) {
+  // Adaptive risk thresholds from match win rate
+  if (botVsHumanMatches.length >= 4) {
     if (botWinRate < 0.45) {
-      // Play tighter: trigger Divine Intervention / Law & Order earlier, require safer tower for Speedrun Wager
-      nextModel.abilityWeights.divineMinRisk = clamp(
-        SHIPPED_MODEL.abilityWeights.divineMinRisk - 0.04,
-        0.14,
-        0.42
+      nextModel.abilityWeights.divineMinRisk = Number(
+        clamp(SHIPPED_MODEL.abilityWeights.divineMinRisk - 0.03, 0.14, 0.42).toFixed(3)
       );
-      nextModel.abilityWeights.speedrunMaxRisk = clamp(
-        SHIPPED_MODEL.abilityWeights.speedrunMaxRisk - 0.06,
-        0.22,
-        0.55
+      nextModel.abilityWeights.speedrunMaxRisk = Number(
+        clamp(SHIPPED_MODEL.abilityWeights.speedrunMaxRisk - 0.04, 0.16, 0.48).toFixed(3)
       );
     } else if (botWinRate > 0.68) {
-      // Save Divine Intervention for deeper late-game emergencies
-      nextModel.abilityWeights.divineMinRisk = clamp(
-        SHIPPED_MODEL.abilityWeights.divineMinRisk + 0.03,
-        0.16,
-        0.45
+      nextModel.abilityWeights.divineMinRisk = Number(
+        clamp(SHIPPED_MODEL.abilityWeights.divineMinRisk + 0.03, 0.16, 0.45).toFixed(3)
       );
+    }
+  }
+
+  // 3. Train Standoff Combat Weights from Standoff Duel Telemetry!
+  const standoffs = ds.standoffs ?? [];
+  let standoffWinRate: number | null = null;
+  if (standoffs.length > 0) {
+    const sw = nextModel.standoffWeights;
+    const sWins = standoffs.filter((s) => s.botWon).length;
+    standoffWinRate = sWins / standoffs.length;
+    const fellOffRate =
+      standoffs.filter((s) => s.botFellOff).length / standoffs.length;
+    const totalShots = standoffs.reduce((acc, s) => acc + Math.max(0, s.shotsFired), 0);
+    const totalHits = standoffs.reduce((acc, s) => acc + Math.max(0, s.shotsHit), 0);
+    const totalHeadshots = standoffs.reduce((acc, s) => acc + Math.max(0, s.headshots), 0);
+    const accuracy = totalShots >= 6 ? totalHits / totalShots : 0.4;
+    const hsRate = totalHits >= 4 ? totalHeadshots / totalHits : 0.28;
+
+    // If bot is falling off the tower, widen cliff edge safety margin!
+    if (fellOffRate > 0.1) {
+      sw.edgeMargin = Number(
+        clamp(sw.edgeMargin + fellOffRate * 0.25, 0.25, 0.65).toFixed(3)
+      );
+    }
+    // If bot accuracy or win rate is below 50%, sharpen aim & fire cadence; if crushing (>78%), ease slightly
+    if (standoffWinRate < 0.48 || accuracy < 0.34) {
+      sw.aimSpreadRad = Number(clamp(sw.aimSpreadRad * 0.82, 0.032, 0.18).toFixed(4));
+      sw.fireCooldownMs = Math.round(clamp(sw.fireCooldownMs * 0.9, 395, 720));
+      sw.crouchOnHitChance = Number(clamp(sw.crouchOnHitChance + 0.1, 0.2, 0.8).toFixed(2));
+      sw.strafeIntervalMs = Math.round(clamp(sw.strafeIntervalMs * 0.88, 480, 1200));
+    } else if (standoffWinRate > 0.78 && standoffs.length >= 5) {
+      sw.aimSpreadRad = Number(clamp(sw.aimSpreadRad * 1.08, 0.035, 0.18).toFixed(4));
+    }
+    if (hsRate < 0.22 && standoffWinRate < 0.55) {
+      sw.headshotBias = Number(clamp(sw.headshotBias + 0.08, 0.2, 0.65).toFixed(2));
     }
   }
 
@@ -410,6 +616,7 @@ export function evaluateAndTrainDataset(
   nextModel.trainedAt = new Date().toISOString();
   nextModel.evaluatedMatches = Math.max(ds.totalMatchesEver, totalMatches);
   nextModel.evaluatedMoves = Math.max(ds.totalMovesEver, totalMoves);
+  nextModel.evaluatedStandoffs = Math.max(ds.totalStandoffsEver, standoffs.length);
 
   const adjustmentsSummary: string[] = [];
   for (const key of Object.keys(prior) as Array<keyof BotPullWeights>) {
@@ -420,6 +627,11 @@ export function evaluateAndTrainDataset(
       );
     }
   }
+  if (standoffs.length > 0) {
+    adjustmentsSummary.push(
+      `standoff aim: ${nextModel.standoffWeights.aimSpreadRad}rad, hsBias: ${nextModel.standoffWeights.headshotBias}`
+    );
+  }
 
   const report: AiUpdateEvaluationReport = {
     version: targetVersion,
@@ -427,8 +639,11 @@ export function evaluateAndTrainDataset(
     generation: nextGen,
     matchesAnalyzed: nextModel.evaluatedMatches,
     movesAnalyzed: nextModel.evaluatedMoves,
+    standoffsAnalyzed: nextModel.evaluatedStandoffs ?? 0,
     botWinRate: Number((botWinRate * 100).toFixed(1)),
     pullSurvivalRate: Number((baselineSurvival * 100).toFixed(1)),
+    standoffWinRate:
+      standoffWinRate !== null ? Number((standoffWinRate * 100).toFixed(1)) : null,
     topAbilities: rankedAbilities.slice(0, 4).map((r) => r.powerUp),
     adjustmentsSummary:
       adjustmentsSummary.length > 0
@@ -456,6 +671,8 @@ let pendingMove: {
   actorId: string;
   actorIsBot: boolean;
   difficulty: BotDifficulty;
+  archetype?: BotArchetype;
+  riskAppetite?: number;
   features: PullFeatureVector;
   placement?: {
     supportArea: number;
@@ -464,15 +681,27 @@ let pendingMove: {
   };
 } | null = null;
 
-let currentMatchAbilities: Array<{
+interface PendingAbilityEntry {
   actorId: string;
   actorIsBot: boolean;
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
   towerRisk: number;
-}> = [];
+  highestLayer?: number;
+  singleBlockLayers?: number;
+  opponentHasPowerUp?: boolean;
+  targetZone?: ZoneCallTarget;
+  targetRow?: number;
+  targetLayerRatio?: number;
+  archetype?: BotArchetype;
+  turnsSinceActivated: number;
+  survivedOwnTurn?: boolean;
+  causedOpponentCollapseSoon?: boolean;
+}
 
+let currentMatchAbilities: PendingAbilityEntry[] = [];
 let currentMatchMovesBuffer: RecordedMoveSample[] = [];
+let currentMatchStandoffsBuffer: RecordedStandoffSample[] = [];
 
 function notifyListeners(): void {
   for (const fn of listeners) {
@@ -502,6 +731,10 @@ function parseDatasetJson(raw: string | null): AiLearningDataset | null {
         typeof parsed.totalMatchesEver === 'number'
           ? parsed.totalMatchesEver
           : base.totalMatchesEver,
+      totalStandoffsEver:
+        typeof parsed.totalStandoffsEver === 'number'
+          ? parsed.totalStandoffsEver
+          : base.totalStandoffsEver,
       botWinsEver: typeof parsed.botWinsEver === 'number' ? parsed.botWinsEver : 0,
       learnedModel: parsed.learnedModel
         ? {
@@ -522,12 +755,23 @@ function parseDatasetJson(raw: string | null): AiLearningDataset | null {
                 ...(SHIPPED_MODEL.abilityWeights.powerUpPreference ?? {}),
                 ...(parsed.learnedModel.abilityWeights?.powerUpPreference ?? {}),
               },
+              abilityProfiles: {
+                ...(SHIPPED_MODEL.abilityWeights.abilityProfiles ?? {}),
+                ...(parsed.learnedModel.abilityWeights?.abilityProfiles ?? {}),
+              },
+            },
+            standoffWeights: {
+              ...SHIPPED_MODEL.standoffWeights,
+              ...(parsed.learnedModel.standoffWeights ?? {}),
             },
           }
         : base.learnedModel,
       moves: Array.isArray(parsed.moves) ? parsed.moves.slice(-MAX_STORED_MOVES) : [],
       abilities: Array.isArray(parsed.abilities)
         ? parsed.abilities.slice(-MAX_STORED_ABILITIES)
+        : [],
+      standoffs: Array.isArray(parsed.standoffs)
+        ? parsed.standoffs.slice(-MAX_STORED_STANDOFFS)
         : [],
       matches: Array.isArray(parsed.matches) ? parsed.matches.slice(-MAX_STORED_MATCHES) : [],
       updateReports: Array.isArray(parsed.updateReports)
@@ -581,7 +825,6 @@ export async function initAiLearningSystem(): Promise<void> {
     }
   }
 
-  // Pick whichever store has richer accumulated telemetry (disk survives reinstalls/updates!)
   if (diskDs && localDs) {
     dataset =
       diskDs.totalMovesEver >= localDs.totalMovesEver ? diskDs : localDs;
@@ -591,7 +834,6 @@ export async function initAiLearningSystem(): Promise<void> {
     dataset = localDs;
   }
 
-  // Every app update (or first launch on this version): evaluate saved data & retrain!
   if (dataset.lastEvaluatedVersion !== APP_VERSION) {
     evaluateAndTrainDataset(dataset, APP_VERSION, true);
     await persistDataset();
@@ -613,13 +855,15 @@ export interface AiLearningSummary {
   trainedForVersion: string;
   totalMovesLearned: number;
   totalMatchesLearned: number;
+  totalStandoffsLearned: number;
   botWinRatePct: number | null;
   latestReport: AiUpdateEvaluationReport | null;
 }
 
 export function getAiLearningSummary(): AiLearningSummary {
-  const matches = dataset.totalMatchesEver;
-  const wins = dataset.botWinsEver;
+  const botMatches = dataset.matches.filter(
+    (m) => (m.source ?? 'BOT_MATCH') === 'BOT_MATCH'
+  );
   return {
     generation: dataset.learnedModel.generation,
     trainedForVersion: dataset.learnedModel.trainedForVersion || APP_VERSION,
@@ -629,28 +873,32 @@ export function getAiLearningSummary(): AiLearningSummary {
       dataset.moves.length
     ),
     totalMatchesLearned: Math.max(
-      matches,
+      dataset.totalMatchesEver,
       dataset.learnedModel.evaluatedMatches,
       dataset.matches.length
     ),
+    totalStandoffsLearned: Math.max(
+      dataset.totalStandoffsEver,
+      dataset.learnedModel.evaluatedStandoffs ?? 0,
+      dataset.standoffs.length
+    ),
     botWinRatePct:
-      dataset.matches.length > 0
+      botMatches.length > 0
         ? Math.round(
-            (dataset.matches.filter((m) => m.botWon).length / dataset.matches.length) * 100
+            (botMatches.filter((m) => m.botWon).length / botMatches.length) * 100
           )
-        : matches > 0
-          ? Math.round((wins / matches) * 100)
-          : null,
+        : null,
     latestReport:
       dataset.updateReports[dataset.updateReports.length - 1] ?? null,
   };
 }
 
-/** Resets transient per-match buffers when a new Bot Match starts or rematches. */
+/** Resets transient per-match buffers when a new match starts or rematches. */
 export function startNewBotMatchTelemetry(): void {
   pendingMove = null;
   currentMatchAbilities = [];
   currentMatchMovesBuffer = [];
+  currentMatchStandoffsBuffer = [];
 }
 
 /** Records a committed block pull (from Bot OR Human in local/online play) for AI learning. */
@@ -661,6 +909,8 @@ export function recordPendingPullMove(params: {
   actorIsBot: boolean;
   difficulty: BotDifficulty;
   wantsMysteryPowerUp: boolean;
+  archetype?: BotArchetype;
+  riskAppetite?: number;
 }): void {
   const target = params.blocks.find((b) => b.id === params.blockId);
   if (!target) return;
@@ -668,6 +918,8 @@ export function recordPendingPullMove(params: {
     actorId: params.actorId ?? (params.actorIsBot ? 'bot' : 'human'),
     actorIsBot: params.actorIsBot,
     difficulty: params.difficulty,
+    archetype: params.archetype,
+    riskAppetite: params.riskAppetite,
     features: extractPullFeatures(params.blocks, target, params.wantsMysteryPowerUp),
   };
 }
@@ -688,8 +940,23 @@ export function recordPendingPlacementMetrics(
 
 /** Resolves the active move once SETTLING succeeds (survived=true) or COLLAPSE/TIMEOUT occurs (survived=false). */
 export function resolvePendingMoveOutcome(survived: boolean): void {
+  const actorIdOfMove = pendingMove?.actorId ?? null;
+
+  // Update short-horizon ability effectiveness tracking (did actor survive own turn? did opponent collapse within 2 turns?)
+  for (const ab of currentMatchAbilities) {
+    if (ab.turnsSinceActivated === 0 && actorIdOfMove && ab.actorId === actorIdOfMove) {
+      ab.survivedOwnTurn = survived;
+    } else if (
+      !survived &&
+      ab.turnsSinceActivated <= 2 &&
+      (!actorIdOfMove || ab.actorId !== actorIdOfMove)
+    ) {
+      ab.causedOpponentCollapseSoon = true;
+    }
+    ab.turnsSinceActivated += 1;
+  }
+
   if (!pendingMove) {
-    // Even if collapse happened before committing 0.35 units, credit the previous opponent move as a successful trap!
     if (!survived && dataset.moves.length > 0) {
       const prev = dataset.moves[dataset.moves.length - 1];
       if (prev && Date.now() - prev.ts < 60_000) {
@@ -711,6 +978,10 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
     ver: APP_VERSION,
     actorIsBot: pendingMove.actorIsBot,
     difficulty: pendingMove.difficulty,
+    ...(pendingMove.archetype ? { archetype: pendingMove.archetype } : {}),
+    ...(typeof pendingMove.riskAppetite === 'number'
+      ? { riskAppetite: Number(pendingMove.riskAppetite.toFixed(2)) }
+      : {}),
     features: pendingMove.features,
     ...(pendingMove.placement ? { placement: pendingMove.placement } : {}),
     survived,
@@ -721,7 +992,6 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
   dataset.totalMovesEver += 1;
   currentMatchMovesBuffer.push(sample);
 
-  // Incremental online weight update every 4 resolved moves so the bot adapts mid-session too!
   if (dataset.moves.length % 4 === 0) {
     evaluateAndTrainDataset(dataset, APP_VERSION, false);
     void persistDataset();
@@ -729,13 +999,20 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
   }
 }
 
-/** Records an ability activation during ANY match (Bot Match, Self-Play, Local Human, or Online Human). */
+/** Records a detailed ability activation with rich board & tactical context. */
 export function recordBotAbilityActivation(params: {
   actorId?: string;
   actorIsBot: boolean;
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
   towerRisk: number;
+  highestLayer?: number;
+  singleBlockLayers?: number;
+  opponentHasPowerUp?: boolean;
+  targetZone?: ZoneCallTarget;
+  targetRow?: number;
+  targetLayerRatio?: number;
+  archetype?: BotArchetype;
 }): void {
   currentMatchAbilities.push({
     actorId: params.actorId ?? (params.actorIsBot ? 'bot' : 'human'),
@@ -743,14 +1020,43 @@ export function recordBotAbilityActivation(params: {
     powerUp: params.powerUp,
     timing: params.timing,
     towerRisk: Number(params.towerRisk.toFixed(3)),
+    highestLayer: params.highestLayer,
+    singleBlockLayers: params.singleBlockLayers,
+    opponentHasPowerUp: params.opponentHasPowerUp,
+    targetZone: params.targetZone,
+    targetRow: params.targetRow,
+    targetLayerRatio:
+      typeof params.targetLayerRatio === 'number'
+        ? Number(params.targetLayerRatio.toFixed(3))
+        : undefined,
+    archetype: params.archetype,
+    turnsSinceActivated: 0,
   });
+}
+
+/** Records a completed Standoff duel's combat telemetry and immediately updates Standoff AI weights! */
+export function recordStandoffTelemetry(
+  sample: Omit<RecordedStandoffSample, 'ts' | 'ver'>
+): void {
+  const full: RecordedStandoffSample = {
+    ts: Date.now(),
+    ver: APP_VERSION,
+    ...sample,
+  };
+  dataset.standoffs = [...(dataset.standoffs ?? []), full].slice(-MAX_STORED_STANDOFFS);
+  dataset.totalStandoffsEver = (dataset.totalStandoffsEver ?? 0) + 1;
+  currentMatchStandoffsBuffer.push(full);
+  evaluateAndTrainDataset(dataset, APP_VERSION, false);
+  void persistDataset();
+  notifyListeners();
 }
 
 /** Quietly uploads anonymized match telemetry to Supabase so `npm run ai:train` can train on global data every update. */
 async function uploadTelemetryToSupabase(
   matchSample: RecordedMatchSample,
   movesBatch: RecordedMoveSample[],
-  abilitiesBatch: RecordedAbilitySample[]
+  abilitiesBatch: RecordedAbilitySample[],
+  standoffsBatch: RecordedStandoffSample[]
 ): Promise<void> {
   try {
     const cfg = supabaseMultiplayer.getConfig();
@@ -777,6 +1083,7 @@ async function uploadTelemetryToSupabase(
           source: matchSample.source ?? 'BOT_MATCH',
           moves: movesBatch.slice(-60),
           abilities: abilitiesBatch.slice(-30),
+          standoffs: standoffsBatch.slice(-10),
           reason: matchSample.reason,
         },
       }),
@@ -784,7 +1091,7 @@ async function uploadTelemetryToSupabase(
     });
     clearTimeout(tid);
   } catch {
-    // Completely silent when offline or if table hasn't been created yet
+    // Completely silent when offline
   }
 }
 
@@ -840,6 +1147,17 @@ export function recordBotMatchFinished(
     powerUp: ab.powerUp,
     timing: ab.timing,
     towerRisk: ab.towerRisk,
+    ...(ab.highestLayer !== undefined ? { highestLayer: ab.highestLayer } : {}),
+    ...(ab.singleBlockLayers !== undefined ? { singleBlockLayers: ab.singleBlockLayers } : {}),
+    ...(ab.opponentHasPowerUp !== undefined ? { opponentHasPowerUp: ab.opponentHasPowerUp } : {}),
+    ...(ab.targetZone ? { targetZone: ab.targetZone } : {}),
+    ...(ab.targetRow !== undefined ? { targetRow: ab.targetRow } : {}),
+    ...(ab.targetLayerRatio !== undefined ? { targetLayerRatio: ab.targetLayerRatio } : {}),
+    ...(ab.archetype ? { archetype: ab.archetype } : {}),
+    ...(ab.survivedOwnTurn !== undefined ? { survivedOwnTurn: ab.survivedOwnTurn } : {}),
+    ...(ab.causedOpponentCollapseSoon !== undefined
+      ? { causedOpponentCollapseSoon: ab.causedOpponentCollapseSoon }
+      : {}),
     actorWonMatch: didPlayerWin(ab.actorId),
   }));
 
@@ -864,13 +1182,20 @@ export function recordBotMatchFinished(
   }
 
   const movesToUpload = [...currentMatchMovesBuffer];
+  const standoffsToUpload = [...currentMatchStandoffsBuffer];
   currentMatchAbilities = [];
   currentMatchMovesBuffer = [];
+  currentMatchStandoffsBuffer = [];
 
   evaluateAndTrainDataset(dataset, APP_VERSION, false);
   void persistDataset();
   notifyListeners();
   if (options?.uploadToCloud !== false) {
-    void uploadTelemetryToSupabase(matchSample, movesToUpload, resolvedAbilities);
+    void uploadTelemetryToSupabase(
+      matchSample,
+      movesToUpload,
+      resolvedAbilities,
+      standoffsToUpload
+    );
   }
 }

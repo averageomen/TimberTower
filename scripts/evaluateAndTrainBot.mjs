@@ -91,6 +91,7 @@ function loadLocalUserDataFiles() {
   const moves = [];
   const abilities = [];
   const matches = [];
+  const standoffs = [];
   const foundPaths = [];
 
   for (const dir of candidateDirs) {
@@ -102,12 +103,13 @@ function loadLocalUserDataFiles() {
       if (Array.isArray(parsed.moves)) moves.push(...parsed.moves);
       if (Array.isArray(parsed.abilities)) abilities.push(...parsed.abilities);
       if (Array.isArray(parsed.matches)) matches.push(...parsed.matches);
+      if (Array.isArray(parsed.standoffs)) standoffs.push(...parsed.standoffs);
     } catch {
       // Ignore malformed file
     }
   }
 
-  return { moves, abilities, matches, foundPaths };
+  return { moves, abilities, matches, standoffs, foundPaths };
 }
 
 async function fetchSupabaseTelemetry(url, anonKey) {
@@ -148,7 +150,7 @@ async function main() {
   // 1. Gather local disk telemetry
   const local = loadLocalUserDataFiles();
   console.log(
-    `[Local Disk] Scanned userData (${local.foundPaths.length} file(s)): ${local.matches.length} matches, ${local.moves.length} moves, ${local.abilities.length} ability uses`
+    `[Local Disk] Scanned userData (${local.foundPaths.length} file(s)): ${local.matches.length} matches, ${local.moves.length} moves, ${local.abilities.length} ability uses, ${local.standoffs.length} standoffs`
   );
 
   // 2. Gather global Supabase telemetry
@@ -157,6 +159,7 @@ async function main() {
   let cloudMoves = [];
   let cloudAbilities = [];
   let cloudMatches = [];
+  let cloudStandoffs = [];
   for (const row of cloud.rows) {
     cloudMatches.push({
       ts: new Date(row.created_at || Date.now()).getTime(),
@@ -171,9 +174,10 @@ async function main() {
     });
     if (Array.isArray(row.payload?.moves)) cloudMoves.push(...row.payload.moves);
     if (Array.isArray(row.payload?.abilities)) cloudAbilities.push(...row.payload.abilities);
+    if (Array.isArray(row.payload?.standoffs)) cloudStandoffs.push(...row.payload.standoffs);
   }
   console.log(
-    `[Supabase]   Status: ${cloud.status} | Fetched ${cloudMatches.length} cloud matches, ${cloudMoves.length} moves, ${cloudAbilities.length} ability uses`
+    `[Supabase]   Status: ${cloud.status} | Fetched ${cloudMatches.length} cloud matches, ${cloudMoves.length} moves, ${cloudAbilities.length} ability uses, ${cloudStandoffs.length} standoffs`
   );
 
   // Deduplicate by timestamp + feature signature
@@ -199,23 +203,46 @@ async function main() {
 
   const allAbilities = [...local.abilities, ...cloudAbilities].filter((a) => a && a.powerUp);
 
+  const seenStandoffKeys = new Set();
+  const allStandoffs = [];
+  for (const s of [...local.standoffs, ...cloudStandoffs]) {
+    if (!s) continue;
+    const key = `${s.ts || 0}-${s.mode || ''}-${s.botWon ? 1 : 0}-${s.shotsFired || 0}-${s.damageDealt || 0}`;
+    if (seenStandoffKeys.has(key)) continue;
+    seenStandoffKeys.add(key);
+    allStandoffs.push(s);
+  }
+
   // 3. Evaluate telemetry metrics
   const totalMoves = allMoves.length;
   const totalMatches = allMatches.length;
+  const totalStandoffs = allStandoffs.length;
   const botWins = allMatches.filter((m) => m.botWon).length;
   const survivedMoves = allMoves.filter((m) => m.survived).length;
   const botWinRate = totalMatches > 0 ? botWins / totalMatches : 0.5;
   const survivalRate = totalMoves > 0 ? survivedMoves / totalMoves : 0.88;
+  const standoffWins = allStandoffs.filter((s) => s.botWon).length;
+  const standoffWinRate = totalStandoffs > 0 ? standoffWins / totalStandoffs : 0.5;
 
   console.log(`\n--- Evaluation Summary ---`);
-  console.log(`  Total Unique Matches Evaluated: ${totalMatches}`);
-  console.log(`  Total Unique Moves Evaluated:   ${totalMoves}`);
+  console.log(`  Total Unique Matches Evaluated:   ${totalMatches}`);
+  console.log(`  Total Unique Moves Evaluated:     ${totalMoves}`);
+  console.log(`  Total Unique Abilities Evaluated: ${allAbilities.length}`);
+  console.log(`  Total Unique Standoffs Evaluated: ${totalStandoffs}`);
   console.log(
-    `  Overall AI Win Rate:            ${totalMatches > 0 ? `${(botWinRate * 100).toFixed(1)}% (${botWins}/${totalMatches})` : 'N/A (awaiting gameplay data)'}`
+    `  Overall AI Win Rate:              ${totalMatches > 0 ? `${(botWinRate * 100).toFixed(1)}% (${botWins}/${totalMatches})` : 'N/A (awaiting gameplay data)'}`
   );
   console.log(
-    `  Overall Pull Survival Rate:     ${totalMoves > 0 ? `${(survivalRate * 100).toFixed(1)}% (${survivedMoves}/${totalMoves})` : 'N/A (awaiting gameplay data)'}`
+    `  Overall Pull Survival Rate:       ${totalMoves > 0 ? `${(survivalRate * 100).toFixed(1)}% (${survivedMoves}/${totalMoves})` : 'N/A (awaiting gameplay data)'}`
   );
+  if (totalStandoffs > 0) {
+    const fellOffCount = allStandoffs.filter((s) => s.botFellOff).length;
+    const totalShots = allStandoffs.reduce((acc, s) => acc + (s.shotsFired || 0), 0);
+    const totalHits = allStandoffs.reduce((acc, s) => acc + (s.shotsHit || 0), 0);
+    console.log(
+      `  Standoff Win Rate / Accuracy:     ${(standoffWinRate * 100).toFixed(1)}% (${standoffWins}/${totalStandoffs}) | Acc: ${totalShots > 0 ? ((totalHits / totalShots) * 100).toFixed(1) : '0.0'}% | Fell off: ${fellOffCount}`
+    );
+  }
 
   for (const diff of ['EASY', 'NORMAL', 'HARD']) {
     const sub = allMatches.filter((m) => m.difficulty === diff);
@@ -232,6 +259,17 @@ async function main() {
   const abW = {
     ...currentWeights.abilityWeights,
     powerUpPreference: { ...(currentWeights.abilityWeights?.powerUpPreference || {}) },
+    abilityProfiles: { ...(currentWeights.abilityWeights?.abilityProfiles || {}) },
+  };
+  const standW = {
+    aimSpreadRad: 0.085,
+    headshotBias: 0.34,
+    fireCooldownMs: 470,
+    crouchOnHitChance: 0.45,
+    edgeMargin: 0.32,
+    strafeIntervalMs: 820,
+    aggression: 0.58,
+    ...(currentWeights.standoffWeights || {}),
   };
 
   if (totalMoves >= 3) {
@@ -282,14 +320,85 @@ async function main() {
 
   const abilityMap = new Map();
   for (const ab of allAbilities) {
-    const cur = abilityMap.get(ab.powerUp) || { uses: 0, wins: 0 };
+    const cur = abilityMap.get(ab.powerUp) || {
+      uses: 0,
+      wins: 0,
+      traps: 0,
+      survivals: 0,
+      winRiskSum: 0,
+      winRiskCount: 0,
+      zoneStats: {},
+    };
     cur.uses += 1;
-    if (ab.actorWonMatch) cur.wins += 1;
+    if (ab.actorWonMatch) {
+      cur.wins += 1;
+      if (typeof ab.towerRisk === 'number') {
+        cur.winRiskSum += ab.towerRisk;
+        cur.winRiskCount += 1;
+      }
+    }
+    if (ab.causedOpponentCollapseSoon) cur.traps += 1;
+    if (ab.survivedOwnTurn !== false) cur.survivals += 1;
+    if (ab.targetZone) {
+      const zs = cur.zoneStats[ab.targetZone] || { uses: 0, wins: 0 };
+      zs.uses += 1;
+      if (ab.actorWonMatch || ab.causedOpponentCollapseSoon) zs.wins += 1;
+      cur.zoneStats[ab.targetZone] = zs;
+    }
     abilityMap.set(ab.powerUp, cur);
   }
   for (const [pw, st] of abilityMap.entries()) {
-    const smoothed = (st.wins + 1.5) / (st.uses + 3.0);
-    abW.powerUpPreference[pw] = Number(clamp((smoothed - 0.5) * 40, -18, 24).toFixed(2));
+    const smoothedWin = (st.wins + 1.5) / (st.uses + 3.0);
+    const trapRate = st.traps / Math.max(1, st.uses);
+    const survRate = st.survivals / Math.max(1, st.uses);
+    const combinedLift = (smoothedWin - 0.5) * 34 + trapRate * 12 + (survRate - 0.85) * 18;
+    const delta = Number(clamp(combinedLift, -18, 24).toFixed(2));
+    abW.powerUpPreference[pw] = delta;
+
+    let bestZone;
+    let bestZoneRate = -1;
+    for (const [z, zs] of Object.entries(st.zoneStats)) {
+      const rate = (zs.wins + 0.5) / (zs.uses + 1.0);
+      if (rate > bestZoneRate) {
+        bestZoneRate = rate;
+        bestZone = z;
+      }
+    }
+    abW.abilityProfiles[pw] = {
+      uses: st.uses,
+      winRate: Number(smoothedWin.toFixed(3)),
+      trapRate: Number(trapRate.toFixed(3)),
+      survivalRate: Number(survRate.toFixed(3)),
+      sweetSpotRisk:
+        st.winRiskCount > 0 ? Number(clamp(st.winRiskSum / st.winRiskCount, 0.05, 0.85).toFixed(3)) : 0.25,
+      usePriorityDelta: delta,
+      ...(bestZone ? { bestZone } : {}),
+    };
+  }
+
+  // Train Standoff combat weights from Standoff telemetry
+  if (totalStandoffs >= 1) {
+    const fellOffRate = allStandoffs.filter((s) => s.botFellOff).length / totalStandoffs;
+    const totalShots = allStandoffs.reduce((acc, s) => acc + (s.shotsFired || 0), 0);
+    const totalHits = allStandoffs.reduce((acc, s) => acc + (s.shotsHit || 0), 0);
+    const accuracy = totalShots > 0 ? totalHits / totalShots : 0.35;
+
+    if (fellOffRate > 0.12) {
+      standW.edgeMargin = Number(clamp(standW.edgeMargin + 0.06, 0.26, 0.58).toFixed(3));
+    } else if (fellOffRate === 0 && totalStandoffs >= 4) {
+      standW.edgeMargin = Number(clamp(standW.edgeMargin - 0.015, 0.26, 0.58).toFixed(3));
+    }
+
+    if (standoffWinRate < 0.48 || accuracy < 0.32) {
+      standW.aimSpreadRad = Number(clamp(standW.aimSpreadRad - 0.008, 0.042, 0.14).toFixed(4));
+      standW.headshotBias = Number(clamp(standW.headshotBias + 0.03, 0.2, 0.55).toFixed(3));
+      standW.fireCooldownMs = Math.round(clamp(standW.fireCooldownMs - 18, 360, 620));
+      standW.crouchOnHitChance = Number(clamp(standW.crouchOnHitChance + 0.05, 0.2, 0.78).toFixed(3));
+      standW.strafeIntervalMs = Math.round(clamp(standW.strafeIntervalMs - 35, 520, 1100));
+    } else if (standoffWinRate > 0.72) {
+      standW.aimSpreadRad = Number(clamp(standW.aimSpreadRad + 0.004, 0.042, 0.14).toFixed(4));
+      standW.aggression = Number(clamp(standW.aggression + 0.03, 0.35, 0.85).toFixed(3));
+    }
   }
 
   if (totalMatches >= 4) {
@@ -304,10 +413,11 @@ async function main() {
   const hadNewData =
     totalMoves > (currentWeights.evaluatedMoves || 0) ||
     totalMatches > (currentWeights.evaluatedMatches || 0) ||
+    totalStandoffs > (currentWeights.evaluatedStandoffs || 0) ||
     currentWeights.trainedForVersion !== targetVersion;
 
   const nextGeneration = hadNewData
-    ? (currentWeights.generation || 1) + (totalMoves > 0 ? 1 : 0)
+    ? (currentWeights.generation || 1) + (totalMoves > 0 || totalStandoffs > 0 ? 1 : 0)
     : currentWeights.generation || 1;
 
   const updatedModel = {
@@ -316,9 +426,11 @@ async function main() {
     trainedAt: new Date().toISOString(),
     evaluatedMatches: Math.max(currentWeights.evaluatedMatches || 0, totalMatches),
     evaluatedMoves: Math.max(currentWeights.evaluatedMoves || 0, totalMoves),
+    evaluatedStandoffs: Math.max(currentWeights.evaluatedStandoffs || 0, totalStandoffs),
     pullWeights: w,
     placementWeights: placeW,
     abilityWeights: abW,
+    standoffWeights: standW,
   };
 
   fs.writeFileSync(WEIGHTS_PATH, `${JSON.stringify(updatedModel, null, 2)}\n`, 'utf8');

@@ -1,4 +1,5 @@
 import {
+  BotArchetype,
   extractPullFeatures,
   getActiveBotModel,
   scorePullFeatures,
@@ -85,6 +86,64 @@ export const BOT_NAMES: Record<BotDifficulty, string> = {
   HARD: '🤖 Grandmaster Bot',
 };
 
+export const ALL_BOT_ARCHETYPES: readonly BotArchetype[] = [
+  'ARCHITECT',
+  'TRICKSTER',
+  'GAMBLER',
+  'SNIPER',
+];
+
+/** Picks a fresh playstyle archetype so every match plays differently. */
+export function pickRandomBotArchetype(exclude?: BotArchetype | null): BotArchetype {
+  const pool = exclude
+    ? ALL_BOT_ARCHETYPES.filter((a) => a !== exclude)
+    : [...ALL_BOT_ARCHETYPES];
+  return pool[Math.floor(Math.random() * pool.length)] ?? 'SNIPER';
+}
+
+/**
+ * Computes a dynamic 0..1 risk appetite based on archetype + live match pressure.
+ * High risk appetite encourages bold pulls, traps, and high-stakes ability gambles.
+ */
+export function computeDynamicRiskAppetite(
+  state: RoomState,
+  botPlayer: Player | undefined,
+  archetype: BotArchetype = 'SNIPER'
+): number {
+  let base =
+    archetype === 'ARCHITECT'
+      ? 0.25
+      : archetype === 'SNIPER'
+        ? 0.44
+        : archetype === 'TRICKSTER'
+          ? 0.6
+          : 0.78; // GAMBLER
+
+  const opponents = state.players.filter((p) => p.id !== botPlayer?.id && !p.eliminated);
+  const opponentHasPowerUp = opponents.some((p) => Boolean(p.powerUp));
+  if (opponentHasPowerUp && !botPlayer?.powerUp) base += 0.16;
+
+  if (
+    (state.pullsRemainingThisTurn ?? 1) >= 2 ||
+    state.activeTurnSpeedrunWager ||
+    state.activeTurnTungstenBlock
+  ) {
+    base += 0.12;
+  }
+
+  if (state.blocksMovedCount >= 12) base += 0.08;
+
+  if (
+    state.divineIntervention ||
+    botPlayer?.powerUp === 'DIVINE_INTERVENTION' ||
+    botPlayer?.powerUp === 'DIVINE_PROTECTION'
+  ) {
+    base += 0.22;
+  }
+
+  return Math.max(0.1, Math.min(0.96, base));
+}
+
 export function getBotProfile(difficulty?: BotDifficulty | null): BotProfile {
   return BOT_PROFILES[difficulty ?? 'NORMAL'];
 }
@@ -99,7 +158,7 @@ export function scoreBlockSafety(
   return scorePullFeatures(features, getActiveBotModel().pullWeights);
 }
 
-/** Ranks every legal block for the bot's pull (best first), with difficulty-based judgment noise. */
+/** Ranks every legal block for the bot's pull (best first), with archetype variety & dynamic risk-taking. */
 export function rankBotPullCandidates(
   blocks: readonly BlockState[],
   zoneCall: ZoneCallTarget | null,
@@ -107,27 +166,77 @@ export function rankBotPullCandidates(
   difficulty: BotDifficulty,
   exclude?: ReadonlySet<number>,
   pingedBlockId?: number | null,
-  wantsMysteryPowerUp = false
+  wantsMysteryPowerUp = false,
+  archetype: BotArchetype = 'SNIPER',
+  riskAppetite = 0.45
 ): number[] {
   const profile = getBotProfile(difficulty);
   const list = [...blocks];
+  const { highestLayer } = getHighestOccupiedLayer(list);
   const scored: Array<{ id: number; score: number }> = [];
+
+  // Safe organic variety noise so openings & mid-games vary naturally every match
+  const varietyNoise = difficulty === 'HARD' ? 14 : difficulty === 'NORMAL' ? 24 : 52;
+
   for (const b of list) {
     if (exclude?.has(b.id)) continue;
     if (!isBlockSelectable(list, b.id, zoneCall, rowCall)) continue;
+
+    const inLayer = list.filter((o) => !o.isRemoved && o.layer === b.layer);
+    const layerRatio = highestLayer > 0 ? b.layer / highestLayer : 0.5;
     let score =
       scoreBlockSafety(list, b, wantsMysteryPowerUp) +
-      (Math.random() - 0.5) * profile.judgmentNoise;
+      (Math.random() - 0.5) * Math.max(profile.judgmentNoise, varietyNoise);
+
+    // Archetype & calculated risk-taking adjustments
+    if (archetype === 'ARCHITECT') {
+      score += layerRatio * 10;
+      if (inLayer.length === 3 && b.slot === 1) score += 8;
+    } else if (archetype === 'TRICKSTER') {
+      if (b.hasMysteryPowerUp) score += 20;
+      if (inLayer.length === 3 && b.slot !== 1) score += 12; // Leaves an asymmetric 2-block row
+      if (layerRatio >= 0.28 && layerRatio <= 0.72) score += 9;
+    } else if (archetype === 'GAMBLER') {
+      if (b.hasMysteryPowerUp) score += 16;
+      if (layerRatio >= 0.18 && layerRatio <= 0.62) score += 14 * riskAppetite;
+      // Bold calculated risk: willing to attempt a 2-block outer pull when riskAppetite is high
+      if (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1) {
+        score += 26 * riskAppetite;
+      }
+      if (inLayer.length === 3 && b.slot === 1) score += 10 * riskAppetite;
+    } else {
+      // SNIPER: surgical mid-tower traps that thin rows for the opponent
+      if (layerRatio >= 0.25 && layerRatio <= 0.68) score += 10;
+      if (inLayer.length === 3 && b.slot === 1) score += 14 * riskAppetite;
+    }
+
+    // Dynamic risk boost when trailing / holding Divine safety net
+    if (riskAppetite >= 0.68 && inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1) {
+      score += 18 * (riskAppetite - 0.5);
+    }
+
     if (pingedBlockId === b.id) score += 500;
     scored.push({ id: b.id, score });
   }
   scored.sort((a, b) => b.score - a.score);
   const ids = scored.map((s) => s.id);
-  if (profile.pullChoiceSpread > 1 && ids.length > 1 && pingedBlockId == null) {
-    const spread = Math.min(profile.pullChoiceSpread, ids.length);
-    const pickIdx = Math.floor(Math.random() * spread);
-    const [picked] = ids.splice(pickIdx, 1);
-    ids.unshift(picked);
+
+  if (ids.length > 1 && pingedBlockId == null) {
+    // Pick among the top equally-safe band so even HARD bots never repeat identical openings
+    const topScore = scored[0].score;
+    const safeBandTolerance = difficulty === 'HARD' ? 18 : difficulty === 'NORMAL' ? 28 : 55;
+    let safeBandCount = 1;
+    for (let i = 1; i < Math.min(ids.length, Math.max(3, profile.pullChoiceSpread)); i++) {
+      if (topScore - scored[i].score <= safeBandTolerance) safeBandCount++;
+      else break;
+    }
+    const spread = Math.max(profile.pullChoiceSpread, safeBandCount);
+    const effectiveSpread = Math.min(spread, ids.length);
+    if (effectiveSpread > 1) {
+      const pickIdx = Math.floor(Math.random() * effectiveSpread);
+      const [picked] = ids.splice(pickIdx, 1);
+      ids.unshift(picked);
+    }
   }
   return ids;
 }
@@ -161,10 +270,13 @@ export function assessTowerRisk(blocks: readonly BlockState[]): TowerRisk {
   return { highestLayer, singleBlockLayers, shakyTwoBlockLayers, missingBlocks, risk };
 }
 
-/** Zone Call: lock the opponent into the third with the fewest comfortable pulls. */
+/** Zone Call: lock the opponent into the third with the fewest comfortable pulls (guided by learned zone traps). */
 export function chooseBotZoneCall(blocks: readonly BlockState[]): ZoneCallTarget {
   const list = [...blocks];
   const zones: ZoneCallTarget[] = ['BOTTOM', 'MIDDLE', 'TOP'];
+  const learnedZoneProfile = getActiveBotModel().abilityWeights.abilityProfiles?.ZONE_CALL;
+  const preferredLearnedZone =
+    learnedZoneProfile && learnedZoneProfile.uses >= 3 ? learnedZoneProfile.bestZone : undefined;
   let best: ZoneCallTarget = 'BOTTOM';
   let bestEase = Infinity;
   for (const z of zones) {
@@ -175,6 +287,9 @@ export function chooseBotZoneCall(blocks: readonly BlockState[]): ZoneCallTarget
     }
     // Lower layers carry more weight -> slightly harder to pull
     if (z === 'BOTTOM') ease *= 0.85;
+    if (preferredLearnedZone === z) ease *= 0.88;
+    // Small variety tie-break so it doesn't robotically call the exact same zone when equal
+    ease *= 0.96 + Math.random() * 0.08;
     if (ease < bestEase) {
       bestEase = ease;
       best = z;
@@ -284,49 +399,65 @@ function chooseBotShimWedge(blocks: readonly BlockState[]): Omit<ShimWedgeState,
 
 /**
  * Decides whether the bot should fire its held ability BEFORE pulling a block this turn.
+ * Uses per-ability learned profiles, playstyle archetype, and dynamic risk appetite.
  * Returns null to hold the ability.
  */
 export function decideBotPrePullAbility(
   state: RoomState,
-  difficulty: BotDifficulty
+  difficulty: BotDifficulty,
+  archetype: BotArchetype = 'SNIPER',
+  riskAppetite?: number
 ): BotAbilityDecision | null {
   const bot = state.players[state.currentTurnIndex];
   const pw = bot?.powerUp ?? null;
   if (!bot || !pw) return null;
   const profile = getBotProfile(difficulty);
   const learnedAb = getActiveBotModel().abilityWeights;
-  const prefBoost = (learnedAb.powerUpPreference[pw] ?? 0) / 80; // -0.22 .. +0.30 probability adjustment
-  const roll = () =>
-    Math.random() < Math.max(0.2, Math.min(0.99, profile.abilityUseChance + prefBoost));
+  const abProfile = learnedAb.abilityProfiles?.[pw];
+  const effectiveRiskAppetite = riskAppetite ?? computeDynamicRiskAppetite(state, bot, archetype);
+  const prefDelta = abProfile ? abProfile.usePriorityDelta : (learnedAb.powerUpPreference[pw] ?? 0);
+  const prefBoost = prefDelta / 75; // -0.24 .. +0.32 probability adjustment
+  const archetypeAggro = archetype === 'GAMBLER' ? 0.08 : archetype === 'TRICKSTER' ? 0.05 : 0;
+  const roll = (extraBias = 0) =>
+    Math.random() <
+    Math.max(0.22, Math.min(0.99, profile.abilityUseChance + prefBoost + archetypeAggro + extraBias));
   const risk = assessTowerRisk(state.blocks);
   const opponents = state.players.filter((p, idx) => idx !== state.currentTurnIndex && !p.eliminated);
   const target = opponents.find((p) => !p.isBot) ?? opponents[0] ?? null;
 
+  // Learned sweet-spot risk for this specific ability (if enough samples exist)
+  const hasSweetSpot = Boolean(abProfile && abProfile.uses >= 3);
+  const sweetSpotDelta = hasSweetSpot ? Math.abs(risk.risk - (abProfile!.sweetSpotRisk ?? 0.25)) : 0;
+  const sweetSpotBonus = hasSweetSpot && sweetSpotDelta <= 0.14 ? 0.14 : 0;
+
   switch (pw) {
     // ---- Self-help before pulling ----
     case 'EASY_EXTRACT':
-      return risk.risk > 0.15 || roll() ? { powerUp: pw } : null;
+      return risk.risk > 0.14 || roll(sweetSpotBonus) ? { powerUp: pw } : null;
     case 'LOOSEST_PING':
     case 'PIECE_ON_HAND':
     case 'THE_RAPTURE':
     case 'SUPERGLUE':
-      return roll() ? { powerUp: pw } : null;
+      return roll(sweetSpotBonus) ? { powerUp: pw } : null;
     case 'SHIM': {
       const wedge = risk.risk >= 0.08 ? chooseBotShimWedge(state.blocks) : null;
-      return wedge && roll() ? { powerUp: pw, blockId: wedge.blockId, shimWedge: wedge } : null;
+      return wedge && roll(sweetSpotBonus) ? { powerUp: pw, blockId: wedge.blockId, shimWedge: wedge } : null;
     }
     case 'DIVINE_INTERVENTION':
-    case 'DIVINE_PROTECTION':
-      // Arm protection using trained risk threshold
-      return risk.risk >=
-        (difficulty === 'EASY'
+    case 'DIVINE_PROTECTION': {
+      const minRisk =
+        difficulty === 'EASY'
           ? Math.max(0.14, learnedAb.divineMinRisk - 0.08)
-          : learnedAb.divineMinRisk) ||
+          : hasSweetSpot
+            ? Math.min(learnedAb.divineMinRisk, abProfile!.sweetSpotRisk)
+            : learnedAb.divineMinRisk;
+      return risk.risk >= minRisk ||
         Boolean(state.activeTurnSpeedrunWager) ||
         Boolean(state.activeTurnTungstenBlock) ||
         (state.pullsRemainingThisTurn ?? 1) >= 2
         ? { powerUp: pw }
         : null;
+    }
     case 'LAW_AND_ORDER':
       return risk.risk >= learnedAb.lawAndOrderMinRisk || state.blocksMovedCount >= 5
         ? { powerUp: pw }
@@ -343,53 +474,78 @@ export function decideBotPrePullAbility(
     case 'TUNGSTEN_BLOCK':
     case 'SHOT_CLOCK':
     case 'SMOKE_SCREEN':
-      return roll() ? { powerUp: pw } : null;
+      return roll(sweetSpotBonus) ? { powerUp: pw } : null;
     case 'DOUBLE_PULL':
       return risk.risk >= learnedAb.doublePullMinRisk ||
         state.blocksMovedCount >= 2 ||
+        effectiveRiskAppetite >= 0.62 ||
         difficulty === 'EASY'
         ? { powerUp: pw }
         : null;
-    case 'SPEEDRUN_WAGER':
-      return risk.risk <= learnedAb.speedrunMaxRisk &&
+    case 'SPEEDRUN_WAGER': {
+      // GAMBLER / high risk appetite will take calculated Speedrun Wager gambles!
+      const wagerCeiling =
+        learnedAb.speedrunMaxRisk + (effectiveRiskAppetite >= 0.68 ? 0.16 : 0);
+      return risk.risk <= wagerCeiling &&
         (state.pullsRemainingThisTurn ?? 1) === 1 &&
-        roll()
+        roll(sweetSpotBonus + (archetype === 'GAMBLER' ? 0.15 : 0))
         ? { powerUp: pw }
         : null;
+    }
     case 'MIRAGE_BLOCK':
     case 'MIRAGE_HELL': {
       const gap = findEmptyGapSlot([...state.blocks], getActiveMirageBlocks(state));
-      return (gap || (pw === 'MIRAGE_HELL' && state.blocksMovedCount >= 2)) && roll()
+      return (gap || (pw === 'MIRAGE_HELL' && state.blocksMovedCount >= 2)) && roll(sweetSpotBonus)
         ? { powerUp: pw }
         : null;
     }
     case 'ZONE_CALL':
-      return roll() ? { powerUp: pw, zoneCall: chooseBotZoneCall(state.blocks) } : null;
+      return roll(sweetSpotBonus) ? { powerUp: pw, zoneCall: chooseBotZoneCall(state.blocks) } : null;
     case 'ROW_CALL': {
       const row = chooseBotRowCall(state.blocks);
-      return row !== null && roll() ? { powerUp: pw, rowCall: row } : null;
+      return row !== null && roll(sweetSpotBonus) ? { powerUp: pw, rowCall: row } : null;
     }
     case 'ICE_BLOCK': {
       const ids = chooseBotIceTargets(state.blocks);
-      return ids.length > 0 && roll() ? { powerUp: pw, iceBlockIds: ids } : null;
+      return ids.length > 0 && roll(sweetSpotBonus) ? { powerUp: pw, iceBlockIds: ids } : null;
     }
     case 'SMITE': {
       const id = chooseBotSmiteTarget(state.blocks);
-      return id !== null && risk.risk < 0.5 && roll() ? { powerUp: pw, blockId: id } : null;
+      return id !== null && risk.risk < 0.55 && roll(sweetSpotBonus) ? { powerUp: pw, blockId: id } : null;
     }
     case 'SUPER_SMITE': {
-      // Chain lightning hits random blocks -> only gamble on a healthy tower
+      // Chain lightning hits random blocks -> healthy tower, or bold gamble when riskAppetite is high
       const id = chooseBotSmiteTarget(state.blocks);
-      return id !== null && risk.singleBlockLayers === 0 && risk.risk < 0.2 && roll()
+      const maxSuperSmiteRisk = effectiveRiskAppetite >= 0.72 ? 0.32 : 0.2;
+      return id !== null &&
+        (risk.singleBlockLayers === 0 || effectiveRiskAppetite >= 0.78) &&
+        risk.risk < maxSuperSmiteRisk &&
+        roll(sweetSpotBonus)
         ? { powerUp: pw, blockId: id }
         : null;
     }
     case 'KARATE_FLICK': {
-      const ranked = rankBotPullCandidates(state.blocks, state.activeTurnZoneCall ?? null, state.activeTurnRowCall ?? null, 'HARD');
-      return ranked[0] !== undefined && roll() ? { powerUp: pw, blockId: ranked[0] } : null;
+      const ranked = rankBotPullCandidates(
+        state.blocks,
+        state.activeTurnZoneCall ?? null,
+        state.activeTurnRowCall ?? null,
+        'HARD',
+        undefined,
+        null,
+        false,
+        archetype,
+        effectiveRiskAppetite
+      );
+      return ranked[0] !== undefined && roll(sweetSpotBonus) ? { powerUp: pw, blockId: ranked[0] } : null;
     }
-    case 'STANDOFF':
-      return target && roll() ? { powerUp: pw, standoffTargetId: target.id } : null;
+    case 'STANDOFF': {
+      // Factor in learned Standoff confidence & risk appetite!
+      const standW = getActiveBotModel().standoffWeights;
+      const duelConfidence = standW ? (standW.aggression - 0.5) * 0.3 : 0;
+      return target && roll(sweetSpotBonus + duelConfidence + (effectiveRiskAppetite >= 0.65 ? 0.12 : 0))
+        ? { powerUp: pw, standoffTargetId: target.id }
+        : null;
+    }
 
     // Post-commit / off-turn / unsupported -> hold for now
     default:
@@ -500,7 +656,7 @@ export function shouldBotUseReturnReceipt(
   return pullStuckMs >= 4200;
 }
 
-/** Smart power-up selection when the AI Bot wins a GunJenga Standoff (weighted by learned match win-rates)! */
+/** Smart power-up selection when the AI Bot wins a GunJenga Standoff (weighted by learned per-ability profiles & variety)! */
 export function chooseSmartBotGunJengaReward(
   winnerCurrentPowerUp: PowerUpType | null,
   difficulty: BotDifficulty
@@ -510,7 +666,9 @@ export function chooseSmartBotGunJengaReward(
       return SUPER_UPGRADE_MAP[winnerCurrentPowerUp]!;
     }
   }
-  const prefs = getActiveBotModel().abilityWeights.powerUpPreference;
+  const abW = getActiveBotModel().abilityWeights;
+  const prefs = abW.powerUpPreference;
+  const profiles = abW.abilityProfiles ?? {};
   const topPicks: PowerUpType[] = [
     'THE_RAPTURE',
     'PIECE_ON_HAND',
@@ -527,7 +685,11 @@ export function chooseSmartBotGunJengaReward(
     'LEAD_BLOCK',
   ];
   const scored = topPicks
-    .map((p) => ({ p, s: 10 + (prefs[p] ?? 0) + Math.random() * 5 }))
+    .map((p) => {
+      const prof = profiles[p];
+      const learnedBoost = prof ? prof.usePriorityDelta + prof.trapRate * 14 : (prefs[p] ?? 0);
+      return { p, s: 10 + learnedBoost + Math.random() * 11 };
+    })
     .sort((a, b) => b.s - a.s);
   return scored[0]?.p ?? 'EASY_EXTRACT';
 }

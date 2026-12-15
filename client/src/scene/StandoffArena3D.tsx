@@ -5,11 +5,13 @@ import type { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { soundEngine } from '../audio/soundEngine';
+import { getActiveBotModel, recordStandoffTelemetry } from '../ai/botLearning';
 import {
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
   BLOCK_WIDTH,
   BlockState,
+  BotDifficulty,
   STANDOFF_BODY_DAMAGE,
   STANDOFF_COUNTDOWN_MS,
   STANDOFF_HEADSHOT_DAMAGE,
@@ -1337,6 +1339,7 @@ export interface StandoffArena3DProps {
   liveBlockBodiesRef?: React.MutableRefObject<Map<number, RapierRigidBody>>;
   myPlayerId: string | null;
   isLocalMode: boolean;
+  botDifficulty?: BotDifficulty | null;
   mouseSensitivity?: number;
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
   incomingPoseRef: React.MutableRefObject<Map<string, StandoffPosePayload>>;
@@ -1363,6 +1366,7 @@ export function StandoffArena3D({
   liveBlockBodiesRef,
   myPlayerId,
   isLocalMode,
+  botDifficulty = null,
   mouseSensitivity = 1.0,
   controlsRef,
   incomingPoseRef,
@@ -1492,6 +1496,25 @@ export function StandoffArena3D({
   const outroDoneSentRef = useRef<boolean>(false);
   const resolvedSentRef = useRef<boolean>(false);
   const myEliminatedRef = useRef<boolean>(false);
+  const botStandoffStatsRef = useRef<{
+    activeStartedAt: number | null;
+    shotsFired: number;
+    shotsHit: number;
+    headshots: number;
+    damageDealt: number;
+    damageTaken: number;
+    crouchTimeSec: number;
+    botFellOff: boolean;
+  }>({
+    activeStartedAt: null,
+    shotsFired: 0,
+    shotsHit: 0,
+    headshots: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    crouchTimeSec: 0,
+    botFellOff: false,
+  });
 
   const keysRef = useRef<Set<string>>(new Set());
   const mouseDownRef = useRef<boolean>(false);
@@ -1918,6 +1941,31 @@ export function StandoffArena3D({
         fightersList.find((f) => f.playerId !== victimId)?.playerId ??
         fightersList[0].playerId;
       resolvedSentRef.current = true;
+
+      // Record Standoff combat telemetry in Local Mode so the Bot learns aim, dodging, and edge safety!
+      if (isLocalMode) {
+        const st = botStandoffStatsRef.current;
+        const durationMs = st.activeStartedAt
+          ? Math.max(400, Math.round(performance.now() - st.activeStartedAt))
+          : 1000;
+        const botWon = winnerId !== localRoleId;
+        recordStandoffTelemetry({
+          difficulty: botDifficulty ?? 'NORMAL',
+          isFreeForAll: fightersList.length > 2,
+          fighterCount: fightersList.length,
+          botWon,
+          reason,
+          botFellOff: st.botFellOff || (reason === 'FELL_OFF' && victimId !== localRoleId),
+          shotsFired: st.shotsFired,
+          shotsHit: st.shotsHit,
+          headshots: st.headshots,
+          damageDealt: st.damageDealt,
+          damageTaken: st.damageTaken,
+          crouchTimeSec: Number(st.crouchTimeSec.toFixed(2)),
+          duelDurationMs: durationMs,
+        });
+      }
+
       onStandoffResolve(winnerId, victimId, reason);
       return;
     }
@@ -2209,7 +2257,17 @@ export function StandoffArena3D({
     const allColliders = allBlockCollidersRef.current;
 
     // 3. Local Mode Tactical Bot AI (supports 1v1 bot AND multi-bot GunJenga FFA!)
+    // Driven by learned Standoff combat weights (aim spread, headshot bias, crouch-dodge, edge safety)
     if (isLocalMode && localPhaseRef.current === 'ACTIVE' && !resolvedSentRef.current) {
+      const sw = getActiveBotModel().standoffWeights;
+      const diffAimScale =
+        botDifficulty === 'EASY' ? 1.45 : botDifficulty === 'HARD' ? 0.82 : 1.0;
+      const diffCooldownScale =
+        botDifficulty === 'EASY' ? 1.28 : botDifficulty === 'HARD' ? 0.86 : 1.0;
+      if (botStandoffStatsRef.current.activeStartedAt === null) {
+        botStandoffStatsRef.current.activeStartedAt = now;
+      }
+
       for (const botMeta of fightersList) {
         if (botMeta.playerId === localRoleId) continue;
         const bot = fightersMapRef.current.get(botMeta.playerId);
@@ -2244,16 +2302,20 @@ export function StandoffArena3D({
 
         if (now > bot.botNextChangeAt) {
           bot.botStrafeDir = Math.random() < 0.5 ? -1 : 1;
-          bot.botNextChangeAt = now + 750 + Math.random() * 900;
-          if (Math.random() < 0.35) {
-            bot.botCrouchUntilAt = now + 700 + Math.random() * 600;
+          const baseStrafe = sw.strafeIntervalMs;
+          bot.botNextChangeAt = now + baseStrafe * (0.72 + Math.random() * 0.56);
+          if (Math.random() < sw.crouchOnHitChance * 0.72) {
+            bot.botCrouchUntilAt = now + 580 + Math.random() * 520;
           }
         }
         bot.crouching = now < bot.botCrouchUntilAt;
+        if (bot.crouching) {
+          botStandoffStatsRef.current.crouchTimeSec += dt;
+        }
 
         const rightX = Math.cos(bot.yaw);
         const rightZ = -Math.sin(bot.yaw);
-        const botSpeed = bot.crouching ? 0.72 : 1.18;
+        const botSpeed = (bot.crouching ? 0.76 : 1.24) * (0.88 + sw.aggression * 0.24);
         const botHeight = bot.crouching ? CROUCH_HEIGHT : SOLDIER_HEIGHT;
         const [candX, candZ] = resolveHorizontalAllBlockCollision(
           bot.pos.x + rightX * bot.botStrafeDir * botSpeed * dt,
@@ -2262,8 +2324,23 @@ export function StandoffArena3D({
           botHeight,
           allColliders
         );
+        // Probe both the next step AND a cliff-edge lookahead margin (sw.edgeMargin) so the bot doesn't strafe off the tower!
         const candFloor = sampleAllBlocksFloorY(candX, candZ, bot.pos.y, allColliders, 0.04, 0.24);
-        if (Number.isFinite(candFloor) && Math.abs(candFloor - bot.pos.y) < 0.26) {
+        const lookaheadX = candX + rightX * bot.botStrafeDir * sw.edgeMargin;
+        const lookaheadZ = candZ + rightZ * bot.botStrafeDir * sw.edgeMargin;
+        const edgeFloor = sampleAllBlocksFloorY(
+          lookaheadX,
+          lookaheadZ,
+          bot.pos.y,
+          allColliders,
+          0.04,
+          0.35
+        );
+        if (
+          Number.isFinite(candFloor) &&
+          Math.abs(candFloor - bot.pos.y) < 0.26 &&
+          Number.isFinite(edgeFloor)
+        ) {
           bot.pos.x = candX;
           bot.pos.z = candZ;
           bot.pos.y = candFloor;
@@ -2277,6 +2354,7 @@ export function StandoffArena3D({
 
         if (bot.pos.y <= FALL_LOSS_Y && !bot.eliminated) {
           bot.pos.y = 0;
+          botStandoffStatsRef.current.botFellOff = true;
           markFighterEliminated(botMeta.playerId, null, 'FELL_OFF', false);
           continue;
         }
@@ -2286,9 +2364,13 @@ export function StandoffArena3D({
             bot.reloading = false;
             bot.ammo = STANDOFF_MAG_SIZE;
           }
-        } else if (now - bot.lastShotAt >= 680 + Math.random() * 180) {
+        } else if (
+          now - bot.lastShotAt >=
+          sw.fireCooldownMs * diffCooldownScale * (0.85 + Math.random() * 0.32)
+        ) {
           bot.lastShotAt = now;
           bot.ammo = Math.max(0, bot.ammo - 1);
+          botStandoffStatsRef.current.shotsFired += 1;
           const botMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
           const originVec = new THREE.Vector3(bot.pos.x, botMuzzleY, bot.pos.z);
           const targetHeadY =
@@ -2297,14 +2379,22 @@ export function StandoffArena3D({
           const targetBodyMaxY =
             targetRt.pos.y +
             THREE.MathUtils.lerp(STAND_BODY_MAX_Y, CROUCH_BODY_MAX_Y, targetRt.crouchBlend);
-          const spread = myEliminatedRef.current ? 0.26 : 0.42;
+          const targetBodyMidY = (targetRt.pos.y + BODY_MIN_Y + targetBodyMaxY) * 0.5;
+          const aimForHead = Math.random() < sw.headshotBias;
+          const aimTargetY = aimForHead ? targetHeadY : targetBodyMidY + 0.04;
+          const rawSpread = horizDist * sw.aimSpreadRad * diffAimScale;
+          const spread = THREE.MathUtils.clamp(
+            myEliminatedRef.current ? rawSpread * 0.72 : rawSpread,
+            0.12,
+            0.46
+          );
           const aimVec = new THREE.Vector3(
             targetRt.pos.x - originVec.x + (Math.random() - 0.5) * spread,
-            targetHeadY - 0.08 - originVec.y + (Math.random() - 0.5) * 0.28,
+            aimTargetY - originVec.y + (Math.random() - 0.5) * (spread * 0.65),
             targetRt.pos.z - originVec.z + (Math.random() - 0.5) * spread
           ).normalize();
           const distToTarget = originVec.distanceTo(
-            new THREE.Vector3(targetRt.pos.x, targetHeadY - 0.08, targetRt.pos.z)
+            new THREE.Vector3(targetRt.pos.x, aimTargetY, targetRt.pos.z)
           );
           const blockHit = raycastAllBlocks(originVec, aimVec, allColliders, distToTarget);
           const headHit = raySphereDist(
@@ -2341,6 +2431,9 @@ export function StandoffArena3D({
           soundEngine.playStandoffShot(false);
           if (hitDist !== null) {
             const dmg = isHead ? STANDOFF_HEADSHOT_DAMAGE : STANDOFF_BODY_DAMAGE;
+            botStandoffStatsRef.current.shotsHit += 1;
+            if (isHead) botStandoffStatsRef.current.headshots += 1;
+            botStandoffStatsRef.current.damageDealt += dmg;
             targetRt.hp = Math.max(0, targetRt.hp - dmg);
             if (targetId === localRoleId) {
               damageFlashIdRef.current += 1;
@@ -2692,6 +2785,15 @@ export function StandoffArena3D({
               if (victimRt) {
                 const newHp = Math.max(0, victimRt.hp - damage);
                 victimRt.hp = newHp;
+                if (isLocalMode && bestHitTargetId !== localRoleId) {
+                  botStandoffStatsRef.current.damageTaken += damage;
+                  const sw = getActiveBotModel().standoffWeights;
+                  // Reactive crouch-dodge & strafe juke when hit!
+                  if (Math.random() < sw.crouchOnHitChance) {
+                    victimRt.botCrouchUntilAt = now + 520 + Math.random() * 420;
+                    victimRt.botStrafeDir *= -1;
+                  }
+                }
                 hitMarkerRef.current = { isHeadshot: bestIsHeadshot, id: now };
                 soundEngine.playStandoffHit(bestIsHeadshot);
                 recordDamagePopup(bestHitTargetId, damage, bestIsHeadshot, endArr);

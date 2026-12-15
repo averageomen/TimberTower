@@ -15,14 +15,17 @@ import {
   assessTowerRisk,
   BOT_NAMES,
   chooseSmartBotGunJengaReward,
+  computeDynamicRiskAppetite,
   decideBotOffTurnAbility,
   decideBotPostCommitAbility,
   decideBotPrePullAbility,
   getBotProfile,
+  pickRandomBotArchetype,
   shouldBotUseReturnReceipt,
 } from './ai/botBrain';
 import {
   AiLearningSummary,
+  BotArchetype,
   getAiLearningSummary,
   initAiLearningSystem,
   recordBotAbilityActivation,
@@ -402,6 +405,27 @@ export default function App() {
   const [botReadyToMove, setBotReadyToMove] = useState<boolean>(false);
   const [botHoveredBlockId, setBotHoveredBlockId] = useState<number | null>(null);
   const botOffTurnCheckedKeyRef = useRef<string>('');
+  const botArchetypesRef = useRef<{
+    ver: number;
+    prevMap: Record<string, BotArchetype>;
+    map: Record<string, BotArchetype>;
+  }>({ ver: 0, prevMap: {}, map: {} });
+  const getBotArchetypeForPlayer = useCallback(
+    (playerId: string | undefined): BotArchetype => {
+      if (!playerId) return 'SNIPER';
+      const store = botArchetypesRef.current;
+      if (store.ver !== matchResetVersion) {
+        store.prevMap = { ...store.map };
+        store.map = {};
+        store.ver = matchResetVersion;
+      }
+      if (!store.map[playerId]) {
+        store.map[playerId] = pickRandomBotArchetype(store.prevMap[playerId] ?? null);
+      }
+      return store.map[playerId];
+    },
+    [matchResetVersion]
+  );
   const [selfPlaySession, setSelfPlaySession] = useState<{
     speed: 1 | 2 | 3;
     targetMatches: number;
@@ -1203,12 +1227,21 @@ export default function App() {
         const hasBotInMatch = localRoomState.players.some((p) => p.isBot);
         if (localRoomState.activeBlockId === null) {
           const botObj = localRoomState.players.find((p) => p.isBot);
+          const actorArch = activePlayer?.isBot
+            ? getBotArchetypeForPlayer(activePlayer.id)
+            : undefined;
+          const actorRisk =
+            activePlayer?.isBot && actorArch
+              ? computeDynamicRiskAppetite(localRoomState, activePlayer, actorArch)
+              : undefined;
           recordPendingPullMove({
             blocks: localRoomState.blocks,
             blockId,
             actorId: activePlayer?.id,
             actorIsBot: Boolean(activePlayer?.isBot),
             difficulty: botObj?.botDifficulty ?? 'HARD',
+            archetype: actorArch,
+            riskAppetite: actorRisk,
             wantsMysteryPowerUp: Boolean(!activePlayer?.powerUp && powerUpsOn),
           });
         }
@@ -1722,12 +1755,30 @@ export default function App() {
             : localRoomState.activeBlockId !== null
               ? 'POST_COMMIT'
               : 'PRE_PULL';
+          const riskSummary = assessTowerRisk(localRoomState.blocks);
+          const targetBlk =
+            typeof blockId === 'number'
+              ? localRoomState.blocks.find((b) => b.id === blockId)
+              : undefined;
+          const oppHasPowerUp = localRoomState.players.some(
+            (p) => p.id !== actorId && !p.eliminated && Boolean(p.powerUp)
+          );
           recordBotAbilityActivation({
             actorId,
             actorIsBot: Boolean(actorPlayer?.isBot),
             powerUp,
             timing,
-            towerRisk: assessTowerRisk(localRoomState.blocks).risk,
+            towerRisk: riskSummary.risk,
+            highestLayer: riskSummary.highestLayer,
+            singleBlockLayers: riskSummary.singleBlockLayers,
+            opponentHasPowerUp: oppHasPowerUp,
+            targetZone: options?.zoneCall,
+            targetRow: options?.rowCall,
+            targetLayerRatio:
+              targetBlk && riskSummary.highestLayer > 0
+                ? targetBlk.layer / riskSummary.highestLayer
+                : undefined,
+            archetype: actorPlayer?.isBot ? getBotArchetypeForPlayer(actorId) : undefined,
           });
         }
 
@@ -4763,8 +4814,13 @@ export default function App() {
       const actor = cur.players.find((p) => p.name === notice.actorName);
       const turnPlayer = cur.players[cur.currentTurnIndex];
       const isOffTurn = Boolean(actor && turnPlayer && actor.id !== turnPlayer.id);
+      const riskSummary = assessTowerRisk(cur.blocks);
+      const actorIdResolved = actor?.id ?? turnPlayer?.id;
+      const oppHasPowerUp = cur.players.some(
+        (p) => p.id !== actorIdResolved && !p.eliminated && Boolean(p.powerUp)
+      );
       recordBotAbilityActivation({
-        actorId: actor?.id ?? turnPlayer?.id,
+        actorId: actorIdResolved,
         actorIsBot: false,
         powerUp: notice.powerUp,
         timing: isOffTurn
@@ -4772,7 +4828,12 @@ export default function App() {
           : prev.activeBlockId !== null
             ? 'POST_COMMIT'
             : 'PRE_PULL',
-        towerRisk: assessTowerRisk(cur.blocks).risk,
+        towerRisk: riskSummary.risk,
+        highestLayer: riskSummary.highestLayer,
+        singleBlockLayers: riskSummary.singleBlockLayers,
+        opponentHasPowerUp: oppHasPowerUp,
+        targetZone: cur.activeTurnZoneCall ?? undefined,
+        targetRow: cur.activeTurnRowCall ?? undefined,
       });
     }
 
@@ -4868,7 +4929,9 @@ export default function App() {
         latest.activeBlockId === null &&
         latestBot.powerUp
       ) {
-        const decision = decideBotPrePullAbility(latest, diff);
+        const botArch = getBotArchetypeForPlayer(latestBot.id);
+        const botRiskAppetite = computeDynamicRiskAppetite(latest, latestBot, botArch);
+        const decision = decideBotPrePullAbility(latest, diff, botArch, botRiskAppetite);
         if (decision) {
           handleApplyPowerUpRef.current(decision.blockId, {
             actorPlayerId: latestBot.id,
@@ -5046,6 +5109,16 @@ export default function App() {
             isLocalMode={mode === 'LOCAL'}
             isBotTurn={isBotTurn}
             botDifficulty={activeBotPlayer?.botDifficulty ?? 'NORMAL'}
+            botArchetype={getBotArchetypeForPlayer(activeBotPlayer?.id)}
+            botRiskAppetite={
+              activeBotPlayer && activeRoomState
+                ? computeDynamicRiskAppetite(
+                    activeRoomState,
+                    activeBotPlayer,
+                    getBotArchetypeForPlayer(activeBotPlayer.id)
+                  )
+                : 0.45
+            }
             botReadyToMove={botReadyToMove}
             botWantsMysteryPowerUp={Boolean(
               activeBotPlayer &&
