@@ -1652,10 +1652,20 @@ function TowerPhysicsContent({
         layerPenalty: number;
       }> = [];
 
-      // 1. All valid top slots in the current top layer (prefer center slot 1 first)
+      // 1. Scan the top several layers (up to 3 layers below the highest occupied block)
+      //    so if 1-2 blocks were stacked early onto a partial layer, we STILL find all open,
+      //    sky-visible space on the lower incomplete layer(s) instead of stacking only on the highest block!
       const orderedSlots = [...validTopSlots].sort(
         (a, b) => Math.abs(a.slot - 1) - Math.abs(b.slot - 1)
       );
+      const topOccupiedLayer = Math.max(
+        0,
+        Math.round(maxTopSurfaceY / BLOCK_HEIGHT) - 1
+      );
+      const baseLayer = orderedSlots[0]?.layer ?? topOccupiedLayer + 1;
+      const scanMinLayer = Math.max(0, topOccupiedLayer - 3);
+      const scanMaxLayer = Math.max(baseLayer + 1, topOccupiedLayer + 1);
+
       for (const s of orderedSlots) {
         const q = new THREE.Quaternion(
           s.quaternion[0],
@@ -1674,29 +1684,44 @@ function TowerPhysicsContent({
         });
       }
 
-      // 2. Also add next layer up (rotated 90° and centered) in case the top partial layer is shifted/missing support
-      // Strongly penalize skipping open slots on the current incomplete top layer so bots complete 3-block rows cleanly
-      const hasOpenCurrentLayerSlots = orderedSlots.length > 0;
-      const nextLayerGridPenalty = hasOpenCurrentLayerSlots ? 5.5 : 0.9;
-      const baseLayer = orderedSlots[0]?.layer ?? Math.round(maxTopSurfaceY / BLOCK_HEIGHT);
-      const nextLayer = baseLayer + 1;
-      const nextLayerY = BLOCK_HEIGHT / 2 + nextLayer * BLOCK_HEIGHT;
-      const nextQ = buildPlacementQuaternion(nextLayer % 2, false);
-      for (const slot of [1, 0, 2]) {
-        const offset = (slot - 1) * (BLOCK_WIDTH + 0.02);
-        const isOdd = nextLayer % 2 === 1;
-        rawCandidates.push({
-          layer: nextLayer,
-          slot,
-          x: isOdd ? 0 : offset,
-          z: isOdd ? offset : 0,
-          baseY: nextLayerY,
-          quat: nextQ,
-          layerPenalty: nextLayerGridPenalty,
-        });
+      for (let L = scanMinLayer; L <= scanMaxLayer; L++) {
+        const layerY = BLOCK_HEIGHT / 2 + L * BLOCK_HEIGHT;
+        const stdQ = buildPlacementQuaternion(L % 2, false);
+        const isOdd = L % 2 === 1;
+        for (const slot of [1, 0, 2]) {
+          const offset = (slot - 1) * (BLOCK_WIDTH + 0.02);
+          rawCandidates.push({
+            layer: L,
+            slot,
+            x: isOdd ? 0 : offset,
+            z: isOdd ? offset : 0,
+            baseY: layerY,
+            quat: stdQ,
+            layerPenalty: 0,
+          });
+        }
+        // Also probe perpendicular orientation on partial layers in case a crooked/off-grid brick left room
+        if (L <= topOccupiedLayer) {
+          const altQ = buildPlacementQuaternion((L + 1) % 2, false);
+          const altOdd = (L + 1) % 2 === 1;
+          for (const slot of [1, 0, 2]) {
+            const offset = (slot - 1) * (BLOCK_WIDTH + 0.02);
+            rawCandidates.push({
+              layer: L,
+              slot,
+              x: altOdd ? 0 : offset,
+              z: altOdd ? offset : 0,
+              baseY: layerY,
+              quat: altQ,
+              layerPenalty: 0.85,
+            });
+          }
+        }
       }
 
-      // 3. Also add a live-centroid spot on the highest supporting surface (both orientations)
+      // 2. Fallback: live-centroid spot on the highest supporting surface (only used if no lower open space exists)
+      const nextLayer = topOccupiedLayer + 1;
+      const nextQ = buildPlacementQuaternion(nextLayer % 2, false);
       const topSupportBoxes = liveBoxes.filter(
         (b) => b.y + b.hy >= maxTopSurfaceY - BLOCK_HEIGHT * 1.15
       );
@@ -1712,7 +1737,7 @@ function TowerPhysicsContent({
           z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
           baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
           quat: nextQ,
-          layerPenalty: hasOpenCurrentLayerSlots ? 5.8 : 0.45,
+          layerPenalty: 2.5,
         });
         rawCandidates.push({
           layer: nextLayer,
@@ -1721,7 +1746,7 @@ function TowerPhysicsContent({
           z: THREE.MathUtils.clamp(avgZ, -2.1, 2.1),
           baseY: maxTopSurfaceY + BLOCK_HEIGHT / 2,
           quat: buildPlacementQuaternion((nextLayer + 1) % 2, false),
-          layerPenalty: hasOpenCurrentLayerSlots ? 6.1 : 0.65,
+          layerPenalty: 3.1,
         });
       }
 
@@ -1799,18 +1824,25 @@ function TowerPhysicsContent({
 
         if (supportArea < 0.75) continue;
 
-        // Ensure zero same-layer collision overlap
+        // Ensure zero same-layer collision overlap AND open sky above (no overhanging block blocking vertical drop)
         let collidesSameLayer = false;
+        let blockedFromAbove = false;
         for (const b of liveBoxes) {
-          if (Math.abs(b.y - resolved.y) > BLOCK_HEIGHT * 0.55) continue;
           const ox = ext.hx + b.hx - Math.abs(resolved.x - b.x);
           const oz = ext.hz + b.hz - Math.abs(resolved.z - b.z);
-          if (ox > 0.02 && oz > 0.02) {
-            collidesSameLayer = true;
-            break;
+          if (Math.abs(b.y - resolved.y) <= BLOCK_HEIGHT * 0.55) {
+            if (ox > 0.02 && oz > 0.02) {
+              collidesSameLayer = true;
+              break;
+            }
+          } else if (b.y > resolved.y + BLOCK_HEIGHT * 0.45) {
+            if (ox > -0.06 && oz > -0.06) {
+              blockedFromAbove = true;
+              break;
+            }
           }
         }
-        if (collidesSameLayer) continue;
+        if (collidesSameLayer || blockedFromAbove) continue;
 
         const supCx = weightedX / supportArea;
         const supCz = weightedZ / supportArea;
@@ -1851,6 +1883,19 @@ function TowerPhysicsContent({
       if (scored.length === 0 && fallbackCantilevered.length > 0) {
         fallbackCantilevered.sort((a, b) => a.balanceErr - b.balanceErr);
         scored.push(fallbackCantilevered[0]);
+      }
+
+      // Strongly prefer filling open, well-supported space on the LOWEST open top layer
+      // rather than stacking even higher onto a single protruding pinnacle block!
+      if (scored.length > 1) {
+        const solidScored = scored.filter((e) => e.supportArea >= 1.8);
+        const refPool = solidScored.length > 0 ? solidScored : scored;
+        const lowestOpenLayer = Math.min(...refPool.map((e) => e.layer));
+        for (const e of scored) {
+          if (e.layer > lowestOpenLayer) {
+            e.score -= (e.layer - lowestOpenLayer) * 14.0;
+          }
+        }
       }
 
       scored.sort((a, b) => b.score - a.score);
@@ -3562,13 +3607,16 @@ function TowerPhysicsContent({
           const cands = buildBlinkCandidates(bid);
           if (cands.length === 0) return null;
 
-          // Re-rank top candidates preserving buildBlinkCandidates' rank order (layerPenalty & support)
-          // while heavily penalizing suicidal 1-brick pinnacles (supCnt <= 1) and tipping CoM!
-          const evaluated = cands.slice(0, 8).map((c, idx) => {
+          // Re-rank top candidates preserving buildBlinkCandidates' rank order (lowest open layer & support)
+          // while heavily penalizing suicidal 1-brick pinnacles (supCnt <= 1), skipping open lower space, and tipping CoM!
+          const topSlice = cands.slice(0, 12);
+          const minCandLayer = Math.min(...topSlice.map((c) => c.layer));
+          const evaluated = topSlice.map((c, idx) => {
             const conseq = evaluatePlacementConsequence(bid, c.pos, c.quat, false);
             const supCnt = c.supportCount ?? 1;
             const pinnaclePenalty = supCnt <= 1 ? 22 : 0;
-            const rankPrior = (8 - idx) * 2.5;
+            const heightSkipPenalty = Math.max(0, c.layer - minCandLayer) * 18;
+            const rankPrior = (12 - idx) * 2.0;
             return {
               cand: c,
               conseq,
@@ -3578,6 +3626,7 @@ function TowerPhysicsContent({
                 supCnt * 3.5 -
                 (c.balanceErr ?? 0) * 8 -
                 pinnaclePenalty -
+                heightSkipPenalty -
                 conseq.tipRisk * 18 -
                 (conseq.collides ? 140 : 0),
             };
@@ -3585,7 +3634,11 @@ function TowerPhysicsContent({
           evaluated.sort((a, b) => b.netScore - a.netScore);
 
           const safeEvaluated = evaluated.filter((e) => !e.conseq.collides);
-          const pool = safeEvaluated.length > 0 ? safeEvaluated : evaluated;
+          const basePool = safeEvaluated.length > 0 ? safeEvaluated : evaluated;
+          // Keep random spread on the same lowest open layer so the bot never randomly jumps up onto a pinnacle
+          const bestLayer = basePool[0]?.cand.layer ?? minCandLayer;
+          const sameLayerPool = basePool.filter((e) => e.cand.layer <= bestLayer);
+          const pool = sameLayerPool.length > 0 ? sameLayerPool : basePool;
           const spread = Math.min(profile.placeChoiceSpread, pool.length);
           const pickedEntry = pool[Math.floor(Math.random() * spread)] ?? pool[0];
           const base = pickedEntry.cand;
@@ -4129,8 +4182,8 @@ function TowerPhysicsContent({
               const topSlot = validTopSlots[0] ?? null;
               const baseSlotY =
                 bSession.chosenPlace?.pos[1] ?? topSlot?.position[1] ?? 9.25;
-              // Stage 1: Lift well ABOVE the top layer bricks (bottom clears baseSlotY + BLOCK_HEIGHT)
-              const liftClearY = baseSlotY + BLOCK_HEIGHT + 0.55;
+              // Stage 1: Lift well ABOVE the tallest brick on the tower (not just baseSlotY!) so we never clip taller blocks when gliding to a lower open slot
+              const liftClearY = Math.max(baseSlotY, towerTopY) + BLOCK_HEIGHT + 0.55;
 
               if (!bSession.hasClearedTop && cur.y >= liftClearY - 0.14) {
                 bSession.hasClearedTop = true;
@@ -4166,7 +4219,8 @@ function TowerPhysicsContent({
                 const clearanceHalfH = chosen.isFlippedOnSide
                   ? BLOCK_WIDTH * 0.5 + 0.25
                   : BLOCK_HEIGHT;
-                const highGlideY = chosen.pos[1] + clearanceHalfH + 0.42;
+                const glideRefY = Math.max(chosen.pos[1], towerTopY);
+                const highGlideY = glideRefY + clearanceHalfH + 0.45;
                 const lowerTargetY = chosen.pos[1] + 0.05;
 
                 // Stage 2: Glide horizontally HIGH above existing top-layer bricks so we never sweep/bulldoze them!
@@ -4179,7 +4233,7 @@ function TowerPhysicsContent({
                     chosen.quat,
                     isUrgent ? 17 : 13
                   );
-                  if (horizErr < 0.095 && cur.y >= chosen.pos[1] + clearanceHalfH + 0.15) {
+                  if (horizErr < 0.095 && cur.y >= glideRefY + clearanceHalfH + 0.15) {
                     bSession.alignedOverSlot = true;
                     bSession.alignedSinceMs = null;
                   }
@@ -5133,11 +5187,20 @@ function TowerPhysicsContent({
       }
 
       // Apply aggregated per-block Baby Oil slip: real downhill sliding on tilted oiled blocks
-      // and viscous kinetic oil glide (blocks visibly slow down and settle on flat Baby Oil).
+      // and viscous kinetic oil glide. During extended SETTLING (>2.2s), smoothly taper artificial
+      // energy injection to 0 so Baby Oil can never drive an infinite back-and-forth tower swing!
       if (oilContactsByOther.size > 0) {
         const oilDt = Math.min(delta, 1 / 30);
+        const settlingOilElapsed =
+          status === 'SETTLING' ? Math.max(0, performance.now() - settlingEnteredAtRef.current) : 0;
+        const oilEnergyScale =
+          status === 'SETTLING'
+            ? THREE.MathUtils.clamp(1 - Math.max(0, settlingOilElapsed - 2200) / 2500, 0, 1)
+            : 1;
+
         for (const [otherId, contact] of oilContactsByOther) {
           try {
+            if (oilEnergyScale <= 0.01) continue;
             const ov = contact.body.linvel();
             let nvx = ov.x;
             let nvz = ov.z;
@@ -5149,13 +5212,13 @@ function TowerPhysicsContent({
             const muRapier = contact.hasPartialZone ? 0.65 : 0.465;
             let changed = false;
 
-            // 1. Real downhill gravity slide whenever the oiled surface underneath is visibly tilted (> ~1.7°)
-            if (slopeMag > 0.03) {
+            // 1. Real downhill gravity slide whenever the oiled surface underneath is visibly tilted (> ~2.75°)
+            if (slopeMag > 0.048) {
               const dirX = avgNx / slopeMag;
               const dirZ = avgNz / slopeMag;
-              const ramp = THREE.MathUtils.clamp((slopeMag - 0.03) / 0.03, 0, 1);
+              const ramp = THREE.MathUtils.clamp((slopeMag - 0.048) / 0.035, 0, 1);
               const downhillDv =
-                (muRapier * 9.81 * 0.8 * ramp + 9.81 * slopeMag * 1.15) * oilDt;
+                (muRapier * 9.81 * 0.78 * ramp + 9.81 * slopeMag * 1.1) * oilDt * oilEnergyScale;
               nvx += dirX * downhillDv;
               nvz += dirZ * downhillDv;
               changed = true;
@@ -5163,8 +5226,9 @@ function TowerPhysicsContent({
 
             // 2. Viscous kinetic oil glide: counteract ~52% of wood-on-oil friction while moving so blocks
             // glide noticeably farther than dry wood, yet still have real oil friction to slow down & stop.
-            if (speed > 0.12 && speed < 2.0) {
-              const glideDv = Math.min(speed * 0.28, muRapier * 9.81 * 0.52 * oilDt);
+            if (speed > 0.14 && speed < 2.0) {
+              const glideDv =
+                Math.min(speed * 0.25, muRapier * 9.81 * 0.5 * oilDt) * oilEnergyScale;
               nvx += (ov.x / speed) * glideDv;
               nvz += (ov.z / speed) * glideDv;
               changed = true;
@@ -5259,20 +5323,43 @@ function TowerPhysicsContent({
       onSettlingStabilityChange
     ) {
       const nowMs = performance.now();
-      if (nowMs - settlingEnteredAtRef.current >= 220) {
+      const settlingElapsedMs = nowMs - settlingEnteredAtRef.current;
+      if (settlingElapsedMs >= 220) {
         let maxLin = 0;
         let maxAng = 0;
+        let anyFallingFast = false;
         const shouldSampleDisp =
           settlingSampleAtRef.current === 0 || nowMs - settlingSampleAtRef.current >= 180;
         let maxDisp = 0;
+
+        // Progressive anti-oscillation damping after 4.2s of SETTLING so a slightly rocking/oiled
+        // tower smoothly comes to rest instead of swinging back and forth infinitely!
+        const applySwingDamping = settlingElapsedMs >= 4200;
+        const swingDampFactor = settlingElapsedMs >= 6500 ? 0.86 : 0.93;
 
         for (const block of blocks) {
           if (block.isRemoved || karateFlickRemovedIdsRef.current.has(block.id)) continue;
           const b = getLiveBody(block.id);
           if (!b) continue;
           try {
-            const v = b.linvel();
-            const w = b.angvel();
+            let v = b.linvel();
+            let w = b.angvel();
+            const linRaw = Math.hypot(v.x, v.y, v.z);
+            const angRaw = Math.hypot(w.x, w.y, w.z);
+            if (v.y < -1.4 || linRaw > 1.8) {
+              anyFallingFast = true;
+            } else if (applySwingDamping && linRaw < 1.3 && angRaw < 1.6 && linRaw + angRaw > 0.02) {
+              b.setLinvel(
+                { x: v.x * swingDampFactor, y: v.y * swingDampFactor, z: v.z * swingDampFactor },
+                true
+              );
+              b.setAngvel(
+                { x: w.x * swingDampFactor, y: w.y * swingDampFactor, z: w.z * swingDampFactor },
+                true
+              );
+              v = { x: v.x * swingDampFactor, y: v.y * swingDampFactor, z: v.z * swingDampFactor };
+              w = { x: w.x * swingDampFactor, y: w.y * swingDampFactor, z: w.z * swingDampFactor };
+            }
             const lin = discoFeverActive
               ? Math.hypot(v.x, v.z)
               : Math.hypot(v.x, v.y, v.z);
@@ -5357,10 +5444,12 @@ function TowerPhysicsContent({
           const readyByVelocity =
             settlingStillSinceRef.current !== null &&
             nowMs - settlingStillSinceRef.current >= 220;
+          const forceSettleAfterLongSway =
+            settlingElapsedMs >= 7800 && !anyFallingFast && maxLin < 0.75;
           const minToggleWait = settlingPausedRef.current ? 260 : 450;
 
           if (
-            (readyByVelocity || isDisplacementStill) &&
+            (readyByVelocity || isDisplacementStill || forceSettleAfterLongSway) &&
             nowMs - settlingLastToggleAtRef.current >= minToggleWait
           ) {
             settlingPausedRef.current = false;
