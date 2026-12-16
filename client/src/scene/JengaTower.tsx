@@ -858,6 +858,7 @@ function TowerPhysicsContent({
     committed: boolean;
     hasClearedTop: boolean;
     alignedOverSlot?: boolean;
+    returnReceiptSent?: boolean;
     stagePoint: THREE.Vector3;
     chosenPlace: {
       layer: number;
@@ -869,7 +870,7 @@ function TowerPhysicsContent({
       balanceErr?: number;
       isFlippedOnSide?: boolean;
     } | null;
-    probeBaseline: Array<{ id: number; x: number; z: number }>;
+    probeBaseline: Array<{ id: number; x: number; z: number; isDirect?: boolean }>;
   } | null>(null);
   const botTriedIdsRef = useRef<Set<number>>(new Set());
   const botProbesUsedRef = useRef<number>(0);
@@ -4143,17 +4144,22 @@ function TowerPhysicsContent({
 
             if (chosenPull) {
               const { targetId, targetBlock, blockPos, pullAxis, pullSign, stageDist } = chosenPull;
-              const probeBaseline: Array<{ id: number; x: number; z: number }> = [];
+              const probeBaseline: Array<{ id: number; x: number; z: number; isDirect: boolean }> = [];
+              const maxTowerLayer = blocks.reduce(
+                (acc, b) => (!b.isRemoved && b.layer > acc ? b.layer : acc),
+                0
+              );
               for (const ob of blocks) {
                 if (ob.isRemoved || ob.id === targetId) continue;
-                if (ob.layer < targetBlock.layer + 1 || ob.layer > targetBlock.layer + 3) {
-                  continue;
-                }
+                const isDirect =
+                  ob.layer >= targetBlock.layer + 1 && ob.layer <= targetBlock.layer + 3;
+                const isTopCrown = ob.layer >= Math.max(targetBlock.layer + 1, maxTowerLayer - 1);
+                if (!isDirect && !isTopCrown) continue;
                 const obBody = getLiveBody(ob.id);
                 if (!obBody) continue;
                 try {
                   const ot = obBody.translation();
-                  probeBaseline.push({ id: ob.id, x: ot.x, z: ot.z });
+                  probeBaseline.push({ id: ob.id, x: ot.x, z: ot.z, isDirect });
                 } catch {
                   // Ignore
                 }
@@ -4210,14 +4216,23 @@ function TowerPhysicsContent({
             }
           } else if (bSession.phase === 'PULLING') {
             body.wakeUp();
+            const cur = body.translation();
+            const curVec = new THREE.Vector3(cur.x, cur.y, cur.z);
+            const pulledDistPre = curVec.distanceTo(bSession.startBlockPos);
             const pullElapsedMs = nowMs - bSession.pullStartedMs;
-            const speedBoost =
-              Boolean(thisAintMine || burningBlockId !== null || speedrunUrgent)
-                ? 2.6 * Math.max(1, speedMult * 0.75)
+            const isBurningOrUrgent = Boolean(
+              thisAintMine || burningBlockId !== null || speedrunUrgent
+            );
+            // Human-like gentle initial probe: feel for pinched resistance slowly (< 0.35u) before
+            // committing so we NEVER bulldoze past the commit threshold on a load-bearing block!
+            const speedBoost = isBurningOrUrgent
+              ? 2.6 * Math.max(1, speedMult * 0.75)
+              : !bSession.committed && pulledDistPre < 0.34
+                ? 0.52
                 : speedMult > 1
                   ? speedMult * 1.35
                   : pullElapsedMs > 3200
-                    ? 1.65
+                    ? 1.35
                     : 1.0;
             const effectivePullSpeed = profile.pullSpeed * speedBoost;
             bSession.pullDistTarget = Math.min(
@@ -4231,13 +4246,40 @@ function TowerPhysicsContent({
                 bSession.pullAxis,
                 bSession.pullSign * bSession.pullDistTarget
               );
-            const cur = body.translation();
-            const curVec = new THREE.Vector3(cur.x, cur.y, cur.z);
             const posErr = targetPos.clone().sub(curVec);
 
-            const maxPullVel = pullElapsedMs > 3500 ? 5.6 : 4.2;
+            // Check live upper-tower drag even after commit so we can feather speed & micro-wiggle free
+            let liveDirectDrag = 0;
+            let liveTopSway = 0;
+            if (pulledDistPre > 0.04) {
+              for (const base of bSession.probeBaseline) {
+                const obBody = getLiveBody(base.id);
+                if (!obBody) continue;
+                try {
+                  const ot = obBody.translation();
+                  const ddx = ot.x - base.x;
+                  const ddz = ot.z - base.z;
+                  const shift = Math.hypot(ddx, ddz);
+                  const dragAlong =
+                    (ddx * bSession.pullAxis.x + ddz * bSession.pullAxis.z) * bSession.pullSign;
+                  if (base.isDirect && dragAlong > liveDirectDrag) liveDirectDrag = dragAlong;
+                  if (shift > liveTopSway) liveTopSway = shift;
+                } catch {
+                  // Ignore
+                }
+              }
+            }
+
+            const maxPullVel =
+              !bSession.committed && !isBurningOrUrgent
+                ? 1.55
+                : bSession.committed && liveDirectDrag > 0.14 && !isBurningOrUrgent
+                  ? 1.9 // Feather pull speed if upper bricks are dragging instead of bulldozing!
+                  : pullElapsedMs > 3500
+                    ? 4.6
+                    : 3.8;
             const axisVel = THREE.MathUtils.clamp(
-              posErr.dot(bSession.pullAxis) * 11,
+              posErr.dot(bSession.pullAxis) * 10,
               -maxPullVel,
               maxPullVel
             );
@@ -4246,9 +4288,12 @@ function TowerPhysicsContent({
               .addScaledVector(bSession.pullAxis, -posErr.dot(bSession.pullAxis));
 
             const elapsed = state.clock.elapsedTime;
-            const trX = Math.sin(elapsed * 26.3) * 0.012;
-            const trY = Math.cos(elapsed * 31.7) * 0.008;
-            const trZ = Math.cos(elapsed * 24.1) * 0.012;
+            // Subtle human micro-wiggle perpendicular to pull axis when easing a tight committed brick free
+            const wiggleAmp =
+              bSession.committed && liveDirectDrag > 0.1 ? 0.028 : 0.011;
+            const trX = Math.sin(elapsed * 26.3) * wiggleAmp;
+            const trY = Math.cos(elapsed * 31.7) * 0.006;
+            const trZ = Math.cos(elapsed * 24.1) * wiggleAmp;
 
             const vx = bSession.pullAxis.x * axisVel + lateralErr.x * 6.5 + trX * 5.0;
             const vz = bSession.pullAxis.z * axisVel + lateralErr.z * 6.5 + trZ * 5.0;
@@ -4271,48 +4316,27 @@ function TowerPhysicsContent({
               getBlockSoundMaterial(bBlock)
             );
 
-            const pulledDist = curVec.distanceTo(bSession.startBlockPos);
+            const pulledDist = pulledDistPre;
 
-            // Smart pre-commit load-bearing & friction probe:
-            // - Disabled during urgent timers (Burning Hand / Speedrun Wager / This Ain't Mine) so bot never burns out!
-            // - Ignores tiny harmless wood rubs (especially on '?' mystery blocks so bots don't abandon power-ups!)
-            // - Immediately aborts if upper blocks are being DRAGGED along the pull axis (load-bearing block!)
-            const isBurningOrUrgent = Boolean(
-              thisAintMine || burningBlockId !== null || speedrunUrgent
-            );
+            // Smart pre-commit load-bearing & friction probe (modeled directly on human technique!):
+            // - Never stop checking for severe load-bearing drag (up to 6 probes!) so the bot NEVER
+            //   blindly commits to a pinched block that drags 20+ upper blocks with it!
+            // - Watches BOTH direct layers (L+1..L+3) AND top-crown lever-arm sway!
             const canNormalProbe = !isBurningOrUrgent && botProbesUsedRef.current < profile.maxProbes;
             const canEmergencyDragAbort =
-              !isBurningOrUrgent && botProbesUsedRef.current < profile.maxProbes + 1;
-            if (!bSession.committed && pulledDist < 0.32 && canEmergencyDragAbort) {
-              let maxUpperShift = 0;
-              let maxDragAlongPull = 0;
-              if (profile.probeTolerance > 0 && pulledDist > 0.05) {
-                for (const base of bSession.probeBaseline) {
-                  const obBody = getLiveBody(base.id);
-                  if (!obBody) continue;
-                  try {
-                    const ot = obBody.translation();
-                    const ddx = ot.x - base.x;
-                    const ddz = ot.z - base.z;
-                    const shift = Math.hypot(ddx, ddz);
-                    if (shift > maxUpperShift) maxUpperShift = shift;
-                    // Projection along pull direction: detects upper bricks literally riding/dragging with this block!
-                    const dragAlong =
-                      (ddx * bSession.pullAxis.x + ddz * bSession.pullAxis.z) * bSession.pullSign;
-                    if (dragAlong > maxDragAlongPull) maxDragAlongPull = dragAlong;
-                  } catch {
-                    // Ignore
-                  }
-                }
-              }
+              !isBurningOrUrgent && botProbesUsedRef.current < 6;
+            if (!bSession.committed && pulledDist < 0.34 && canEmergencyDragAbort) {
+              const maxUpperShift = liveTopSway;
+              const maxDragAlongPull = liveDirectDrag;
               // Give '?' mystery blocks slightly higher micro-rub tolerance so the bot doesn't abort safe power-ups
               const effTolerance = bBlock.hasMysteryPowerUp
-                ? profile.probeTolerance * 1.35
+                ? profile.probeTolerance * 1.3
                 : profile.probeTolerance;
-              const tooTight = canNormalProbe && pullElapsedMs > 680 && pulledDist < 0.13;
+              const tooTight = canNormalProbe && pullElapsedMs > 780 && pulledDist < 0.12;
               const upperShifted =
                 canNormalProbe && effTolerance > 0 && maxUpperShift > effTolerance;
-              const severeLoadDrag = maxDragAlongPull > 0.068;
+              const severeLoadDrag =
+                maxDragAlongPull > 0.042 || maxUpperShift > 0.11;
 
               if (tooTight || upperShifted || severeLoadDrag) {
                 // Nudge the aborted block gently back toward its resting slot so we don't leave the tower crooked
@@ -4341,12 +4365,35 @@ function TowerPhysicsContent({
                 onGrabBlock(bSession.blockId, true);
               }
 
-              if (bSession.committed && pullElapsedMs >= 2600) {
+              if (bSession.committed && pullElapsedMs >= 2600 && !bSession.returnReceiptSent) {
+                bSession.returnReceiptSent = true;
                 onBotStuckCommitted?.(bSession.blockId, pullElapsedMs);
               }
 
               const axisDist = cur.x * bSession.pullAxis.x + cur.z * bSession.pullAxis.z;
-              if (Math.abs(axisDist) > 5.35) {
+              // Before lifting into PLACING, verify no upper block is still riding on top of our brick!
+              let hasBlockRidingOnTop = false;
+              if (Math.abs(axisDist) > 5.35 && Math.abs(axisDist) < 7.2) {
+                for (const ob of blocks) {
+                  if (ob.isRemoved || ob.id === bSession.blockId) continue;
+                  const obBody = getLiveBody(ob.id);
+                  if (!obBody) continue;
+                  try {
+                    const ot = obBody.translation();
+                    if (
+                      ot.y > cur.y + BLOCK_HEIGHT * 0.3 &&
+                      ot.y < cur.y + BLOCK_HEIGHT * 2.2 &&
+                      Math.hypot(ot.x - cur.x, ot.z - cur.z) < 2.2
+                    ) {
+                      hasBlockRidingOnTop = true;
+                      break;
+                    }
+                  } catch {
+                    // Ignore
+                  }
+                }
+              }
+              if (Math.abs(axisDist) > 5.35 && !hasBlockRidingOnTop) {
                 soundEngine.stopSlide();
                 if (easyExtractActive) {
                   setEasyExtractClearedLocally(true);
