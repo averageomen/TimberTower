@@ -36,6 +36,8 @@ export interface ReplaySampleInput {
   zoneCall?: ZoneCallTarget | null;
   rowCall?: number | null;
   winnerName?: string | null;
+  lastEliminatedName?: string | null;
+  lastEliminatedAt?: number | null;
   blocks: BlockState[];
   liveBlockTransforms?: Map<number, LiveReplayBlockTransform> | null;
   standoffSnap?: ReplayStandoffSnap | null;
@@ -52,6 +54,7 @@ class MatchReplayRecorder {
   private lastSampleAt = 0;
   private lastTurnIdx = -1;
   private lastAbilityNoticeId: number | null = null;
+  private lastEliminatedAt: number | null = null;
   private inStandoff = false;
   private hadStandoff = false;
   private peakLayers = 18;
@@ -87,6 +90,7 @@ class MatchReplayRecorder {
     this.lastSampleAt = 0;
     this.lastTurnIdx = -1;
     this.lastAbilityNoticeId = null;
+    this.lastEliminatedAt = null;
     this.inStandoff = false;
     this.hadStandoff = false;
     this.peakLayers = 18;
@@ -95,7 +99,7 @@ class MatchReplayRecorder {
 
   public sample(input: ReplaySampleInput): void {
     if (!this.active || this.saved) return;
-    if (this.frames.length >= 6500) return;
+    if (this.frames.length >= 12000) return;
 
     const now = Date.now();
     const minIntervalMs = input.standoffSnap ? 62 : 100;
@@ -153,6 +157,18 @@ class MatchReplayRecorder {
       });
     } else if (!input.standoffSnap && this.inStandoff) {
       this.inStandoff = false;
+    }
+    if (
+      input.lastEliminatedAt &&
+      input.lastEliminatedAt !== this.lastEliminatedAt &&
+      input.lastEliminatedName
+    ) {
+      this.lastEliminatedAt = input.lastEliminatedAt;
+      this.events.push({
+        t,
+        kind: 'COLLAPSE',
+        label: `Eliminated: ${input.lastEliminatedName}`,
+      });
     }
 
     const liveMap = input.liveBlockTransforms;

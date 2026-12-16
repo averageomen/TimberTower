@@ -208,9 +208,13 @@ export function rankBotPullCandidates(
       scoreBlockSafety(list, b, wantsMysteryPowerUp) +
       (Math.random() - 0.5) * Math.max(profile.judgmentNoise, varietyNoise);
 
-    // Avoid pulling from the wobbly top-2 crown directly beneath the partial top layer unless forced!
-    if (b.layer >= highestLayer - 2 && highestLayer >= 8) {
-      score -= 18;
+    // Strongly avoid pulling from the wobbly top crown (1-3 layers below highestLayer) where
+    // lightly-loaded / loose top bricks rest on top and get dragged/flung off by sliding friction!
+    const distFromTop = highestLayer - b.layer;
+    if (highestLayer >= 6) {
+      if (distFromTop <= 2) score -= 135;
+      else if (distFromTop === 3 && highestLayer >= 8) score -= 55;
+      else if (distFromTop === 4 && highestLayer >= 10) score -= 18;
     }
 
     // Archetype & calculated risk-taking adjustments (mid-tower 0.25..0.78 has 90%+ survival!)
@@ -241,21 +245,28 @@ export function rankBotPullCandidates(
     }
 
     // Structural load-bearing check: avoid pulling blocks that directly support thin/fragile upper layers
-    // or sit immediately above a single-pillar pivot (which drags resting bricks off the tower!)
+    // or loose top bricks (which get dragged/flung off the tower by friction!)
     const aboveLayer = list.filter((o) => !o.isRemoved && o.layer === b.layer + 1);
+    const above2Layer = list.filter((o) => !o.isRemoved && o.layer === b.layer + 2);
     const belowLayer =
       b.layer > 0 ? list.filter((o) => !o.isRemoved && o.layer === b.layer - 1) : [];
     const supportsFragileUpper = aboveLayer.length === 1;
     if (supportsFragileUpper) {
-      // Single pillar resting directly on this row -> pulling here often drags or tips the whole upper stack
-      score -= b.slot === 1 ? 85 : 42;
+      // Single loose pillar resting directly on this row -> pulling here drags or flings the upper brick
+      score -= b.slot === 1 ? 140 : 95;
     } else if (aboveLayer.length === 2 && !aboveLayer.some((o) => o.slot === 1)) {
       // Two outer bricks resting on this row without center support -> risky friction & torque
-      score -= 34;
+      score -= 52;
+    } else if (aboveLayer.length === 2 && distFromTop <= 4) {
+      // Two lightly-loaded bricks near the top -> easily dragged off when pulling underneath
+      score -= 65;
+    }
+    if (above2Layer.length === 1) {
+      score -= 45;
     }
     if (b.layer > 0 && belowLayer.length === 1) {
       // Directly above a 1-block fulcrum -> pulling here twists the pivot!
-      score -= 48;
+      score -= 68;
     }
 
     // Active Power-Up Hunter: when a '?' mystery block sits on a structurally safe, non-load-bearing row,
@@ -263,6 +274,7 @@ export function rankBotPullCandidates(
     if (b.hasMysteryPowerUp) {
       const isStructurallySafeRow =
         !supportsFragileUpper &&
+        (highestLayer < 6 || distFromTop >= 3) &&
         (inLayer.length >= 3 ||
           (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1));
       if (isStructurallySafeRow) {

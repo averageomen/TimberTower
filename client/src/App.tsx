@@ -5315,6 +5315,8 @@ export default function App() {
   };
 
   // Start / finish local match replay recording automatically
+  // Note: Do NOT key on matchResetVersion — Elimination Tower increments matchResetVersion on
+  // each mid-match elimination round, and we want ONE continuous replay of the entire match!
   useEffect(() => {
     if (selfPlaySession || activeReplay || !activeRoomState) {
       if (selfPlaySession && replayRecorder.isRecording()) {
@@ -5324,7 +5326,12 @@ export default function App() {
       return;
     }
 
-    const sessionKey = `${mode}:${activeRoomState.roomId}:${matchResetVersion}`;
+    if (activeRoomState.status === 'WAITING') {
+      replaySessionKeyRef.current = null;
+      return;
+    }
+
+    const sessionKey = `${mode}:${activeRoomState.roomId}`;
     if (
       activeRoomState.status === 'PLAYING' &&
       replaySessionKeyRef.current !== sessionKey
@@ -5364,19 +5371,23 @@ export default function App() {
           zoneCall: rs.activeTurnZoneCall ?? null,
           rowCall: rs.activeTurnRowCall ?? null,
           winnerName,
+          lastEliminatedName:
+            rs.players.find((p) => p.id === rs.lastEliminatedPlayerId)?.name ?? null,
+          lastEliminatedAt: rs.lastEliminatedAt ?? null,
           blocks: rs.blocks,
           liveBlockTransforms: replayTransformsRef.current,
           standoffSnap: replayStandoffRef.current,
         });
       }
       void replayRecorder.finishAndSave(winnerName);
+      // Allow a fresh replay to start if players click Rematch in the same room!
+      replaySessionKeyRef.current = null;
     }
   }, [
     activeRoomState?.status,
     activeRoomState?.roomId,
     activeRoomState?.winnerId,
     mode,
-    matchResetVersion,
     selfPlaySession,
     activeReplay,
   ]);
@@ -5419,6 +5430,9 @@ export default function App() {
         zoneCall: rs.activeTurnZoneCall ?? null,
         rowCall: rs.activeTurnRowCall ?? null,
         winnerName,
+        lastEliminatedName:
+          rs.players.find((p) => p.id === rs.lastEliminatedPlayerId)?.name ?? null,
+        lastEliminatedAt: rs.lastEliminatedAt ?? null,
         blocks: rs.blocks,
         liveBlockTransforms: replayTransformsRef.current,
         standoffSnap: rs.standoff ? replayStandoffRef.current : null,

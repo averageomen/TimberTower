@@ -3957,7 +3957,16 @@ function TowerPhysicsContent({
               let tipRisk = Math.max(rx, rz);
 
               // Also check if any brick directly resting on this layer would lose all/most support
-              // and cantilever off the edge once `candId` is pulled out!
+              // and cantilever off the edge once `candId` is pulled out, OR if loose uncompressed
+              // top bricks are sitting directly on `candId` (which get dragged/flung off by friction!).
+              const candBodySelf = getLiveBody(candId);
+              const candRotSelf = candBodySelf ? candBodySelf.rotation() : null;
+              const candQuatSelf = candRotSelf
+                ? new THREE.Quaternion(candRotSelf.x, candRotSelf.y, candRotSelf.z, candRotSelf.w)
+                : new THREE.Quaternion();
+              const candExtSelf = getWorldHalfExtents(candQuatSelf);
+              let looseTopTouchingCount = 0;
+
               for (const ub of directUpper) {
                 let remSupArea = 0;
                 for (const rb of remainingSameLayer) {
@@ -3967,9 +3976,26 @@ function TowerPhysicsContent({
                 }
                 const ubOutsideRemX = ub.x < remMinX + 0.12 || ub.x > remMaxX - 0.12;
                 const ubOutsideRemZ = ub.z < remMinZ + 0.12 || ub.z > remMaxZ - 0.12;
-                if (remSupArea < 0.85 || (ubOutsideRemX && ubOutsideRemZ)) {
+                if (remSupArea < 0.95 || (ubOutsideRemX && ubOutsideRemZ)) {
                   tipRisk = Math.max(tipRisk, 1.35);
                 }
+
+                // Check if this direct-upper brick rests on `candId` with very little weight above it
+                const touchX =
+                  Math.min(ub.x + ub.hx, bPos.x + candExtSelf.hx) -
+                  Math.max(ub.x - ub.hx, bPos.x - candExtSelf.hx);
+                const touchZ =
+                  Math.min(ub.z + ub.hz, bPos.z + candExtSelf.hz) -
+                  Math.max(ub.z - ub.hz, bPos.z - candExtSelf.hz);
+                if (touchX > 0.08 && touchZ > 0.08) {
+                  looseTopTouchingCount++;
+                }
+              }
+
+              // Lightly-loaded top bricks (<= 6 total brick-masses above this layer) resting on `candId`
+              // have almost no downward compression and get flung away when `candId` slides out!
+              if (looseTopTouchingCount > 0 && upperMass <= 6) {
+                tipRisk = Math.max(tipRisk, 1.15);
               }
 
               const tipLimit = botDifficulty === 'EASY' ? 0.96 : 0.78;
