@@ -187,6 +187,127 @@ ipcMain.handle('ai:save-data', async (_event, jsonStr) => {
   }
 });
 
+function getReplaysDirPath() {
+  return path.join(app.getPath('userData'), 'replays');
+}
+
+function getReplaysIndexPath() {
+  return path.join(getReplaysDirPath(), 'index.json');
+}
+
+function sanitizeReplayId(id) {
+  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+}
+
+async function readReplayIndex() {
+  try {
+    const idxPath = getReplaysIndexPath();
+    if (!fs.existsSync(idxPath)) return [];
+    const raw = await fs.promises.readFile(idxPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeReplayIndex(entries) {
+  const dir = getReplaysDirPath();
+  await fs.promises.mkdir(dir, { recursive: true });
+  const idxPath = getReplaysIndexPath();
+  const tmpPath = `${idxPath}.tmp`;
+  await fs.promises.writeFile(tmpPath, JSON.stringify(entries), 'utf8');
+  await fs.promises.rename(tmpPath, idxPath);
+}
+
+ipcMain.handle('replays:list', async () => {
+  return await readReplayIndex();
+});
+
+ipcMain.handle('replays:save', async (_event, meta, payloadJson) => {
+  try {
+    const safeId = sanitizeReplayId(meta && meta.id);
+    if (!safeId || typeof payloadJson !== 'string' || payloadJson.length > 60_000_000) {
+      return false;
+    }
+    const dir = getReplaysDirPath();
+    await fs.promises.mkdir(dir, { recursive: true });
+    const filePath = path.join(dir, `${safeId}.json`);
+    const tmpPath = `${filePath}.tmp`;
+    await fs.promises.writeFile(tmpPath, payloadJson, 'utf8');
+    await fs.promises.rename(tmpPath, filePath);
+
+    const list = await readReplayIndex();
+    const filtered = list.filter((item) => item && item.id !== safeId);
+    filtered.unshift({ ...meta, id: safeId });
+    await writeReplayIndex(filtered.slice(0, 80));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('replays:load', async (_event, id) => {
+  try {
+    const safeId = sanitizeReplayId(id);
+    if (!safeId) return null;
+    const filePath = path.join(getReplaysDirPath(), `${safeId}.json`);
+    if (!fs.existsSync(filePath)) return null;
+    return await fs.promises.readFile(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('replays:rename', async (_event, id, newName) => {
+  try {
+    const safeId = sanitizeReplayId(id);
+    const trimmed = String(newName || '').trim().slice(0, 80);
+    if (!safeId || !trimmed) return false;
+    const list = await readReplayIndex();
+    const next = list.map((item) =>
+      item && item.id === safeId ? { ...item, name: trimmed } : item
+    );
+    await writeReplayIndex(next);
+
+    const filePath = path.join(getReplaysDirPath(), `${safeId}.json`);
+    if (fs.existsSync(filePath)) {
+      try {
+        const raw = await fs.promises.readFile(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.meta) {
+          parsed.meta.name = trimmed;
+          const tmpPath = `${filePath}.tmp`;
+          await fs.promises.writeFile(tmpPath, JSON.stringify(parsed), 'utf8');
+          await fs.promises.rename(tmpPath, filePath);
+        }
+      } catch {
+        // Metadata index already updated
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('replays:delete', async (_event, id) => {
+  try {
+    const safeId = sanitizeReplayId(id);
+    if (!safeId) return false;
+    const list = await readReplayIndex();
+    const next = list.filter((item) => item && item.id !== safeId);
+    await writeReplayIndex(next);
+    const filePath = path.join(getReplaysDirPath(), `${safeId}.json`);
+    if (fs.existsSync(filePath)) {
+      await fs.promises.unlink(filePath).catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('window:lock-pointer', async (event) => {
   try {
     // Execute with userGesture=true so Standoff auto-locks pointer immediately without requiring a click

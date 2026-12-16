@@ -5,7 +5,13 @@ import { soundEngine } from './audio/soundEngine';
 import { GameHUD } from './components/GameHUD';
 import { GunJengaPostStandoffModal } from './components/GunJengaPostStandoffModal';
 import { Lobby } from './components/Lobby';
+import { ReplayViewer } from './components/ReplayViewer';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { StandoffHUD } from './components/StandoffHUD';
+import { LiveReplayBlockTransform, replayRecorder } from './replay/replayRecorder';
+import { loadReplayFile } from './replay/replayStorage';
+import { ReplayFile, ReplayStandoffSnap } from './replay/replayTypes';
+import { APP_VERSION } from './utils/updater';
 import {
   SupabaseConfig,
   supabaseMultiplayer,
@@ -501,6 +507,28 @@ export default function App() {
   }, []);
 
   const activeRoomState = mode === 'LOCAL' ? localRoomState : onlineRoomState;
+
+  // Settings Modal & Local Replay System state
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('GENERAL');
+  const [activeReplay, setActiveReplay] = useState<ReplayFile | null>(null);
+  const replayTransformsRef = useRef<Map<number, LiveReplayBlockTransform>>(new Map());
+  const replayStandoffRef = useRef<ReplayStandoffSnap | null>(null);
+  const localHoveredBlockIdRef = useRef<number | null>(null);
+  const replaySessionKeyRef = useRef<string | null>(null);
+
+  const handleOpenSettings = useCallback((tab: SettingsTab = 'GENERAL') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleWatchReplay = useCallback(async (replayId: string) => {
+    const file = await loadReplayFile(replayId);
+    if (!file || file.meta.appVersion !== APP_VERSION || file.frames.length === 0) {
+      return;
+    }
+    setActiveReplay(file);
+  }, []);
 
   const clearLocalTimers = useCallback(() => {
     if (localTurnTimeoutRef.current !== null) {
@@ -1231,6 +1259,7 @@ export default function App() {
 
   const handleHoverBlock = useCallback(
     (blockId: number | null) => {
+      localHoveredBlockIdRef.current = blockId;
       if (mode !== 'ONLINE' || !onlineRoomState) return;
       supabaseMultiplayer.hoverBlock(blockId);
     },
@@ -3893,6 +3922,12 @@ export default function App() {
   }, [mode, onlineRoomState, clearLocalTimers]);
 
   const handleExitToLobby = useCallback(() => {
+    if (replayRecorder.isRecording()) {
+      const winnerName =
+        activeRoomState?.players.find((p) => p.id === activeRoomState.winnerId)?.name ?? null;
+      void replayRecorder.finishAndSave(winnerName);
+    }
+    replaySessionKeyRef.current = null;
     clearLocalTimers();
     setSelfPlaySession(null);
     if (mode === 'ONLINE') {
@@ -5261,6 +5296,137 @@ export default function App() {
 
   const showLobby = !activeRoomState || activeRoomState.status === 'WAITING';
 
+  // Keep latest match state in a ref for lightweight 10-16fps replay sampling
+  const replaySampleStateRef = useRef({
+    activeRoomState,
+    mode,
+    botHoveredBlockId,
+    remoteHoveredBlockId,
+    loosestPingBlockId,
+    effectiveActiveBlockId,
+  });
+  replaySampleStateRef.current = {
+    activeRoomState,
+    mode,
+    botHoveredBlockId,
+    remoteHoveredBlockId,
+    loosestPingBlockId,
+    effectiveActiveBlockId,
+  };
+
+  // Start / finish local match replay recording automatically
+  useEffect(() => {
+    if (selfPlaySession || activeReplay || !activeRoomState) {
+      if (selfPlaySession && replayRecorder.isRecording()) {
+        replayRecorder.discard();
+        replaySessionKeyRef.current = null;
+      }
+      return;
+    }
+
+    const sessionKey = `${mode}:${activeRoomState.roomId}:${matchResetVersion}`;
+    if (
+      activeRoomState.status === 'PLAYING' &&
+      replaySessionKeyRef.current !== sessionKey
+    ) {
+      replaySessionKeyRef.current = sessionKey;
+      const modeTag =
+        mode === 'LOCAL'
+          ? activeRoomState.players.some((p) => p.isBot)
+            ? 'Bot Match'
+            : 'Local'
+          : 'Online';
+      const presetTag = activeRoomState.presetMode || activeRoomState.rulesMode || 'Classic';
+      replayRecorder.startSession({
+        modeLabel: `${modeTag} · ${presetTag}`,
+        players: activeRoomState.players,
+      });
+    } else if (activeRoomState.status === 'GAME_OVER' && replayRecorder.isRecording()) {
+      const s = replaySampleStateRef.current;
+      const rs = s.activeRoomState;
+      const winnerName =
+        activeRoomState.players.find((p) => p.id === activeRoomState.winnerId)?.name ?? null;
+      if (rs) {
+        const layers = getHighestOccupiedLayer(rs.blocks).highestLayer + 1;
+        replayRecorder.sample({
+          status: rs.status,
+          players: rs.players,
+          currentTurnIndex: rs.currentTurnIndex,
+          turnTimeLeft: null,
+          moveCount: rs.blocksMovedCount,
+          layers,
+          hoveredBlockId: null,
+          activeBlockId: null,
+          loosestPingBlockId: s.loosestPingBlockId,
+          abilityBanner: rs.abilityNotice?.summary ?? null,
+          abilityPowerUp: rs.abilityNotice?.powerUp ?? null,
+          abilityNoticeId: rs.abilityNotice?.id ?? null,
+          zoneCall: rs.activeTurnZoneCall ?? null,
+          rowCall: rs.activeTurnRowCall ?? null,
+          winnerName,
+          blocks: rs.blocks,
+          liveBlockTransforms: replayTransformsRef.current,
+          standoffSnap: replayStandoffRef.current,
+        });
+      }
+      void replayRecorder.finishAndSave(winnerName);
+    }
+  }, [
+    activeRoomState?.status,
+    activeRoomState?.roomId,
+    activeRoomState?.winnerId,
+    mode,
+    matchResetVersion,
+    selfPlaySession,
+    activeReplay,
+  ]);
+
+  // Periodic frame sampler for active replay recording
+  useEffect(() => {
+    if (showLobby || selfPlaySession || activeReplay) return;
+    const tid = window.setInterval(() => {
+      if (!replayRecorder.isRecording()) return;
+      const s = replaySampleStateRef.current;
+      const rs = s.activeRoomState;
+      if (!rs || rs.status === 'WAITING') return;
+      const layers = getHighestOccupiedLayer(rs.blocks).highestLayer + 1;
+      const turnLeft =
+        rs.status === 'PLAYING' && rs.turnDurationMs > 0
+          ? Math.max(0, (rs.turnStartedAt + rs.turnDurationMs - Date.now()) / 1000)
+          : null;
+      const winnerName =
+        rs.players.find((p) => p.id === rs.winnerId)?.name ?? null;
+      const curPlayer = rs.players[rs.currentTurnIndex];
+      const hovered =
+        curPlayer?.isBot
+          ? s.botHoveredBlockId
+          : s.mode === 'ONLINE'
+            ? (localHoveredBlockIdRef.current ?? s.remoteHoveredBlockId)
+            : localHoveredBlockIdRef.current;
+      replayRecorder.sample({
+        status: rs.status,
+        players: rs.players,
+        currentTurnIndex: rs.currentTurnIndex,
+        turnTimeLeft: turnLeft,
+        moveCount: rs.blocksMovedCount,
+        layers,
+        hoveredBlockId: hovered,
+        activeBlockId: s.effectiveActiveBlockId,
+        loosestPingBlockId: s.loosestPingBlockId,
+        abilityBanner: rs.abilityNotice?.summary ?? null,
+        abilityPowerUp: rs.abilityNotice?.powerUp ?? null,
+        abilityNoticeId: rs.abilityNotice?.id ?? null,
+        zoneCall: rs.activeTurnZoneCall ?? null,
+        rowCall: rs.activeTurnRowCall ?? null,
+        winnerName,
+        blocks: rs.blocks,
+        liveBlockTransforms: replayTransformsRef.current,
+        standoffSnap: rs.standoff ? replayStandoffRef.current : null,
+      });
+    }, 70);
+    return () => window.clearInterval(tid);
+  }, [showLobby, selfPlaySession, activeReplay]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-stone-950">
       <Canvas
@@ -5354,6 +5520,8 @@ export default function App() {
             onStandoffHudUpdate={setStandoffHud}
             onStandoffResolve={handleStandoffResolve}
             onStandoffOutroDone={handleStandoffOutroDone}
+            replayTransformsRef={replayTransformsRef}
+            replayStandoffRef={replayStandoffRef}
             thisAintMine={activeRoomState?.thisAintMine ?? null}
             mirageBlocks={getActiveMirageBlocks(activeRoomState)}
             remoteHoveredBlockId={mode === 'LOCAL' ? botHoveredBlockId : remoteHoveredBlockId}
@@ -5420,6 +5588,7 @@ export default function App() {
           initialOpenTrainingLab={openLabOnLobbyReturn}
           onLeaveOnlineRoom={handleLeaveOnlineRoom}
           onClearError={() => setLobbyError(null)}
+          onOpenSettings={handleOpenSettings}
         />
       )}
 
@@ -5633,11 +5802,31 @@ export default function App() {
             setPowerUpTargeting((prev) => (prev ? null : pw));
           }}
           onToggleMute={handleToggleMute}
+          onOpenSettings={() => handleOpenSettings('GENERAL')}
           onToggleEmoteMute={handleToggleEmoteMute}
           onResetCamera={() => setCameraResetTrigger((v) => v + 1)}
           onSendChat={handleSendChat}
           onRematch={handleRematch}
           onExitToLobby={handleExitToLobby}
+        />
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        standoffSensitivity={standoffSensitivity}
+        onChangeStandoffSensitivity={handleChangeStandoffSensitivity}
+        supabaseConfig={supabaseConfig}
+        onSaveSupabaseConfig={handleSaveSupabaseConfig}
+        onWatchReplay={(id) => void handleWatchReplay(id)}
+        inActiveMatch={!showLobby}
+      />
+
+      {activeReplay && (
+        <ReplayViewer
+          replay={activeReplay}
+          onExit={() => setActiveReplay(null)}
         />
       )}
     </div>

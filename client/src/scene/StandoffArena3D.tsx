@@ -36,6 +36,7 @@ import {
   StandoffState,
   Vec3,
 } from '../types';
+import type { ReplayStandoffSnap } from '../replay/replayTypes';
 
 const SOLDIER_SCALE = 0.58;
 const STAND_EYE_HEIGHT = 0.52;
@@ -1369,6 +1370,7 @@ export interface StandoffArena3DProps {
     reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
   ) => void;
   onStandoffOutroDone: () => void;
+  replayStandoffRef?: React.MutableRefObject<ReplayStandoffSnap | null>;
 }
 
 export function StandoffArena3D({
@@ -1394,6 +1396,7 @@ export function StandoffArena3D({
   onHudUpdate,
   onStandoffResolve,
   onStandoffOutroDone,
+  replayStandoffRef,
 }: StandoffArena3DProps) {
   const { camera, gl } = useThree();
 
@@ -3263,6 +3266,44 @@ export function StandoffArena3D({
               )
             )
           : Math.ceil(STANDOFF_MAX_DURATION_MS / 1000);
+
+      if (replayStandoffRef) {
+        const r3 = (v: number) => Math.round(v * 1000) / 1000;
+        const recentTracers = tracers
+          .filter((tr) => now - tr.createdAt < 260)
+          .slice(-8)
+          .map((tr) => ({
+            origin: [r3(tr.origin[0]), r3(tr.origin[1]), r3(tr.origin[2])] as [number, number, number],
+            endPoint: [r3(tr.endPoint[0]), r3(tr.endPoint[1]), r3(tr.endPoint[2])] as [number, number, number],
+            isHeadshot: tr.isHeadshot,
+          }));
+        replayStandoffRef.current = {
+          phase: localPhaseRef.current,
+          fighters: fightersList.map((f) => {
+            const rt = fightersMapRef.current.get(f.playerId);
+            return {
+              playerId: f.playerId,
+              name: f.playerName,
+              color: f.color,
+              pos: [
+                r3(rt?.pos.x ?? 0),
+                r3(rt?.pos.y ?? 0),
+                r3(rt?.pos.z ?? 0),
+              ],
+              yaw: r3(rt?.yaw ?? 0),
+              pitch: r3(rt?.pitch ?? 0),
+              hp: Math.max(0, Math.round(rt?.hp ?? 0)),
+              maxHp: STANDOFF_MAX_HP,
+              ammo: rt?.ammo ?? 0,
+              reloading: Boolean(rt?.reloading),
+              crouching: Boolean(rt?.crouching),
+              eliminated: Boolean(rt?.eliminated || (rt?.hp ?? 0) <= 0),
+            };
+          }),
+          tracers: recentTracers,
+          countdownSec,
+        };
+      }
 
       onHudUpdate({
         myHp: Math.max(0, Math.round(leftRt?.hp ?? 0)),

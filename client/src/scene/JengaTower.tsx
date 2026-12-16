@@ -88,6 +88,8 @@ import {
   recordAdaptiveBlockLooseness,
   updateAdaptiveTowerLean,
 } from '../ai/adaptiveSession';
+import type { LiveReplayBlockTransform } from '../replay/replayRecorder';
+import type { ReplayStandoffSnap } from '../replay/replayTypes';
 
 /** Local error boundary around StandoffArena3D so any unexpected GPU/runtime hiccup never crashes the whole app. */
 class StandoffErrorBoundary extends Component<
@@ -175,6 +177,8 @@ interface JengaTowerProps {
     reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
   ) => void;
   onStandoffOutroDone?: () => void;
+  replayTransformsRef?: React.MutableRefObject<Map<number, LiveReplayBlockTransform>>;
+  replayStandoffRef?: React.MutableRefObject<ReplayStandoffSnap | null>;
   mirageBlocks: MirageBlockState[];
   remoteHoveredBlockId: number | null;
   remoteGrabbedBlockId: number | null;
@@ -736,6 +740,8 @@ function TowerPhysicsContent({
   onStandoffHudUpdate,
   onStandoffResolve,
   onStandoffOutroDone,
+  replayTransformsRef,
+  replayStandoffRef,
   mirageBlocks,
   remoteHoveredBlockId,
   remoteGrabbedBlockId,
@@ -787,11 +793,12 @@ function TowerPhysicsContent({
   useEffect(() => {
     if (!isStandoffActive) {
       setStandoffSpectating(false);
+      if (replayStandoffRef) replayStandoffRef.current = null;
     } else {
       setHoveredBlockId(null);
       onHoverBlock(null);
     }
-  }, [isStandoffActive, standoff?.id, onHoverBlock]);
+  }, [isStandoffActive, standoff?.id, onHoverBlock, replayStandoffRef]);
   const { world, rapier } = useRapier();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const bodyRefs = useRef<Map<number, RapierRigidBody>>(new Map());
@@ -812,6 +819,29 @@ function TowerPhysicsContent({
   const [raptureReadyId, setRaptureReadyId] = useState<number | null>(null);
   const raptureStartPerfRef = useRef<number>(0);
   const prevRaptureIdRef = useRef<number | null>(null);
+
+  const lastReplaySyncPerfRef = useRef(0);
+  useFrame(() => {
+    if (!replayTransformsRef) return;
+    const nowPerf = performance.now();
+    if (nowPerf - lastReplaySyncPerfRef.current < 80) return;
+    lastReplaySyncPerfRef.current = nowPerf;
+    const map = replayTransformsRef.current;
+    map.clear();
+    for (const [id, rb] of bodyRefs.current.entries()) {
+      try {
+        const t = rb.translation();
+        const r = rb.rotation();
+        map.set(id, {
+          id,
+          p: [t.x, t.y, t.z],
+          q: [r.x, r.y, r.z, r.w],
+        });
+      } catch {
+        // Ignore stale body
+      }
+    }
+  });
 
   const dragSessionRef = useRef<DragSession | null>(null);
   const botSessionRef = useRef<{
@@ -5992,6 +6022,7 @@ function TowerPhysicsContent({
             onHudUpdate={onStandoffHudUpdate ?? (() => {})}
             onStandoffResolve={onStandoffResolve ?? (() => {})}
             onStandoffOutroDone={onStandoffOutroDone ?? (() => {})}
+            replayStandoffRef={replayStandoffRef}
           />
         </StandoffErrorBoundary>
       )}

@@ -373,10 +373,15 @@ const MUSIC_SOURCES: Record<Exclude<MusicTrack, 'NONE'>, { local: string; remote
 
 const MUSIC_VOLUME = 0.22;
 const EMOTE_VOLUME = 0.28;
+const SFX_VOL_STORAGE_KEY = 'timber_stack_sfx_volume_v1';
+const MUSIC_VOL_STORAGE_KEY = 'timber_stack_music_volume_v1';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private sfxMasterGain: GainNode | null = null;
   private muted = false;
+  private sfxVolume = 1.0;
+  private musicVolume = 1.0;
   private emoteSoundsMuted = false;
   private buffers = new Map<SoundKey, AudioBuffer>();
   private loadingPromise: Promise<void> | null = null;
@@ -408,12 +413,72 @@ class SoundEngine {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      try {
+        const savedSfx = window.localStorage.getItem(SFX_VOL_STORAGE_KEY);
+        if (savedSfx !== null) {
+          const v = Number(savedSfx);
+          if (Number.isFinite(v)) this.sfxVolume = Math.max(0, Math.min(1, v));
+        }
+        const savedMusic = window.localStorage.getItem(MUSIC_VOL_STORAGE_KEY);
+        if (savedMusic !== null) {
+          const v = Number(savedMusic);
+          if (Number.isFinite(v)) this.musicVolume = Math.max(0, Math.min(1, v));
+        }
+      } catch {
+        // Ignore storage errors
+      }
       const onFirstGesture = () => {
         this.unlock();
       };
       window.addEventListener('pointerdown', onFirstGesture, { once: true });
       window.addEventListener('keydown', onFirstGesture, { once: true });
     }
+  }
+
+  public getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  public setSfxVolume(vol: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 1));
+    this.sfxVolume = clamped;
+    if (this.sfxMasterGain && this.ctx) {
+      this.sfxMasterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.02);
+    }
+    try {
+      window.localStorage.setItem(SFX_VOL_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore
+    }
+  }
+
+  public getMusicVolume(): number {
+    return this.musicVolume;
+  }
+
+  public setMusicVolume(vol: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 1));
+    this.musicVolume = clamped;
+    for (const audio of this.musicElements.values()) {
+      audio.volume = MUSIC_VOLUME * clamped;
+    }
+    if (this.discoAudio) {
+      this.discoAudio.volume = 0.5 * clamped;
+    }
+    try {
+      window.localStorage.setItem(MUSIC_VOL_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore
+    }
+  }
+
+  private getSfxOutput(ctx: AudioContext): AudioNode {
+    if (!this.sfxMasterGain) {
+      this.sfxMasterGain = ctx.createGain();
+      this.sfxMasterGain.gain.value = this.sfxVolume;
+      this.sfxMasterGain.connect(ctx.destination);
+    }
+    return this.sfxMasterGain;
   }
 
   public setBroadcaster(fn: ((event: GlobalSoundEvent) => void) | null): void {
@@ -575,7 +640,7 @@ class SoundEngine {
 
         source.connect(filter);
         filter.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(this.getSfxOutput(ctx));
         source.start();
 
         this.slideSource = source;
@@ -624,7 +689,7 @@ class SoundEngine {
       g1.connect(gain);
       g2.connect(gain);
       g3.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getSfxOutput(ctx));
       source.start();
 
       this.metalSlideSource = source;
@@ -682,11 +747,11 @@ class SoundEngine {
       gain.gain.setValueAtTime(volume, startAt + Math.max(0.05, maxDurationSec - 0.1));
       gain.gain.exponentialRampToValueAtTime(0.001, startAt + maxDurationSec);
       source.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getSfxOutput(ctx));
       source.start(startAt, 0, maxDurationSec + 0.02);
     } else {
       source.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getSfxOutput(ctx));
       source.start(startAt);
     }
   }
@@ -713,7 +778,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationSec);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSfxOutput(ctx));
     osc.start(startAt);
     osc.stop(startAt + durationSec + 0.02);
   }
@@ -766,7 +831,7 @@ class SoundEngine {
       audio = new Audio(source.local);
       audio.loop = true;
       audio.preload = 'auto';
-      audio.volume = MUSIC_VOLUME;
+      audio.volume = MUSIC_VOLUME * this.musicVolume;
 
       let triedRemote = false;
       audio.addEventListener('error', () => {
@@ -820,7 +885,7 @@ class SoundEngine {
         const audio = new Audio(src.local);
         audio.loop = true;
         audio.preload = 'auto';
-        audio.volume = 0.5;
+        audio.volume = 0.5 * this.musicVolume;
         let triedRemote = false;
         audio.addEventListener('error', () => {
           if (triedRemote) return;

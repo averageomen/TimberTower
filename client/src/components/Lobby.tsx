@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Film,
   Flame,
   Gamepad2,
   Link2,
@@ -17,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Settings,
   Sliders,
   Sparkles,
   Trash2,
@@ -823,6 +825,7 @@ interface LobbyProps {
   initialOpenTrainingLab?: boolean;
   onLeaveOnlineRoom: () => void;
   onClearError: () => void;
+  onOpenSettings?: (tab?: 'GENERAL' | 'AUDIO' | 'REPLAYS' | 'CONNECTION') => void;
 }
 
 export function Lobby({
@@ -851,6 +854,7 @@ export function Lobby({
   initialOpenTrainingLab = false,
   onLeaveOnlineRoom,
   onClearError,
+  onOpenSettings,
 }: LobbyProps) {
   const [tab, setTab] = useState<'ONLINE' | 'LOCAL'>('ONLINE');
   const [showSensConfig, setShowSensConfig] = useState(false);
@@ -1532,6 +1536,28 @@ export function Lobby({
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {onOpenSettings && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings('REPLAYS')}
+                    title="Watch & Manage Replays"
+                    className="flex h-7 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-950/45 px-2.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-900/60 hover:brightness-110 cursor-pointer"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    <span>Replays</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings('GENERAL')}
+                    title="Settings (Audio, Sensitivity, Replays, Supabase)"
+                    className="flex h-7 items-center gap-1 rounded-full border border-stone-700 bg-stone-800/80 px-2.5 text-[10px] font-semibold text-amber-200 transition hover:border-amber-400/50 hover:brightness-110 cursor-pointer"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>Settings</span>
+                  </button>
+                </>
+              )}
               <div className="relative">
                 <button
                   type="button"

@@ -11,6 +11,7 @@ import {
   MessageSquare,
   RotateCcw,
   Send,
+  Settings,
   Trophy,
   Volume2,
   VolumeX,
@@ -63,6 +64,7 @@ interface GameHUDProps {
   onSelectZoneCall: (zone: ZoneCallTarget) => void;
   onSelectStandoffTarget: (playerId: string) => void;
   onToggleMute: () => void;
+  onOpenSettings?: () => void;
   onToggleEmoteMute: () => void;
   onResetCamera: () => void;
   onSendChat: (message: string, emoji?: string) => void;
@@ -91,6 +93,7 @@ export function GameHUD({
   onSelectZoneCall,
   onSelectStandoffTarget,
   onToggleMute,
+  onOpenSettings,
   onToggleEmoteMute,
   onResetCamera,
   onSendChat,
@@ -1025,6 +1028,16 @@ export function GameHUD({
             <Camera className="h-4 w-4 text-amber-300" />
             <span className="hidden sm:inline">Reset View</span>
           </button>
+
+          {onOpenSettings && (
+            <button
+              onClick={onOpenSettings}
+              className="rounded-xl border border-stone-700/80 bg-stone-900/85 p-2 text-stone-200 backdrop-blur-md transition hover:bg-stone-800 hover:text-amber-200 cursor-pointer"
+              title="Settings (Audio, Sensitivity, Replays)"
+            >
+              <Settings className="h-4 w-4 text-amber-300" />
+            </button>
+          )}
 
           <button
             onClick={onToggleMute}

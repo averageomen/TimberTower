@@ -8,6 +8,11 @@ contextBridge.exposeInMainWorld('jengaUpdater', {
   requestPointerLock: () => ipcRenderer.invoke('window:lock-pointer'),
   loadAiLearningData: () => ipcRenderer.invoke('ai:load-data'),
   saveAiLearningData: (jsonStr) => ipcRenderer.invoke('ai:save-data', jsonStr),
+  listReplays: () => ipcRenderer.invoke('replays:list'),
+  saveReplay: (meta, payloadJson) => ipcRenderer.invoke('replays:save', meta, payloadJson),
+  loadReplay: (id) => ipcRenderer.invoke('replays:load', id),
+  renameReplay: (id, newName) => ipcRenderer.invoke('replays:rename', id, newName),
+  deleteReplay: (id) => ipcRenderer.invoke('replays:delete', id),
   onProgress: (callback) => {
     const listener = (_event, percent) => callback(percent);
     ipcRenderer.on('updater:progress', listener);
