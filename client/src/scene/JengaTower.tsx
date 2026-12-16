@@ -1851,11 +1851,16 @@ function TowerPhysicsContent({
         for (const sp of singlePillars) {
           bottleneckPenalty += Math.hypot(resolved.x - sp.x, resolved.z - sp.z) * 2.4;
         }
+        // Prevent parallel-on-1-block stacking (e.g. supportArea=6.75 on 1 brick) from outscoring 2-3 brick support
+        const effectiveSupportArea =
+          supportCount <= 1 ? Math.min(supportArea, 2.4) : supportArea;
+        const singleSupportPenalty = supportCount <= 1 ? 26 : 0;
         const score =
-          supportArea * placeWeights.supportAreaGain +
+          effectiveSupportArea * placeWeights.supportAreaGain +
           supportCount * placeWeights.supportCountGain -
           balanceErr * placeWeights.balanceErrorPenalty -
           bottleneckPenalty -
+          singleSupportPenalty -
           cand.layerPenalty;
 
         const resolvedLayer = Math.max(
@@ -3614,7 +3619,9 @@ function TowerPhysicsContent({
           const evaluated = topSlice.map((c, idx) => {
             const conseq = evaluatePlacementConsequence(bid, c.pos, c.quat, false);
             const supCnt = c.supportCount ?? 1;
-            const pinnaclePenalty = supCnt <= 1 ? 22 : 0;
+            const pinnaclePenalty = supCnt <= 1 ? 34 : 0;
+            const effSupportArea =
+              supCnt <= 1 ? Math.min(c.supportArea ?? 2.4, 2.4) : (c.supportArea ?? 3);
             const heightSkipPenalty = Math.max(0, c.layer - minCandLayer) * 18;
             const rankPrior = (12 - idx) * 2.0;
             return {
@@ -3622,7 +3629,7 @@ function TowerPhysicsContent({
               conseq,
               netScore:
                 rankPrior +
-                (c.supportArea ?? 3) * 1.4 +
+                effSupportArea * 1.4 +
                 supCnt * 3.5 -
                 (c.balanceErr ?? 0) * 8 -
                 pinnaclePenalty -
@@ -3856,7 +3863,91 @@ function TowerPhysicsContent({
               );
             }
 
-            // Pick the highest-ranked block that has at least one unobstructed exit corridor!
+            // Pull-stability consequence check: verify whether removing `candId` would leave the
+            // Center of Mass of everything ABOVE this layer outside (or right on the edge of) the
+            // remaining support footprint on this layer, causing the whole top part to tilt and fall!
+            const evaluatePullStabilityConsequence = (
+              candId: number,
+              bPos: THREE.Vector3
+            ): { wouldTip: boolean; tipRisk: number } => {
+              let remMinX = Infinity;
+              let remMaxX = -Infinity;
+              let remMinZ = Infinity;
+              let remMaxZ = -Infinity;
+              let remCount = 0;
+
+              let upperMass = 0;
+              let upperSumX = 0;
+              let upperSumZ = 0;
+              const directUpper: Array<{ x: number; z: number; hx: number; hz: number }> = [];
+              const remainingSameLayer: Array<{ x: number; z: number; hx: number; hz: number }> = [];
+
+              for (const ob of blocks) {
+                if (ob.isRemoved || ob.id === candId) continue;
+                const obBody = getLiveBody(ob.id);
+                const ot = obBody ? obBody.translation() : null;
+                const or = obBody ? obBody.rotation() : null;
+                const ox = ot ? ot.x : ob.position[0];
+                const oy = ot ? ot.y : ob.position[1];
+                const oz = ot ? ot.z : ob.position[2];
+                const oq = or
+                  ? new THREE.Quaternion(or.x, or.y, or.z, or.w)
+                  : new THREE.Quaternion(...ob.quaternion);
+                const ext = getWorldHalfExtents(oq);
+
+                if (Math.abs(oy - bPos.y) <= BLOCK_HEIGHT * 0.55) {
+                  remCount++;
+                  remainingSameLayer.push({ x: ox, z: oz, hx: ext.hx, hz: ext.hz });
+                  if (ox - ext.hx < remMinX) remMinX = ox - ext.hx;
+                  if (ox + ext.hx > remMaxX) remMaxX = ox + ext.hx;
+                  if (oz - ext.hz < remMinZ) remMinZ = oz - ext.hz;
+                  if (oz + ext.hz > remMaxZ) remMaxZ = oz + ext.hz;
+                } else if (oy > bPos.y + BLOCK_HEIGHT * 0.45) {
+                  const m = ob.isTungsten ? 10 : ob.isHeavy ? 3 : 1;
+                  upperMass += m;
+                  upperSumX += ox * m;
+                  upperSumZ += oz * m;
+                  if (oy <= bPos.y + BLOCK_HEIGHT * 1.65) {
+                    directUpper.push({ x: ox, z: oz, hx: ext.hx, hz: ext.hz });
+                  }
+                }
+              }
+
+              if (upperMass <= 0) return { wouldTip: false, tipRisk: 0 };
+              if (remCount === 0) return { wouldTip: true, tipRisk: 2.0 };
+
+              const upperComX = upperSumX / upperMass;
+              const upperComZ = upperSumZ / upperMass;
+              const remCx = (remMinX + remMaxX) * 0.5;
+              const remCz = (remMinZ + remMaxZ) * 0.5;
+              const remHalfW = Math.max(0.2, (remMaxX - remMinX) * 0.5);
+              const remHalfD = Math.max(0.2, (remMaxZ - remMinZ) * 0.5);
+              const rx = Math.abs(upperComX - remCx) / remHalfW;
+              const rz = Math.abs(upperComZ - remCz) / remHalfD;
+              let tipRisk = Math.max(rx, rz);
+
+              // Also check if any brick directly resting on this layer would lose all/most support
+              // and cantilever off the edge once `candId` is pulled out!
+              for (const ub of directUpper) {
+                let remSupArea = 0;
+                for (const rb of remainingSameLayer) {
+                  const ox = Math.min(ub.x + ub.hx, rb.x + rb.hx) - Math.max(ub.x - ub.hx, rb.x - rb.hx);
+                  const oz = Math.min(ub.z + ub.hz, rb.z + rb.hz) - Math.max(ub.z - ub.hz, rb.z - rb.hz);
+                  if (ox > 0.04 && oz > 0.04) remSupArea += ox * oz;
+                }
+                const ubOutsideRemX = ub.x < remMinX + 0.12 || ub.x > remMaxX - 0.12;
+                const ubOutsideRemZ = ub.z < remMinZ + 0.12 || ub.z > remMaxZ - 0.12;
+                if (remSupArea < 0.85 || (ubOutsideRemX && ubOutsideRemZ)) {
+                  tipRisk = Math.max(tipRisk, 1.35);
+                }
+              }
+
+              const tipLimit = botDifficulty === 'EASY' ? 0.96 : 0.78;
+              return { wouldTip: tipRisk >= tipLimit, tipRisk };
+            };
+
+            // Pick the highest-ranked block that has at least one unobstructed exit corridor
+            // AND won't tip the upper tower's Center of Mass off the remaining support!
             let chosenPull: {
               targetId: number;
               targetBlock: BlockState;
@@ -3865,9 +3956,11 @@ function TowerPhysicsContent({
               pullAxis: THREE.Vector3;
               pullSign: 1 | -1;
               stageDist: number;
+              tipRisk: number;
+              corridorBlocked: boolean;
             } | null = null;
 
-            for (const candId of candidateOrder.slice(0, 8)) {
+            for (const candId of candidateOrder.slice(0, 14)) {
               const candBlock = blocks.find((b) => b.id === candId && !b.isRemoved);
               const candBody = getLiveBody(candId);
               if (!candBlock || !candBody) continue;
@@ -3892,41 +3985,53 @@ function TowerPhysicsContent({
 
               const prefCheck = evaluatePullExitClearance(candId, bPos, pAxis, prefSign);
               const altCheck = evaluatePullExitClearance(candId, bPos, pAxis, altSign);
+              const stabCheck =
+                activeBlockId === candId
+                  ? { wouldTip: false, tipRisk: 0 }
+                  : evaluatePullStabilityConsequence(candId, bPos);
 
-              if (!prefCheck.corridorBlocked) {
+              const clearSign = !prefCheck.corridorBlocked
+                ? prefSign
+                : !altCheck.corridorBlocked
+                  ? altSign
+                  : prefSign;
+              const clearCheck = !prefCheck.corridorBlocked
+                ? prefCheck
+                : !altCheck.corridorBlocked
+                  ? altCheck
+                  : prefCheck;
+              const isBlocked = prefCheck.corridorBlocked && altCheck.corridorBlocked;
+
+              if (!isBlocked && !stabCheck.wouldTip) {
                 chosenPull = {
                   targetId: candId,
                   targetBlock: candBlock,
                   body: candBody,
                   blockPos: bPos,
                   pullAxis: pAxis,
-                  pullSign: prefSign,
-                  stageDist: prefCheck.neededStageDist,
+                  pullSign: clearSign,
+                  stageDist: clearCheck.neededStageDist,
+                  tipRisk: stabCheck.tipRisk,
+                  corridorBlocked: false,
                 };
                 break;
               }
-              if (!altCheck.corridorBlocked) {
+              // Keep safest fallback (lowest tipRisk, preferring unobstructed corridor) if all candidates are risky
+              if (
+                !chosenPull ||
+                stabCheck.tipRisk + (isBlocked ? 0.45 : 0) <
+                  chosenPull.tipRisk + (chosenPull.corridorBlocked ? 0.45 : 0)
+              ) {
                 chosenPull = {
                   targetId: candId,
                   targetBlock: candBlock,
                   body: candBody,
                   blockPos: bPos,
                   pullAxis: pAxis,
-                  pullSign: altSign,
-                  stageDist: altCheck.neededStageDist,
-                };
-                break;
-              }
-              // Both exits blocked -> remember as fallback only if no other block is clear
-              if (!chosenPull) {
-                chosenPull = {
-                  targetId: candId,
-                  targetBlock: candBlock,
-                  body: candBody,
-                  blockPos: bPos,
-                  pullAxis: pAxis,
-                  pullSign: prefSign,
-                  stageDist: prefCheck.neededStageDist,
+                  pullSign: clearSign,
+                  stageDist: clearCheck.neededStageDist,
+                  tipRisk: stabCheck.tipRisk,
+                  corridorBlocked: isBlocked,
                 };
               }
             }

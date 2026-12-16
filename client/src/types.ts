@@ -2033,45 +2033,175 @@ export function findLoosestSafestBlock(
   excludeIds?: ReadonlySet<number>,
   rowCall: number | null = null
 ): BlockState | null {
-  const layerCounts = new Map<number, number>();
+  const activeBlocks = blocks.filter((b) => !b.isRemoved);
+  if (activeBlocks.length === 0) return null;
+
+  const { highestLayer } = getHighestOccupiedLayer(blocks);
+  const layerBlocksMap = new Map<number, BlockState[]>();
   const layerHasCenter = new Map<number, boolean>();
-  for (const b of blocks) {
-    if (b.isRemoved) continue;
-    layerCounts.set(b.layer, (layerCounts.get(b.layer) ?? 0) + 1);
+
+  // Helper: compute world-space horizontal half-extents (hx, hz) from a block's quaternion
+  const halfExtentsById = new Map<number, { hx: number; hz: number }>();
+  const lhx = BLOCK_WIDTH * 0.5;
+  const lhy = BLOCK_HEIGHT * 0.5;
+  const lhz = BLOCK_LENGTH * 0.5;
+
+  for (const b of activeBlocks) {
+    const arr = layerBlocksMap.get(b.layer) ?? [];
+    arr.push(b);
+    layerBlocksMap.set(b.layer, arr);
     if (b.slot === 1) layerHasCenter.set(b.layer, true);
+
+    const [qx, qy, qz, qw] = b.quaternion;
+    const xx = qx * qx;
+    const yy = qy * qy;
+    const zz = qz * qz;
+    const xy = qx * qy;
+    const xz = qx * qz;
+    const yz = qy * qz;
+    const wx = qw * qx;
+    const wy = qw * qy;
+    const wz = qw * qz;
+    const m00 = 1 - 2 * (yy + zz);
+    const m01 = 2 * (xy - wz);
+    const m02 = 2 * (xz + wy);
+    const m20 = 2 * (xz - wy);
+    const m21 = 2 * (yz + wx);
+    const m22 = 1 - 2 * (xx + yy);
+    halfExtentsById.set(b.id, {
+      hx: Math.abs(m00) * lhx + Math.abs(m01) * lhy + Math.abs(m02) * lhz,
+      hz: Math.abs(m20) * lhx + Math.abs(m21) * lhy + Math.abs(m22) * lhz,
+    });
   }
 
   let bestBlock: BlockState | null = null;
   let bestScore = -Infinity;
 
-  for (const b of blocks) {
+  for (const b of activeBlocks) {
     if (excludeIds?.has(b.id)) continue;
     if (!isBlockSelectable(blocks, b.id, zoneCall, rowCall)) continue;
-    const count = layerCounts.get(b.layer) ?? 1;
+
+    const inLayer = layerBlocksMap.get(b.layer) ?? [];
+    const count = inLayer.length;
+    const remainingSameLayer = inLayer.filter((o) => o.id !== b.id);
+    const above1 = layerBlocksMap.get(b.layer + 1) ?? [];
+    const above2 = layerBlocksMap.get(b.layer + 2) ?? [];
+    const below1 = b.layer > 0 ? (layerBlocksMap.get(b.layer - 1) ?? []) : [];
+
     let score = 0;
 
+    // 1. Same-layer structural redundancy
     if (count >= 3) {
-      score += 120;
-      // Center block in a full 3-block layer leaves symmetric twin outer supports
-      if (b.slot === 1) score += 28;
-      else score += 10;
-    } else if (count === 2) {
-      // Removing the edge block when center exists is safer than removing center
-      if (layerHasCenter.get(b.layer) && b.slot !== 1) score += 45;
-      else if (b.slot === 1) score += 12;
+      score += 140;
+      // Center block in a full 3-block row leaves symmetric twin outer supports (zero CoM shift!)
+      if (b.slot === 1) score += 36;
       else score += 8;
+    } else if (count === 2) {
+      // Removing an edge when center exists leaves a centered pillar; removing center or outer twin is risky
+      if (layerHasCenter.get(b.layer) && b.slot !== 1) score += 42;
+      else score -= 24;
     } else {
-      // Single-block layer is extremely risky — last resort only
-      score -= 100;
+      // Single-block pillar — catastrophic!
+      score -= 240;
     }
 
-    // Higher legal layers have less tower weight pressing down (physically looser)
-    score += b.layer * 1.6;
-    if (b.isHeavy) score -= 55;
-    if (b.effect === 'BURN') score -= 25;
-    if (b.effect === 'ICE') score -= 18;
-    if (b.isBouncy) score -= 12;
-    if (b.hasMysteryPowerUp) score += 4;
+    // 2. Full-tower upper Center-of-Mass consequence check:
+    //    Verify whether removing `b` leaves the upper tower's CoM centered inside remaining support!
+    let upperMass = 0;
+    let upperSumX = 0;
+    let upperSumZ = 0;
+    for (const ob of activeBlocks) {
+      if (ob.layer <= b.layer) continue;
+      const m = ob.isTungsten ? 10 : ob.isHeavy ? 3 : 1;
+      upperMass += m;
+      upperSumX += ob.position[0] * m;
+      upperSumZ += ob.position[2] * m;
+    }
+
+    if (upperMass > 0 && remainingSameLayer.length > 0) {
+      let remMinX = Infinity;
+      let remMaxX = -Infinity;
+      let remMinZ = Infinity;
+      let remMaxZ = -Infinity;
+      for (const rb of remainingSameLayer) {
+        const ext = halfExtentsById.get(rb.id) ?? { hx: lhx, hz: lhz };
+        if (rb.position[0] - ext.hx < remMinX) remMinX = rb.position[0] - ext.hx;
+        if (rb.position[0] + ext.hx > remMaxX) remMaxX = rb.position[0] + ext.hx;
+        if (rb.position[2] - ext.hz < remMinZ) remMinZ = rb.position[2] - ext.hz;
+        if (rb.position[2] + ext.hz > remMaxZ) remMaxZ = rb.position[2] + ext.hz;
+      }
+      const upperComX = upperSumX / upperMass;
+      const upperComZ = upperSumZ / upperMass;
+      const remCx = (remMinX + remMaxX) * 0.5;
+      const remCz = (remMinZ + remMaxZ) * 0.5;
+      const remHalfW = Math.max(0.2, (remMaxX - remMinX) * 0.5);
+      const remHalfD = Math.max(0.2, (remMaxZ - remMinZ) * 0.5);
+      const tipRisk = Math.max(
+        Math.abs(upperComX - remCx) / remHalfW,
+        Math.abs(upperComZ - remCz) / remHalfD
+      );
+      score -= tipRisk * 115;
+      if (tipRisk >= 0.72) score -= 160;
+
+      // 3. Direct-upper block support loss check (catches loose top bricks resting solely on `b`!)
+      for (const ub of above1) {
+        const uExt = halfExtentsById.get(ub.id) ?? { hx: lhx, hz: lhz };
+        let remSupArea = 0;
+        for (const rb of remainingSameLayer) {
+          const rExt = halfExtentsById.get(rb.id) ?? { hx: lhx, hz: lhz };
+          const ox =
+            Math.min(ub.position[0] + uExt.hx, rb.position[0] + rExt.hx) -
+            Math.max(ub.position[0] - uExt.hx, rb.position[0] - rExt.hx);
+          const oz =
+            Math.min(ub.position[2] + uExt.hz, rb.position[2] + rExt.hz) -
+            Math.max(ub.position[2] - uExt.hz, rb.position[2] - rExt.hz);
+          if (ox > 0.04 && oz > 0.04) remSupArea += ox * oz;
+        }
+        if (remSupArea < 0.9) {
+          score -= 180;
+        }
+      }
+    }
+
+    // 4. Neighboring fragile layers (avoid dragging loosely resting 1-block rows or twisting a 1-block fulcrum!)
+    if (above1.length === 1) {
+      score -= 145;
+    } else if (above1.length === 2) {
+      score -= above1.some((o) => o.slot === 1) ? 24 : 55;
+    }
+    if (above2.length === 1) {
+      score -= 45;
+    }
+    if (b.layer > 0 && below1.length === 1) {
+      score -= 95;
+    }
+
+    // 5. Full-tower sweet-spot height curve:
+    //    NEVER blindly favor the wobbly top crown (where light upper bricks get dragged off by friction!).
+    //    Prefer well-compressed mid-tower rows with stable load above and safe friction.
+    if (highestLayer >= 6) {
+      const distFromTop = highestLayer - b.layer;
+      if (distFromTop <= 2) score -= 110;
+      else if (distFromTop === 3) score -= 48;
+      else if (distFromTop === 4) score -= 14;
+
+      const ratio = b.layer / Math.max(1, highestLayer);
+      // Peak stability sweet-spot around 30%–65% tower height
+      score += 24 - Math.abs(ratio - 0.5) * 34;
+      if (b.layer <= 1) score -= 16; // Very bottom has heaviest compression/friction
+    }
+
+    // 6. Block hazards & effects
+    if (b.isGlued) score -= 260;
+    if ((b.infernoTurnsRemaining ?? 0) > 0) score -= 300;
+    if (b.isTungsten) score -= 140;
+    if (b.isHeavy) score -= 75;
+    if (b.effect === 'BURN') score -= 55;
+    if ((b.babyOilTurnsRemaining ?? 0) > 0) score -= 34;
+    if (b.effect === 'ICE') score -= 28;
+    if (b.isBouncy) score -= 22;
+    if (b.isPooped) score -= 16;
+    if (b.hasMysteryPowerUp) score += 8;
 
     if (score > bestScore) {
       bestScore = score;
