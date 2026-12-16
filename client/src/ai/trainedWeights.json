@@ -1,31 +1,31 @@
 {
-  "trainedForVersion": "1.0.54",
-  "generation": 9,
-  "trainedAt": "2026-12-15T23:43:07.857Z",
-  "evaluatedMatches": 104,
-  "evaluatedMoves": 324,
+  "trainedForVersion": "1.0.55",
+  "generation": 10,
+  "trainedAt": "2026-12-16T00:05:39.303Z",
+  "evaluatedMatches": 119,
+  "evaluatedMoves": 417,
   "evaluatedStandoffs": 27,
   "pullWeights": {
-    "fullThreeCenter": 164.974,
-    "fullThreeEdge": 138.941,
-    "twoWithCenterEdge": 61.243,
-    "twoCenterRisky": -131.74,
-    "twoOuterRisky": -116.453,
-    "singlePillar": -346.476,
-    "layerHeightGain": 1.411,
-    "upperLoadPenalty": -19.842,
+    "fullThreeCenter": 165.937,
+    "fullThreeEdge": 144.965,
+    "twoWithCenterEdge": 60.941,
+    "twoCenterRisky": -131.591,
+    "twoOuterRisky": -116.543,
+    "singlePillar": -347.165,
+    "layerHeightGain": 1.372,
+    "upperLoadPenalty": -16.884,
     "tungstenPenalty": -130,
     "heavyPenalty": -62,
     "burnPenalty": -30,
-    "icePenalty": -22,
-    "oilPenalty": -21.937,
+    "icePenalty": -22.567,
+    "oilPenalty": -24.037,
     "bouncyPenalty": -12,
-    "poopedPenalty": -7.88,
-    "mysteryWantedBonus": 88.528,
-    "mysteryDenyBonus": 27.323
+    "poopedPenalty": -7.81,
+    "mysteryWantedBonus": 96.164,
+    "mysteryDenyBonus": 26.357
   },
   "placementWeights": {
-    "supportAreaGain": 6.288,
+    "supportAreaGain": 6.366,
     "supportCountGain": 3.2,
     "balanceErrorPenalty": 16
   },
@@ -41,25 +41,30 @@
       "STANDOFF": 10.33,
       "SPEEDRUN_WAGER": -7.92,
       "PIECE_ON_HAND": 13.32,
-      "KARATE_FLICK": 15.78,
-      "BURNING_HAND": 8.59,
-      "DIDDY_PARTY": 16.32,
+      "KARATE_FLICK": 14.72,
+      "BURNING_HAND": 5.14,
+      "DIDDY_PARTY": 17.12,
       "MIRAGE_BLOCK": 24,
       "EASY_EXTRACT": 13.32,
       "ROW_CALL": 22.12,
       "SMITE": 12.26,
       "EAGLE_LANDING": 24,
-      "SHIM": -7.01,
+      "SHIM": -7.92,
       "INFERNO": -7.01,
-      "SUPERGLUE": -7.92,
-      "LEAD_BLOCK": 24,
-      "SHOT_CLOCK": -7.01,
+      "SUPERGLUE": -11.77,
+      "LEAD_BLOCK": 20.22,
+      "SHOT_CLOCK": -6.63,
       "BLINK_PLACE": 23.2,
       "LOOSEST_PING": -18,
-      "ZONE_CALL": 21.5,
+      "ZONE_CALL": 13.53,
       "DIVINE_INTERVENTION": 21.5,
       "PIGEON_LANDING": 21.5,
-      "SUPER_SMITE": 10.45
+      "SUPER_SMITE": 10.45,
+      "LAW_AND_ORDER": 18.95,
+      "THIS_AINT_MINE": 10.45,
+      "SMOKE_SCREEN": 6.95,
+      "BOUNCY_CASTLE": 6.95,
+      "ICE_BLOCK": -18
     },
     "abilityProfiles": {
       "MIRAGE_BLOCK": {
@@ -71,12 +76,12 @@
         "usePriorityDelta": 24
       },
       "LEAD_BLOCK": {
-        "uses": 5,
-        "winRate": 0.813,
-        "trapRate": 1,
-        "survivalRate": 1,
-        "sweetSpotRisk": 0.253,
-        "usePriorityDelta": 24
+        "uses": 8,
+        "winRate": 0.773,
+        "trapRate": 0.875,
+        "survivalRate": 0.875,
+        "sweetSpotRisk": 0.334,
+        "usePriorityDelta": 20.22
       },
       "EAGLE_LANDING": {
         "uses": 5,
@@ -95,12 +100,12 @@
         "usePriorityDelta": 22.12
       },
       "DIDDY_PARTY": {
-        "uses": 16,
-        "winRate": 0.658,
-        "trapRate": 0.688,
+        "uses": 17,
+        "winRate": 0.675,
+        "trapRate": 0.706,
         "survivalRate": 1,
-        "sweetSpotRisk": 0.292,
-        "usePriorityDelta": 16.32
+        "sweetSpotRisk": 0.295,
+        "usePriorityDelta": 17.12
       },
       "DOUBLE_PULL": {
         "uses": 10,
@@ -111,12 +116,12 @@
         "usePriorityDelta": 15.78
       },
       "KARATE_FLICK": {
-        "uses": 10,
-        "winRate": 0.885,
-        "trapRate": 0,
+        "uses": 11,
+        "winRate": 0.821,
+        "trapRate": 0.091,
         "survivalRate": 1,
         "sweetSpotRisk": 0.85,
-        "usePriorityDelta": 15.78
+        "usePriorityDelta": 14.72
       },
       "STANDOFF": {
         "uses": 59,
@@ -135,12 +140,12 @@
         "usePriorityDelta": 13.32
       },
       "BURNING_HAND": {
-        "uses": 20,
-        "winRate": 0.717,
-        "trapRate": 0.25,
-        "survivalRate": 0.75,
+        "uses": 22,
+        "winRate": 0.66,
+        "trapRate": 0.227,
+        "survivalRate": 0.682,
         "sweetSpotRisk": 0.85,
-        "usePriorityDelta": 8.59
+        "usePriorityDelta": 5.14
       },
       "THE_RAPTURE": {
         "uses": 10,
@@ -175,20 +180,20 @@
         "usePriorityDelta": 12.26
       },
       "SUPERGLUE": {
+        "uses": 7,
+        "winRate": 0.15,
+        "trapRate": 0,
+        "survivalRate": 0.857,
+        "sweetSpotRisk": 0.25,
+        "usePriorityDelta": -11.77
+      },
+      "SHIM": {
         "uses": 5,
         "winRate": 0.188,
         "trapRate": 0,
         "survivalRate": 1,
         "sweetSpotRisk": 0.25,
         "usePriorityDelta": -7.92
-      },
-      "SHIM": {
-        "uses": 4,
-        "winRate": 0.214,
-        "trapRate": 0,
-        "survivalRate": 1,
-        "sweetSpotRisk": 0.25,
-        "usePriorityDelta": -7.01
       },
       "INFERNO": {
         "uses": 4,
@@ -199,12 +204,12 @@
         "usePriorityDelta": -7.01
       },
       "SHOT_CLOCK": {
-        "uses": 4,
-        "winRate": 0.214,
-        "trapRate": 0,
+        "uses": 6,
+        "winRate": 0.167,
+        "trapRate": 0.167,
         "survivalRate": 1,
         "sweetSpotRisk": 0.25,
-        "usePriorityDelta": -7.01
+        "usePriorityDelta": -6.63
       },
       "BLINK_PLACE": {
         "uses": 3,
@@ -223,12 +228,13 @@
         "usePriorityDelta": -18
       },
       "ZONE_CALL": {
-        "uses": 2,
-        "winRate": 0.7,
-        "trapRate": 1,
+        "uses": 3,
+        "winRate": 0.583,
+        "trapRate": 0.667,
         "survivalRate": 1,
         "sweetSpotRisk": 0.85,
-        "usePriorityDelta": 21.5
+        "usePriorityDelta": 13.53,
+        "bestZone": "MIDDLE"
       },
       "DIVINE_INTERVENTION": {
         "uses": 2,
@@ -253,6 +259,46 @@
         "survivalRate": 1,
         "sweetSpotRisk": 0.25,
         "usePriorityDelta": 10.45
+      },
+      "LAW_AND_ORDER": {
+        "uses": 1,
+        "winRate": 0.625,
+        "trapRate": 1,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.345,
+        "usePriorityDelta": 18.95
+      },
+      "THIS_AINT_MINE": {
+        "uses": 1,
+        "winRate": 0.375,
+        "trapRate": 1,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.25,
+        "usePriorityDelta": 10.45
+      },
+      "SMOKE_SCREEN": {
+        "uses": 1,
+        "winRate": 0.625,
+        "trapRate": 0,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.654,
+        "usePriorityDelta": 6.95
+      },
+      "BOUNCY_CASTLE": {
+        "uses": 1,
+        "winRate": 0.625,
+        "trapRate": 0,
+        "survivalRate": 1,
+        "sweetSpotRisk": 0.574,
+        "usePriorityDelta": 6.95
+      },
+      "ICE_BLOCK": {
+        "uses": 1,
+        "winRate": 0.375,
+        "trapRate": 0,
+        "survivalRate": 0,
+        "sweetSpotRisk": 0.25,
+        "usePriorityDelta": -18
       }
     }
   },
@@ -261,8 +307,8 @@
     "headshotBias": 0.39,
     "fireCooldownMs": 435,
     "crouchOnHitChance": 0.48,
-    "edgeMargin": 0.305,
+    "edgeMargin": 0.29,
     "strafeIntervalMs": 740,
-    "aggression": 0.705
+    "aggression": 0.73
   }
 }

@@ -832,6 +832,7 @@ function TowerPhysicsContent({
       supportArea?: number;
       supportCount?: number;
       balanceErr?: number;
+      isFlippedOnSide?: boolean;
     } | null;
     probeBaseline: Array<{ id: number; x: number; z: number }>;
   } | null>(null);
@@ -3425,12 +3426,231 @@ function TowerPhysicsContent({
           thisAintMine || burningBlockId !== null || speedrunUrgent || speedMult >= 2
         );
 
-        // Pick a smart top-layer placement pose using live Rapier box support analysis
+        // Live physics consequence evaluator: predicts whether placing a block at (pos, quat)
+        // would collide with another block or push the tower's Center of Mass past its tipping point!
+        const evaluatePlacementConsequence = (
+          bid: number,
+          candPos: Vec3,
+          candQuat: THREE.Quaternion,
+          isFlipped: boolean
+        ): { safe: boolean; collides: boolean; tipRisk: number } => {
+          const movingBlock = blocks.find((b) => b.id === bid);
+          const candMass =
+            movingBlock?.isTungsten ? 10 : movingBlock?.isHeavy ? 3 : 1;
+
+          // Candidate world-space half-extents
+          const hxLocal = BLOCK_WIDTH / 2;
+          const hyLocal = BLOCK_HEIGHT / 2;
+          const hzLocal = BLOCK_LENGTH / 2;
+          const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(candQuat);
+          const ay = new THREE.Vector3(0, 1, 0).applyQuaternion(candQuat);
+          const az = new THREE.Vector3(0, 0, 1).applyQuaternion(candQuat);
+          const candHx =
+            Math.abs(ax.x) * hxLocal + Math.abs(ay.x) * hyLocal + Math.abs(az.x) * hzLocal;
+          const candHy =
+            Math.abs(ax.y) * hxLocal + Math.abs(ay.y) * hyLocal + Math.abs(az.y) * hzLocal;
+          const candHz =
+            Math.abs(ax.z) * hxLocal + Math.abs(ay.z) * hyLocal + Math.abs(az.z) * hzLocal;
+
+          let collides = false;
+          let sumMass = 0;
+          let sumMx = 0;
+          let sumMz = 0;
+          let maxLayer = 0;
+          const layerBounds = new Map<
+            number,
+            { count: number; minX: number; maxX: number; minZ: number; maxZ: number }
+          >();
+
+          for (const b of blocks) {
+            if (b.isRemoved || b.id === bid) continue;
+            if (b.layer > maxLayer) maxLayer = b.layer;
+            const bBody = getLiveBody(b.id);
+            const bt = bBody ? bBody.translation() : null;
+            const br = bBody ? bBody.rotation() : null;
+            const bx = bt ? bt.x : b.position[0];
+            const by = bt ? bt.y : b.position[1];
+            const bz = bt ? bt.z : b.position[2];
+            const bq = br
+              ? new THREE.Quaternion(br.x, br.y, br.z, br.w)
+              : new THREE.Quaternion(...b.quaternion);
+
+            const bax = new THREE.Vector3(1, 0, 0).applyQuaternion(bq);
+            const bay = new THREE.Vector3(0, 1, 0).applyQuaternion(bq);
+            const baz = new THREE.Vector3(0, 0, 1).applyQuaternion(bq);
+            const bhx =
+              Math.abs(bax.x) * hxLocal + Math.abs(bay.x) * hyLocal + Math.abs(baz.x) * hzLocal;
+            const bhy =
+              Math.abs(bax.y) * hxLocal + Math.abs(bay.y) * hyLocal + Math.abs(baz.y) * hzLocal;
+            const bhz =
+              Math.abs(bax.z) * hxLocal + Math.abs(bay.z) * hyLocal + Math.abs(baz.z) * hzLocal;
+
+            // Check 3D AABB overlap (ignoring vertical contact with the supporting layer below)
+            const overlapX = Math.abs(candPos[0] - bx) < candHx + bhx - 0.06;
+            const overlapY = Math.abs(candPos[1] - by) < candHy + bhy - 0.07;
+            const overlapZ = Math.abs(candPos[2] - bz) < candHz + bhz - 0.06;
+            if (overlapX && overlapY && overlapZ) {
+              collides = true;
+            }
+
+            const m = b.isTungsten ? 10 : b.isHeavy ? 3 : 1;
+            sumMass += m;
+            sumMx += bx * m;
+            sumMz += bz * m;
+
+            const curB = layerBounds.get(b.layer) ?? {
+              count: 0,
+              minX: Infinity,
+              maxX: -Infinity,
+              minZ: Infinity,
+              maxZ: -Infinity,
+            };
+            curB.count += 1;
+            curB.minX = Math.min(curB.minX, bx - bhx);
+            curB.maxX = Math.max(curB.maxX, bx + bhx);
+            curB.minZ = Math.min(curB.minZ, bz - bhz);
+            curB.maxZ = Math.max(curB.maxZ, bz + bhz);
+            layerBounds.set(b.layer, curB);
+          }
+
+          // Predict new tower Center of Mass after placing this block
+          const predX = (sumMx + candPos[0] * candMass) / Math.max(1, sumMass + candMass);
+          const predZ = (sumMz + candPos[2] * candMass) / Math.max(1, sumMass + candMass);
+
+          // Check predicted CoM against the weakest (narrowest) lower support layer!
+          let worstTipRisk = Math.hypot(predX, predZ) / 2.2;
+          for (const [layer, bnd] of layerBounds.entries()) {
+            if (layer >= maxLayer - 1 || bnd.count >= 3) continue;
+            const cx = (bnd.minX + bnd.maxX) * 0.5;
+            const cz = (bnd.minZ + bnd.maxZ) * 0.5;
+            const halfW = Math.max(0.45, (bnd.maxX - bnd.minX) * 0.5);
+            const halfD = Math.max(0.45, (bnd.maxZ - bnd.minZ) * 0.5);
+            const rx = Math.abs(predX - cx) / halfW;
+            const rz = Math.abs(predZ - cz) / halfD;
+            const riskHere = Math.max(rx, rz);
+            if (riskHere > worstTipRisk) worstTipRisk = riskHere;
+          }
+
+          // Side-flipped bricks have a narrower base -> require calmer tower CoM
+          const tipLimit = isFlipped ? 0.58 : 0.78;
+          return {
+            safe: !collides && worstTipRisk < tipLimit,
+            collides,
+            tipRisk: worstTipRisk,
+          };
+        };
+
+        // Pick a top-layer placement pose using live Rapier support + consequence analysis,
+        // then add human-like variety (crooked angles, overhangs, side-flips) ONLY when safe!
         const pickBotPlacementPose = (bid: number) => {
           const cands = buildBlinkCandidates(bid);
           if (cands.length === 0) return null;
-          const spread = Math.min(profile.placeChoiceSpread, cands.length);
-          return cands[Math.floor(Math.random() * spread)] ?? cands[0];
+
+          // Re-rank top candidates by tipping & collision consequence (counterbalances leaning towers!)
+          const evaluated = cands.slice(0, 6).map((c) => {
+            const conseq = evaluatePlacementConsequence(bid, c.pos, c.quat, false);
+            return {
+              cand: c,
+              conseq,
+              netScore:
+                (c.supportArea ?? 3) * 1.4 -
+                (c.balanceErr ?? 0) * 6 -
+                conseq.tipRisk * 14 -
+                (conseq.collides ? 100 : 0),
+            };
+          });
+          evaluated.sort((a, b) => b.netScore - a.netScore);
+
+          const safeEvaluated = evaluated.filter((e) => !e.conseq.collides);
+          const pool = safeEvaluated.length > 0 ? safeEvaluated : evaluated;
+          const spread = Math.min(profile.placeChoiceSpread, pool.length);
+          const pickedEntry = pool[Math.floor(Math.random() * spread)] ?? pool[0];
+          const base = pickedEntry.cand;
+          if (!base) return null;
+
+          // Clone so we never mutate cached candidate objects
+          let pos: Vec3 = [base.pos[0], base.pos[1], base.pos[2]];
+          let quat = base.quat.clone();
+          let isFlippedOnSide = false;
+
+          // Tiny organic hand tremor even on clean placements so bots never look robotic
+          const smallJitter = botDifficulty === 'EASY' ? 0.1 : 0.045;
+          pos[0] += (Math.random() - 0.5) * smallJitter * 2;
+          pos[2] += (Math.random() - 0.5) * smallJitter * 2;
+          const smallYawRad =
+            ((Math.random() - 0.5) * (botDifficulty === 'EASY' ? 9 : 4.5) * Math.PI) / 180;
+          quat = new THREE.Quaternion()
+            .setFromAxisAngle(new THREE.Vector3(0, 1, 0), smallYawRad)
+            .multiply(quat);
+
+          // Creative / weird human-like placements ONLY when tower CoM & support can handle it!
+          const hasSolidFooting =
+            (base.supportArea ?? 3) >= 2.4 &&
+            (base.balanceErr ?? 0) <= 0.28 &&
+            pickedEntry.conseq.tipRisk < 0.55;
+          const quirkChance =
+            botArchetype === 'TRICKSTER'
+              ? 0.55
+              : botArchetype === 'GAMBLER'
+                ? 0.48
+                : botArchetype === 'SNIPER'
+                  ? 0.3
+                  : 0.18;
+
+          if (hasSolidFooting && Math.random() < quirkChance) {
+            const tryPos: Vec3 = [base.pos[0], base.pos[1], base.pos[2]];
+            let tryQuat = base.quat.clone();
+            let tryFlipped = false;
+            const roll = Math.random();
+            if (roll < 0.28) {
+              // Style A: Flip the brick onto its narrow side (just like pressing F!)
+              tryFlipped = true;
+              const baseYawSteps = base.layer % 2 === 1 ? 1 : 0;
+              const flippedBase = buildPlacementQuaternion(baseYawSteps, true);
+              const flipYawJitter = ((Math.random() - 0.5) * 14 * Math.PI) / 180;
+              tryQuat = new THREE.Quaternion()
+                .setFromAxisAngle(new THREE.Vector3(0, 1, 0), flipYawJitter)
+                .multiply(flippedBase);
+              tryPos[1] += (BLOCK_WIDTH - BLOCK_HEIGHT) * 0.5;
+              tryPos[0] *= 0.82;
+              tryPos[2] *= 0.82;
+            } else if (roll < 0.7) {
+              // Style B: Crooked / diagonal rotation (14°..34° twist like a chaotic human player!)
+              const sign = Math.random() < 0.5 ? -1 : 1;
+              const twistDeg = 14 + Math.random() * 20;
+              const twistRad = (sign * twistDeg * Math.PI) / 180;
+              tryQuat = new THREE.Quaternion()
+                .setFromAxisAngle(new THREE.Vector3(0, 1, 0), twistRad)
+                .multiply(base.quat.clone());
+              tryPos[0] *= 0.86;
+              tryPos[2] *= 0.86;
+            } else {
+              // Style C: Quirky overhang — slide brick slightly out over the edge along its long axis!
+              const longAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(base.quat).normalize();
+              const overhang = (Math.random() < 0.5 ? -1 : 1) * (0.28 + Math.random() * 0.3);
+              tryPos[0] += longAxis.x * overhang;
+              tryPos[2] += longAxis.z * overhang;
+              const slightSkewRad = ((Math.random() - 0.5) * 10 * Math.PI) / 180;
+              tryQuat = new THREE.Quaternion()
+                .setFromAxisAngle(new THREE.Vector3(0, 1, 0), slightSkewRad)
+                .multiply(base.quat.clone());
+            }
+
+            // Consequence check: ONLY use the weird placement if it won't collide or tip the tower!
+            const quirkConseq = evaluatePlacementConsequence(bid, tryPos, tryQuat, tryFlipped);
+            if (quirkConseq.safe) {
+              pos = tryPos;
+              quat = tryQuat;
+              isFlippedOnSide = tryFlipped;
+            }
+          }
+
+          return {
+            ...base,
+            pos,
+            quat,
+            isFlippedOnSide,
+          };
         };
 
         // Start a new bot session if idle
@@ -3467,6 +3687,51 @@ function TowerPhysicsContent({
               }
             }
           } else {
+            // Pull-path consequence check: verify whether pulling a block in +1 or -1 would
+            // smash into another block in the extraction lane OR clip an overhanging block above!
+            const evaluatePullExitClearance = (
+              candId: number,
+              bPos: THREE.Vector3,
+              pAxis: THREE.Vector3,
+              sign: 1 | -1
+            ): { corridorBlocked: boolean; neededStageDist: number } => {
+              const lateralAxis = new THREE.Vector3(-pAxis.z, 0, pAxis.x);
+              let corridorBlocked = false;
+              let maxUpperExtent = 4.6;
+              for (const ob of blocks) {
+                if (ob.isRemoved || ob.id === candId) continue;
+                const obBody = getLiveBody(ob.id);
+                const ot = obBody ? obBody.translation() : null;
+                const ox = ot ? ot.x : ob.position[0];
+                const oy = ot ? ot.y : ob.position[1];
+                const oz = ot ? ot.z : ob.position[2];
+
+                const relX = ox - bPos.x;
+                const relZ = oz - bPos.z;
+                const along = (relX * pAxis.x + relZ * pAxis.z) * sign;
+                const across = Math.abs(relX * lateralAxis.x + relZ * lateralAxis.z);
+
+                // 1. Same-height obstacle directly in the horizontal extraction corridor
+                if (
+                  Math.abs(oy - bPos.y) < BLOCK_HEIGHT * 0.85 &&
+                  along > BLOCK_LENGTH * 0.35 &&
+                  along < 6.4 &&
+                  across < BLOCK_WIDTH * 0.92
+                ) {
+                  corridorBlocked = true;
+                }
+                // 2. Overhanging upper block sticking out along our exit side -> widen stageDist so vertical lift clears it!
+                if (oy > bPos.y + BLOCK_HEIGHT * 0.6 && along > 0) {
+                  const farEdge = along + BLOCK_LENGTH * 0.52;
+                  if (farEdge > maxUpperExtent) maxUpperExtent = farEdge;
+                }
+              }
+              return {
+                corridorBlocked,
+                neededStageDist: THREE.MathUtils.clamp(maxUpperExtent + 1.55, 6.2, 8.6),
+              };
+            };
+
             const ranked = rankBotPullCandidates(
               blocks,
               activeZoneCall ?? null,
@@ -3478,11 +3743,10 @@ function TowerPhysicsContent({
               botArchetype,
               botRiskAppetite
             );
-            let targetId: number | undefined =
-              activeBlockId !== null ? activeBlockId : ranked[0];
-            if (targetId === undefined && botTriedIdsRef.current.size > 0) {
+            let candidateOrder = activeBlockId !== null ? [activeBlockId] : ranked;
+            if (candidateOrder.length === 0 && botTriedIdsRef.current.size > 0) {
               botTriedIdsRef.current.clear();
-              const fallbackRanked = rankBotPullCandidates(
+              candidateOrder = rankBotPullCandidates(
                 blocks,
                 activeZoneCall ?? null,
                 activeRowCall ?? null,
@@ -3493,76 +3757,127 @@ function TowerPhysicsContent({
                 botArchetype,
                 botRiskAppetite
               );
-              targetId = fallbackRanked[0];
             }
 
-            if (targetId !== undefined) {
-              const targetBlock = blocks.find((b) => b.id === targetId && !b.isRemoved);
-              const body = getLiveBody(targetId);
-              if (targetBlock && body) {
-                const t = body.translation();
-                const r = body.rotation();
-                const blockPos = new THREE.Vector3(t.x, t.y, t.z);
-                const blockQuat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
-                const pullAxis = new THREE.Vector3(0, 0, 1)
-                  .applyQuaternion(blockQuat)
-                  .setY(0);
-                if (pullAxis.lengthSq() < 1e-4) pullAxis.set(1, 0, 0);
-                else pullAxis.normalize();
+            // Pick the highest-ranked block that has at least one unobstructed exit corridor!
+            let chosenPull: {
+              targetId: number;
+              targetBlock: BlockState;
+              body: RapierRigidBody;
+              blockPos: THREE.Vector3;
+              pullAxis: THREE.Vector3;
+              pullSign: 1 | -1;
+              stageDist: number;
+            } | null = null;
 
-                const axisDot = t.x * pullAxis.x + t.z * pullAxis.z;
-                const pullSign: 1 | -1 =
-                  Math.abs(axisDot) > 0.08
-                    ? axisDot >= 0
-                      ? 1
-                      : -1
-                    : Math.random() < 0.5
-                      ? 1
-                      : -1;
+            for (const candId of candidateOrder.slice(0, 8)) {
+              const candBlock = blocks.find((b) => b.id === candId && !b.isRemoved);
+              const candBody = getLiveBody(candId);
+              if (!candBlock || !candBody) continue;
+              const t = candBody.translation();
+              const r = candBody.rotation();
+              const bPos = new THREE.Vector3(t.x, t.y, t.z);
+              const bQuat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+              const pAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(bQuat).setY(0);
+              if (pAxis.lengthSq() < 1e-4) pAxis.set(1, 0, 0);
+              else pAxis.normalize();
 
-                const probeBaseline: Array<{ id: number; x: number; z: number }> = [];
-                for (const ob of blocks) {
-                  if (ob.isRemoved || ob.id === targetId) continue;
-                  if (ob.layer < targetBlock.layer + 1 || ob.layer > targetBlock.layer + 3) {
-                    continue;
-                  }
-                  const obBody = getLiveBody(ob.id);
-                  if (!obBody) continue;
-                  try {
-                    const ot = obBody.translation();
-                    probeBaseline.push({ id: ob.id, x: ot.x, z: ot.z });
-                  } catch {
-                    // Ignore
-                  }
-                }
+              const axisDot = t.x * pAxis.x + t.z * pAxis.z;
+              const prefSign: 1 | -1 =
+                Math.abs(axisDot) > 0.08
+                  ? axisDot >= 0
+                    ? 1
+                    : -1
+                  : Math.random() < 0.5
+                    ? 1
+                    : -1;
+              const altSign: 1 | -1 = prefSign === 1 ? -1 : 1;
 
-                const inspectDuration =
-                  activeBlockId === targetId ? 80 : isUrgent ? 140 : 420;
-                onBotHoverBlock?.(targetId);
-                soundEngine.playHover(true, getBlockSoundMaterial(targetBlock));
+              const prefCheck = evaluatePullExitClearance(candId, bPos, pAxis, prefSign);
+              const altCheck = evaluatePullExitClearance(candId, bPos, pAxis, altSign);
 
-                botSessionRef.current = {
-                  blockId: targetId,
-                  phase: 'INSPECTING',
-                  inspectUntilMs: nowMs + inspectDuration,
-                  pullStartedMs: nowMs + inspectDuration,
-                  placeStartedMs: 0,
-                  alignedSinceMs: null,
-                  startBlockPos: blockPos,
-                  pullAxis,
-                  pullSign,
-                  pullDistTarget: 0,
-                  committed: activeBlockId === targetId,
-                  hasClearedTop: false,
-                  stagePoint: new THREE.Vector3(
-                    pullAxis.x * pullSign * 6.2,
-                    blockPos.y,
-                    pullAxis.z * pullSign * 6.2
-                  ),
-                  chosenPlace: null,
-                  probeBaseline,
+              if (!prefCheck.corridorBlocked) {
+                chosenPull = {
+                  targetId: candId,
+                  targetBlock: candBlock,
+                  body: candBody,
+                  blockPos: bPos,
+                  pullAxis: pAxis,
+                  pullSign: prefSign,
+                  stageDist: prefCheck.neededStageDist,
+                };
+                break;
+              }
+              if (!altCheck.corridorBlocked) {
+                chosenPull = {
+                  targetId: candId,
+                  targetBlock: candBlock,
+                  body: candBody,
+                  blockPos: bPos,
+                  pullAxis: pAxis,
+                  pullSign: altSign,
+                  stageDist: altCheck.neededStageDist,
+                };
+                break;
+              }
+              // Both exits blocked -> remember as fallback only if no other block is clear
+              if (!chosenPull) {
+                chosenPull = {
+                  targetId: candId,
+                  targetBlock: candBlock,
+                  body: candBody,
+                  blockPos: bPos,
+                  pullAxis: pAxis,
+                  pullSign: prefSign,
+                  stageDist: prefCheck.neededStageDist,
                 };
               }
+            }
+
+            if (chosenPull) {
+              const { targetId, targetBlock, blockPos, pullAxis, pullSign, stageDist } = chosenPull;
+              const probeBaseline: Array<{ id: number; x: number; z: number }> = [];
+              for (const ob of blocks) {
+                if (ob.isRemoved || ob.id === targetId) continue;
+                if (ob.layer < targetBlock.layer + 1 || ob.layer > targetBlock.layer + 3) {
+                  continue;
+                }
+                const obBody = getLiveBody(ob.id);
+                if (!obBody) continue;
+                try {
+                  const ot = obBody.translation();
+                  probeBaseline.push({ id: ob.id, x: ot.x, z: ot.z });
+                } catch {
+                  // Ignore
+                }
+              }
+
+              const inspectDuration =
+                activeBlockId === targetId ? 80 : isUrgent ? 140 : 420;
+              onBotHoverBlock?.(targetId);
+              soundEngine.playHover(true, getBlockSoundMaterial(targetBlock));
+
+              botSessionRef.current = {
+                blockId: targetId,
+                phase: 'INSPECTING',
+                inspectUntilMs: nowMs + inspectDuration,
+                pullStartedMs: nowMs + inspectDuration,
+                placeStartedMs: 0,
+                alignedSinceMs: null,
+                startBlockPos: blockPos,
+                pullAxis,
+                pullSign,
+                pullDistTarget: 0,
+                committed: activeBlockId === targetId,
+                hasClearedTop: false,
+                stagePoint: new THREE.Vector3(
+                  pullAxis.x * pullSign * stageDist,
+                  blockPos.y,
+                  pullAxis.z * pullSign * stageDist
+                ),
+                chosenPlace: null,
+                probeBaseline,
+              };
             }
           }
         }
@@ -3798,7 +4113,10 @@ function TowerPhysicsContent({
                 bSession.chosenPlace = chosen;
 
                 const horizErr = Math.hypot(cur.x - chosen.pos[0], cur.z - chosen.pos[2]);
-                const highGlideY = chosen.pos[1] + BLOCK_HEIGHT + 0.42;
+                const clearanceHalfH = chosen.isFlippedOnSide
+                  ? BLOCK_WIDTH * 0.5 + 0.25
+                  : BLOCK_HEIGHT;
+                const highGlideY = chosen.pos[1] + clearanceHalfH + 0.42;
                 const lowerTargetY = chosen.pos[1] + 0.1;
 
                 // Stage 2: Glide horizontally HIGH above existing top-layer bricks so we never sweep/bulldoze them!
@@ -3811,7 +4129,7 @@ function TowerPhysicsContent({
                     chosen.quat,
                     isUrgent ? 17 : 13
                   );
-                  if (horizErr < 0.095 && cur.y >= chosen.pos[1] + BLOCK_HEIGHT + 0.18) {
+                  if (horizErr < 0.095 && cur.y >= chosen.pos[1] + clearanceHalfH + 0.15) {
                     bSession.alignedOverSlot = true;
                     bSession.alignedSinceMs = null;
                   }
