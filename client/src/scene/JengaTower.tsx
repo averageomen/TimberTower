@@ -165,9 +165,9 @@ interface JengaTowerProps {
   onSendStandoffElim?: (elim: StandoffElimPayload) => void;
   onStandoffHudUpdate?: (snapshot: StandoffHudSnapshot) => void;
   onStandoffResolve?: (
-    winnerId: string,
-    loserId: string,
-    reason: 'ELIMINATED' | 'FELL_OFF'
+    winnerId: string | null,
+    loserId: string | null,
+    reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
   ) => void;
   onStandoffOutroDone?: () => void;
   mirageBlocks: MirageBlockState[];

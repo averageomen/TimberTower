@@ -274,14 +274,62 @@ async function main() {
 
   if (totalMoves >= 3) {
     const lr = clamp(6.0 / Math.sqrt(totalMoves + 12), 0.35, 2.4);
+    const baselineExpected = survivalRate * 1.05 - (1 - survivalRate) * 2.8;
+    const recentBotSigs = [];
+    let uniqPts = 0;
+    let humanPts = 0;
+    let repPen = 0;
+    let selfFaults = 0;
+
     for (const sample of allMoves) {
-      const rawReward = sample.survived
-        ? 1.0 + (sample.causedNextTurnCollapse ? 0.35 : 0)
-        : -2.2;
-      const advantage = rawReward - (survivalRate * 1.0 - (1 - survivalRate) * 2.2);
+      const f = sample.features;
+      let rawReward = 0;
+      if (sample.survived) {
+        rawReward = 1.0 + (sample.causedNextTurnCollapse ? 0.45 : 0);
+        if (sample.actorIsBot) {
+          const structTag = f.fullThreeCenter
+            ? 'c3'
+            : f.fullThreeEdge
+              ? 'e3'
+              : f.twoWithCenterEdge
+                ? 'e2'
+                : f.twoCenterRisky
+                  ? 'rc2'
+                  : f.twoOuterRisky
+                    ? 'ro2'
+                    : 'sp';
+          const moveSig = `${Math.round(f.layerHeightNorm || 0)}:${structTag}`;
+          if (recentBotSigs.slice(-2).includes(moveSig)) {
+            rawReward -= 0.7;
+            repPen += 0.7;
+          } else if (recentBotSigs.slice(-5).includes(moveSig)) {
+            rawReward -= 0.35;
+            repPen += 0.35;
+          } else {
+            const u = 0.25 + ((f.layerHeightNorm || 0) <= 13 ? 0.12 : 0);
+            rawReward += u;
+            uniqPts += u;
+          }
+          recentBotSigs.push(moveSig);
+
+          let h = 0;
+          if ((f.mysteryWanted || 0) > 0 || (f.mysteryDeny || 0) > 0) h += 0.34;
+          if ((f.fullThreeEdge || 0) > 0 || (f.twoWithCenterEdge || 0) > 0) h += 0.18;
+          if (sample.placement && sample.placement.balanceErr >= 0.03 && sample.placement.balanceErr <= 0.18) h += 0.08;
+          rawReward += h;
+          humanPts += h;
+        }
+      } else if (sample.actorIsBot) {
+        selfFaults++;
+        if (!sample.placement) rawReward = -3.6;
+        else if (sample.placement.balanceErr > 0.25 || sample.placement.supportCount <= 1) rawReward = -3.4;
+        else rawReward = -2.6;
+      } else {
+        rawReward = -2.2;
+      }
+      const advantage = rawReward - baselineExpected;
       const actorWeight = sample.actorIsBot ? 1.0 : 0.85;
       const step = lr * advantage * actorWeight;
-      const f = sample.features;
 
       w.fullThreeCenter += step * (f.fullThreeCenter || 0);
       w.fullThreeEdge += step * (f.fullThreeEdge || 0);
@@ -316,6 +364,9 @@ async function main() {
       const blended = w[key] * 0.88 + prior[key] * 0.12;
       w[key] = Number(clamp(blended, lo, hi).toFixed(3));
     }
+    console.log(
+      `  Reward Shaping Summary:           Uniqueness +${uniqPts.toFixed(1)} | Human-Like +${humanPts.toFixed(1)} | Repetitive -${repPen.toFixed(1)} | Self-Faults: ${selfFaults}`
+    );
   }
 
   const abilityMap = new Map();

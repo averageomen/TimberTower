@@ -5071,9 +5071,9 @@ class SupabaseRoomController {
   }
 
   public async resolveStandoff(
-    winnerId: string,
-    loserId: string,
-    reason: 'ELIMINATED' | 'FELL_OFF'
+    winnerId: string | null,
+    loserId: string | null,
+    reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
   ): Promise<void> {
     if (
       !this.roomState ||
@@ -5090,6 +5090,25 @@ class SupabaseRoomController {
       Boolean(st.fighters?.some((f) => f.playerId === this.clientId));
     if (!isParticipant && !this.isCoordinator()) return;
 
+    const serverNow = this.getServerNow();
+    if (reason === 'TIMEOUT') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        standoff: {
+          ...st,
+          phase: 'OUTRO',
+          winnerId: null,
+          winnerName: null,
+          loserId: null,
+          loserName: null,
+          reason: 'TIMEOUT',
+          endedAt: serverNow,
+        },
+      };
+      await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+      return;
+    }
+
     const winnerName =
       st.fighters?.find((f) => f.playerId === winnerId)?.playerName ??
       this.roomState.players.find((p) => p.id === winnerId)?.name ??
@@ -5098,7 +5117,6 @@ class SupabaseRoomController {
       st.fighters?.find((f) => f.playerId === loserId)?.playerName ??
       this.roomState.players.find((p) => p.id === loserId)?.name ??
       (loserId === st.challengerId ? st.challengerName : st.opponentName);
-    const serverNow = this.getServerNow();
     const nextState: RoomState = {
       ...this.roomState,
       standoff: {
@@ -5137,6 +5155,26 @@ class SupabaseRoomController {
     }
 
     const serverNow = this.getServerNow();
+
+    // 1-minute Standoff TIMEOUT Draw -> rift everyone out cleanly with NO punishment for anyone!
+    if (st.reason === 'TIMEOUT') {
+      const nextState: RoomState = {
+        ...this.roomState,
+        standoff: null,
+        standoffEndedAt: serverNow,
+        turnStartedAt: serverNow,
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 10000),
+          powerUp: 'STANDOFF',
+          actorName: 'Standoff',
+          summary: '⏱️ 60s Time Limit! Both players rifted out — Draw, no punishment!',
+          isSuper: false,
+          createdAt: serverNow,
+        },
+      };
+      await this.commitAndBroadcastState(nextState, false, 'PLAYING');
+      return;
+    }
 
     // GunJenga FFA Standoff -> open Winner Power-Up Picker + Losers' Spinning Punishment Wheel!
     if (st.isFreeForAll) {

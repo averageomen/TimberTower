@@ -28,6 +28,20 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
               : '👁️ SPECTATING 1v1 STANDOFF'}
         </span>
         <span className="text-stone-500">•</span>
+        {snapshot.phase === 'ACTIVE' && typeof snapshot.timeRemainingSec === 'number' && (
+          <>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-black ${
+                snapshot.timeRemainingSec <= 10
+                  ? 'animate-pulse bg-red-500/30 text-red-200'
+                  : 'bg-stone-800/90 text-amber-200'
+              }`}
+            >
+              ⏱️ {snapshot.timeRemainingSec}s
+            </span>
+            <span className="text-stone-500">•</span>
+          </>
+        )}
         <span className="font-medium text-stone-300">Orbit &amp; zoom freely to watch</span>
       </div>
 
@@ -216,21 +230,29 @@ function StandoffSpectatorHUD({ snapshot }: { snapshot: StandoffHudSnapshot }) {
         )
       )}
 
-      {/* Outro Victory Banner */}
-      {snapshot.phase === 'OUTRO' && snapshot.winnerName && (
+      {/* Outro Victory / Draw Banner */}
+      {snapshot.phase === 'OUTRO' && (snapshot.winnerName || snapshot.reason === 'TIMEOUT') && (
         <div className="fixed inset-x-0 top-1/3 flex justify-center">
           <div className="rounded-3xl border-2 border-amber-400/90 bg-stone-950/95 px-8 py-5 text-center shadow-[0_0_50px_rgba(245,158,11,0.45)] backdrop-blur-md">
             <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
-              {snapshot.reason === 'FELL_OFF'
-                ? '💀 FELL OFF THE TOWER!'
-                : isFfa
-                  ? '👑 LAST SOLDIER STANDING!'
-                  : '🏆 STANDOFF COMPLETE!'}
+              {snapshot.reason === 'TIMEOUT'
+                ? '⏱️ TIME LIMIT REACHED (60s)'
+                : snapshot.reason === 'FELL_OFF'
+                  ? '💀 FELL OFF THE TOWER!'
+                  : isFfa
+                    ? '👑 LAST SOLDIER STANDING!'
+                    : '🏆 STANDOFF COMPLETE!'}
             </div>
             <div className="mt-1 text-3xl font-black text-white">
-              {snapshot.winnerName} Wins!
+              {snapshot.reason === 'TIMEOUT'
+                ? 'Standoff Draw!'
+                : `${snapshot.winnerName} Wins!`}
             </div>
-            {isFfa ? (
+            {snapshot.reason === 'TIMEOUT' ? (
+              <div className="mt-1.5 max-w-md text-xs font-semibold text-cyan-200">
+                Both fighters are rifted out — <span className="font-black text-white">no punishment</span> for either player!
+              </div>
+            ) : isFfa ? (
               <div className="mt-1.5 max-w-md text-xs font-semibold text-amber-200">
                 <span className="font-black text-white">{snapshot.winnerName}</span> gets to pick a Power-Up — all losers spin the{' '}
                 <span className="font-black text-rose-300">Punishment Wheel</span>!
@@ -317,6 +339,20 @@ export function StandoffHUD({
             <span className="text-xs font-extrabold text-red-300">
               {snapshot.enemyName}
               {isLocalMode ? ' (Bot)' : ''}
+            </span>
+          </>
+        )}
+        {snapshot.phase === 'ACTIVE' && typeof snapshot.timeRemainingSec === 'number' && (
+          <>
+            <span className="text-stone-600">•</span>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-black ${
+                snapshot.timeRemainingSec <= 10
+                  ? 'animate-pulse bg-red-500/35 text-red-200'
+                  : 'bg-stone-800/90 text-amber-200'
+              }`}
+            >
+              ⏱️ {snapshot.timeRemainingSec}s
             </span>
           </>
         )}
@@ -540,21 +576,29 @@ export function StandoffHUD({
         </div>
       )}
 
-      {/* Outro Victory / Defeat Banner (positioned high so 1st-person Rift Exit stays center-screen!) */}
-      {snapshot.phase === 'OUTRO' && snapshot.winnerName && (
+      {/* Outro Victory / Defeat / Draw Banner (positioned high so 1st-person Rift Exit stays center-screen!) */}
+      {snapshot.phase === 'OUTRO' && (snapshot.winnerName || snapshot.reason === 'TIMEOUT') && (
         <div className="fixed inset-x-0 top-16 flex justify-center">
           <div className="rounded-3xl border-2 border-amber-400/90 bg-stone-950/92 px-8 py-4 text-center shadow-[0_0_50px_rgba(245,158,11,0.45)] backdrop-blur-md">
             <div className="text-xs font-black uppercase tracking-[0.28em] text-amber-300">
-              {snapshot.reason === 'FELL_OFF'
-                ? '💀 FELL OFF THE TOWER!'
-                : snapshot.isFreeForAll
-                  ? '👑 LAST SOLDIER STANDING!'
-                  : '🏆 STANDOFF COMPLETE!'}
+              {snapshot.reason === 'TIMEOUT'
+                ? '⏱️ TIME LIMIT REACHED (60s)'
+                : snapshot.reason === 'FELL_OFF'
+                  ? '💀 FELL OFF THE TOWER!'
+                  : snapshot.isFreeForAll
+                    ? '👑 LAST SOLDIER STANDING!'
+                    : '🏆 STANDOFF COMPLETE!'}
             </div>
             <div className="mt-1 text-3xl font-black text-white">
-              {snapshot.winnerName} Wins!
+              {snapshot.reason === 'TIMEOUT'
+                ? 'Standoff Draw!'
+                : `${snapshot.winnerName} Wins!`}
             </div>
-            {snapshot.isFreeForAll ? (
+            {snapshot.reason === 'TIMEOUT' ? (
+              <div className="mt-1.5 max-w-md text-xs font-semibold text-cyan-200">
+                Both fighters are rifted out — <span className="font-black text-white">no punishment</span> for either player!
+              </div>
+            ) : snapshot.isFreeForAll ? (
               <div className="mt-1.5 max-w-md text-xs font-semibold text-amber-200">
                 <span className="font-black text-white">{snapshot.winnerName}</span> gets to pick a Power-Up — all losers spin the{' '}
                 <span className="font-black text-rose-300">Punishment Wheel</span>!

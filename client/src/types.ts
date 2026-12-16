@@ -302,7 +302,7 @@ export interface StandoffState {
   winnerName?: string | null;
   loserId?: string | null;
   loserName?: string | null;
-  reason?: 'ELIMINATED' | 'FELL_OFF' | null;
+  reason?: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT' | null;
   endedAt?: number | null;
 }
 
@@ -382,6 +382,7 @@ export interface StandoffHudSnapshot {
   phase: 'INTRO' | 'COUNTDOWN' | 'ACTIVE' | 'OUTRO';
   introStage?: 'ZOOM_OUT' | 'RIFTS_SPAWN' | 'RIFT_WARP';
   countdownSec?: number;
+  timeRemainingSec?: number;
   fightFlash?: boolean;
   isParticipant: boolean;
   isFreeForAll?: boolean;
@@ -391,7 +392,7 @@ export interface StandoffHudSnapshot {
   fighters?: StandoffFighterHudInfo[];
   winnerName?: string | null;
   loserName?: string | null;
-  reason?: 'ELIMINATED' | 'FELL_OFF' | null;
+  reason?: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT' | null;
 }
 
 export interface DramaticBannerState {
@@ -1092,6 +1093,7 @@ export const STANDOFF_HEADSHOT_DAMAGE = 42;
 export const STANDOFF_RELOAD_MS = 3_000;
 export const STANDOFF_INTRO_MS = 4_400;
 export const STANDOFF_COUNTDOWN_MS = 3_000;
+export const STANDOFF_MAX_DURATION_MS = 60_000;
 export const STANDOFF_OUTRO_MS = 3_600;
 export const STANDOFF_PENALTY_PULLS = 2;
 export const GUN_JENGA_STANDOFF_INTERVAL = 5;

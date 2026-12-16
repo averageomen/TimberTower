@@ -17,6 +17,7 @@ import {
   STANDOFF_HEADSHOT_DAMAGE,
   STANDOFF_INTRO_MS,
   STANDOFF_MAG_SIZE,
+  STANDOFF_MAX_DURATION_MS,
   STANDOFF_MAX_HP,
   STANDOFF_OUTRO_MS,
   STANDOFF_RELOAD_MS,
@@ -1358,9 +1359,9 @@ export interface StandoffArena3DProps {
   onLocalSpectateChange?: (spectating: boolean) => void;
   onHudUpdate: (snapshot: StandoffHudSnapshot) => void;
   onStandoffResolve: (
-    winnerId: string,
-    loserId: string,
-    reason: 'ELIMINATED' | 'FELL_OFF'
+    winnerId: string | null,
+    loserId: string | null,
+    reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
   ) => void;
   onStandoffOutroDone: () => void;
 }
@@ -1711,12 +1712,12 @@ export function StandoffArena3D({
       setCamRiftOpenSafe(false);
       onLocalSpectateChange?.(false);
 
-      // Winner stays in 1st-person to watch bodies rift away & dive into their own exit Rift!
+      // Winner (or any alive participant on a 60s TIMEOUT draw) stays in 1st-person to watch bodies rift away & dive into their own exit Rift!
       const winnerStaysFp = Boolean(
         isParticipant &&
           !myEliminatedRef.current &&
           localRoleId &&
-          standoff.winnerId === localRoleId
+          (standoff.winnerId === localRoleId || standoff.reason === 'TIMEOUT')
       );
       outroWinnerStaysFpRef.current = winnerStaysFp;
       if (!winnerStaysFp) {
@@ -2115,6 +2116,13 @@ export function StandoffArena3D({
           soundEngine.playStandoffCountdownTick(true);
         }
         fightFlash = elapsedSinceMount - countdownEndMs < 750;
+
+        // 1-minute Standoff timeout -> rift both/all fighters out as a Draw with NO punishment!
+        const activeElapsedMs = Math.max(0, elapsedSinceMount - countdownEndMs);
+        if (activeElapsedMs >= STANDOFF_MAX_DURATION_MS && !resolvedSentRef.current) {
+          resolvedSentRef.current = true;
+          onStandoffResolve(null, null, 'TIMEOUT');
+        }
       }
     } else {
       localPhaseRef.current = 'OUTRO';
@@ -3213,6 +3221,16 @@ export function StandoffArena3D({
       const leftRt = fightersMapRef.current.get(leftMeta.playerId);
       const rightRt = fightersMapRef.current.get(rightMeta.playerId);
 
+      const activeRemainingSec =
+        localPhaseRef.current === 'ACTIVE'
+          ? Math.max(
+              0,
+              Math.ceil(
+                (STANDOFF_MAX_DURATION_MS - Math.max(0, elapsedSinceMount - countdownEndMs)) / 1000
+              )
+            )
+          : Math.ceil(STANDOFF_MAX_DURATION_MS / 1000);
+
       onHudUpdate({
         myHp: Math.max(0, Math.round(leftRt?.hp ?? 0)),
         enemyHp: Math.max(0, Math.round(rightRt?.hp ?? 0)),
@@ -3235,6 +3253,7 @@ export function StandoffArena3D({
         phase: localPhaseRef.current,
         introStage,
         countdownSec,
+        timeRemainingSec: activeRemainingSec,
         fightFlash,
         isParticipant: isParticipant && !myEliminatedRef.current,
         isFreeForAll: Boolean(standoff.isFreeForAll),

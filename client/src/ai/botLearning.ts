@@ -122,6 +122,7 @@ export interface PullFeatureVector {
 export interface RecordedMoveSample {
   ts: number;
   ver: string;
+  modelGeneration?: number;
   actorIsBot: boolean;
   difficulty: BotDifficulty;
   archetype?: BotArchetype;
@@ -139,6 +140,7 @@ export interface RecordedMoveSample {
 export interface RecordedAbilitySample {
   ts: number;
   ver: string;
+  modelGeneration?: number;
   actorIsBot: boolean;
   powerUp: PowerUpType;
   timing: 'PRE_PULL' | 'POST_COMMIT' | 'OFF_TURN';
@@ -160,6 +162,7 @@ export interface RecordedAbilitySample {
 export interface RecordedStandoffSample {
   ts: number;
   ver: string;
+  modelGeneration?: number;
   difficulty: BotDifficulty;
   isFreeForAll: boolean;
   fighterCount: number;
@@ -197,6 +200,14 @@ export interface RecordedMatchSample {
   reason: string;
 }
 
+export interface AiRewardBreakdown {
+  avgNetReward: number;
+  uniquenessPoints: number;
+  humanLikenessPoints: number;
+  repetitivenessPenalty: number;
+  selfFaultLosses: number;
+}
+
 export interface AiUpdateEvaluationReport {
   version: string;
   evaluatedAt: string;
@@ -209,6 +220,7 @@ export interface AiUpdateEvaluationReport {
   standoffWinRate: number | null;
   topAbilities: string[];
   adjustmentsSummary: string[];
+  rewardBreakdown?: AiRewardBreakdown;
 }
 
 export interface SavedAiModelSnapshot {
@@ -239,12 +251,15 @@ export interface AiPatchResult {
   ok: boolean;
   prevGen: number;
   nextGen: number;
+  filteredModelGen: number | null;
+  skippedOldSamples: number;
   cloudTelemetryRows: number;
   totalMatches: number;
   totalMoves: number;
   totalStandoffs: number;
   botWinRatePct: number;
   survivalRatePct: number;
+  rewardBreakdown?: AiRewardBreakdown;
   snapshot: SavedAiModelSnapshot;
   cloudSaved: boolean;
   publishedLive: boolean;
@@ -423,15 +438,20 @@ export function scorePullFeatures(f: PullFeatureVector, w: BotPullWeights): numb
 
 /**
  * Evaluates accumulated pull, placement, per-ability, and Standoff combat telemetry
- * and trains updated weights anchored to the latest shipped baseline priors.
+ * using uniqueness, human-likeness, repetitiveness, and self-fault reward shaping.
  */
 export function evaluateAndTrainDataset(
   ds: AiLearningDataset,
   targetVersion: string,
-  recordCheckpoint: boolean
+  recordCheckpoint: boolean,
+  anchorOnCurrentModel = false
 ): AiUpdateEvaluationReport {
-  const nextModel = cloneModel(SHIPPED_MODEL);
-  const prior = SHIPPED_MODEL.pullWeights;
+  const baseModel =
+    anchorOnCurrentModel && ds.learnedModel
+      ? normalizeTrainedModel(ds.learnedModel)
+      : SHIPPED_MODEL;
+  const nextModel = cloneModel(baseModel);
+  const prior = baseModel.pullWeights;
   const w = nextModel.pullWeights;
 
   const totalMoves = ds.moves.length;
@@ -446,17 +466,116 @@ export function evaluateAndTrainDataset(
     botVsHumanMatches.length > 0 ? botWins / botVsHumanMatches.length : 0.5;
   const baselineSurvival = totalMoves > 0 ? survivedMoves / totalMoves : 0.88;
 
+  // Build empirical Human Reference Profile from real human moves so we can reward human-like bot behavior!
+  const humanMoves = ds.moves.filter((m) => !m.actorIsBot);
+  const humanMysteryRate =
+    humanMoves.length >= 4
+      ? humanMoves.filter((m) => m.features.mysteryWanted > 0 || m.features.mysteryDeny > 0)
+          .length / humanMoves.length
+      : 0.42;
+  const humanEdgeRate =
+    humanMoves.length >= 4
+      ? humanMoves.filter(
+          (m) => m.features.fullThreeEdge > 0 || m.features.twoWithCenterEdge > 0
+        ).length / humanMoves.length
+      : 0.38;
+
+  let totalNetReward = 0;
+  let totalUniquenessPts = 0;
+  let totalHumanLikePts = 0;
+  let totalRepetitivePen = 0;
+  let selfFaultLosses = 0;
+  const recentBotSigs: string[] = [];
+
   // 1. Train pull & placement weights via regularized advantage gradient updates
+  //    with Uniqueness (+), Human-Likeness (+), Repetitiveness (-), and Self-Fault Loss (-) shaping!
   if (totalMoves >= 3) {
     const lr = clamp(6.0 / Math.sqrt(totalMoves + 12), 0.35, 2.4);
+    const baselineExpected = baselineSurvival * 1.05 - (1 - baselineSurvival) * 2.8;
+
     for (const sample of ds.moves) {
-      const rawReward = sample.survived
-        ? 1.0 + (sample.causedNextTurnCollapse ? 0.42 : 0)
-        : -2.2;
-      const advantage = rawReward - (baselineSurvival * 1.0 - (1 - baselineSurvival) * 2.2);
+      const f = sample.features;
+      let rawReward = 0;
+
+      if (sample.survived) {
+        rawReward = 1.0 + (sample.causedNextTurnCollapse ? 0.45 : 0);
+
+        if (sample.actorIsBot) {
+          const structTag = f.fullThreeCenter
+            ? 'c3'
+            : f.fullThreeEdge
+              ? 'e3'
+              : f.twoWithCenterEdge
+                ? 'e2'
+                : f.twoCenterRisky
+                  ? 'rc2'
+                  : f.twoOuterRisky
+                    ? 'ro2'
+                    : 'sp';
+          const layerBucket = Math.round(f.layerHeightNorm);
+          const moveSig = `${layerBucket}:${structTag}`;
+
+          // A. Repetitiveness Punishment vs Uniqueness Reward
+          const recentLast2 = recentBotSigs.slice(-2);
+          const recentLast5 = recentBotSigs.slice(-5);
+          if (recentLast2.includes(moveSig)) {
+            rawReward -= 0.7;
+            totalRepetitivePen += 0.7;
+          } else if (recentLast5.includes(moveSig)) {
+            rawReward -= 0.35;
+            totalRepetitivePen += 0.35;
+          } else {
+            const uniqBonus = 0.25 + (f.layerHeightNorm <= 13 ? 0.12 : 0);
+            rawReward += uniqBonus;
+            totalUniquenessPts += uniqBonus;
+          }
+          recentBotSigs.push(moveSig);
+
+          // B. Human-Likeness Reward (hunting '?' power-ups, mixing outer/mid-tower pulls like real players)
+          let humanBonus = 0;
+          if ((f.mysteryWanted > 0 || f.mysteryDeny > 0) && humanMysteryRate >= 0.2) {
+            humanBonus += 0.34;
+          }
+          if ((f.fullThreeEdge > 0 || f.twoWithCenterEdge > 0) && humanEdgeRate >= 0.2) {
+            humanBonus += 0.18;
+          }
+          if (
+            sample.placement &&
+            sample.placement.balanceErr >= 0.03 &&
+            sample.placement.balanceErr <= 0.18
+          ) {
+            humanBonus += 0.08;
+          }
+          rawReward += humanBonus;
+          totalHumanLikePts += humanBonus;
+        }
+      } else {
+        // C. Heavy Self-Fault Loss Punishment!
+        if (sample.actorIsBot) {
+          const isPullPhaseSelfFault = !sample.placement;
+          const isBadPlacementSelfFault = Boolean(
+            sample.placement &&
+              (sample.placement.balanceErr > 0.25 || sample.placement.supportCount <= 1)
+          );
+          if (isPullPhaseSelfFault) {
+            rawReward = -3.6;
+            selfFaultLosses += 1;
+          } else if (isBadPlacementSelfFault) {
+            rawReward = -3.4;
+            selfFaultLosses += 1;
+          } else {
+            rawReward = -2.6;
+            selfFaultLosses += 1;
+          }
+        } else {
+          rawReward = -2.2;
+        }
+      }
+
+      totalNetReward += rawReward;
+      const advantage = rawReward - baselineExpected;
       const actorWeight = sample.actorIsBot ? 1.0 : 0.88;
       const step = lr * advantage * actorWeight;
-      const f = sample.features;
 
       w.fullThreeCenter += step * f.fullThreeCenter;
       w.fullThreeEdge += step * f.fullThreeEdge;
@@ -473,7 +592,7 @@ export function evaluateAndTrainDataset(
       w.oilPenalty += step * 0.7 * f.isOiled;
       w.bouncyPenalty += step * 0.6 * f.isBouncy;
       w.poopedPenalty += step * 0.4 * f.isPooped;
-      w.mysteryWantedBonus += step * 0.65 * f.mysteryWanted;
+      w.mysteryWantedBonus += step * 0.75 * f.mysteryWanted;
       w.mysteryDenyBonus += step * 0.35 * f.mysteryDeny;
 
       if (sample.placement) {
@@ -491,7 +610,7 @@ export function evaluateAndTrainDataset(
             nextModel.placementWeights.balanceErrorPenalty -
               pStep * (sample.placement.balanceErr - 0.15) * 4.5,
             3.5,
-            16.0
+            16.5
           ).toFixed(3)
         );
       }
@@ -679,6 +798,14 @@ export function evaluateAndTrainDataset(
     );
   }
 
+  const rewardBreakdown: AiRewardBreakdown = {
+    avgNetReward: Number((totalMoves > 0 ? totalNetReward / totalMoves : 0).toFixed(2)),
+    uniquenessPoints: Number(totalUniquenessPts.toFixed(1)),
+    humanLikenessPoints: Number(totalHumanLikePts.toFixed(1)),
+    repetitivenessPenalty: Number(totalRepetitivePen.toFixed(1)),
+    selfFaultLosses,
+  };
+
   const report: AiUpdateEvaluationReport = {
     version: targetVersion,
     evaluatedAt: nextModel.trainedAt,
@@ -695,6 +822,7 @@ export function evaluateAndTrainDataset(
       adjustmentsSummary.length > 0
         ? adjustmentsSummary.slice(0, 6)
         : ['Calibrated on shipped baseline priors'],
+    rewardBreakdown,
   };
 
   ds.learnedModel = nextModel;
@@ -1035,6 +1163,7 @@ export function resolvePendingMoveOutcome(survived: boolean): void {
   const sample: RecordedMoveSample = {
     ts: Date.now(),
     ver: APP_VERSION,
+    modelGeneration: dataset.learnedModel.generation,
     actorIsBot: pendingMove.actorIsBot,
     difficulty: pendingMove.difficulty,
     ...(pendingMove.archetype ? { archetype: pendingMove.archetype } : {}),
@@ -1100,6 +1229,7 @@ export function recordStandoffTelemetry(
   const full: RecordedStandoffSample = {
     ts: Date.now(),
     ver: APP_VERSION,
+    modelGeneration: dataset.learnedModel.generation,
     ...sample,
   };
   dataset.standoffs = [...(dataset.standoffs ?? []), full].slice(-MAX_STORED_STANDOFFS);
@@ -1211,6 +1341,7 @@ export function recordBotMatchFinished(
   const resolvedAbilities: RecordedAbilitySample[] = currentMatchAbilities.map((ab) => ({
     ts: Date.now(),
     ver: APP_VERSION,
+    modelGeneration: dataset.learnedModel.generation,
     actorIsBot: ab.actorIsBot,
     powerUp: ab.powerUp,
     timing: ab.timing,
@@ -1492,12 +1623,15 @@ export async function checkAndInstallLiveAiUpdate(
   }
 }
 
-/** Returns all saved local + Supabase cloud models + bundled baseline for the AI Lab Model Manager. */
+/** Returns all saved local + Supabase cloud models + bundled baseline for the AI Lab Model Manager.
+ *  When Supabase cloud is reachable, automatically prunes any locally cached models that no longer
+ *  exist in the cloud (preserving only cloud models + the bundled baseline). */
 export async function listAllSavedAndCloudModels(): Promise<{
   models: SavedAiModelSnapshot[];
   activeGlobalId: string | null;
   activeLocalGen: number;
   cloudAvailable: boolean;
+  prunedLocalCount: number;
 }> {
   const { models: cloudModels, available: cloudAvailable } = await fetchCloudAiModels();
   const byId = new Map<string, SavedAiModelSnapshot>();
@@ -1510,9 +1644,33 @@ export async function listAllSavedAndCloudModels(): Promise<{
     }
   }
 
-  for (const lm of dataset.savedModels ?? []) {
-    if (!byId.has(lm.id)) {
-      byId.set(lm.id, { ...lm, isLiveGlobal: lm.id === activeGlobalId });
+  let prunedLocalCount = 0;
+  if (cloudAvailable) {
+    // Cloud is authoritative: remove any locally saved models that are no longer in Supabase cloud!
+    const prevLocal = dataset.savedModels ?? [];
+    const survivingLocal = prevLocal.filter(
+      (lm) => lm.source === 'BUNDLED' || byId.has(lm.id)
+    );
+    prunedLocalCount = Math.max(0, prevLocal.length - survivingLocal.length);
+
+    // Sync local savedModels cache cleanly with current cloud models
+    const syncedCache = cloudModels.slice(0, MAX_SAVED_MODELS);
+    const cacheChanged =
+      prunedLocalCount > 0 || syncedCache.length !== prevLocal.length;
+    dataset.savedModels = syncedCache;
+    if (dataset.installedLiveModelId && !byId.has(dataset.installedLiveModelId)) {
+      dataset.installedLiveModelId = null;
+    }
+    if (cacheChanged) {
+      await persistDataset();
+      notifyListeners();
+    }
+  } else {
+    // Offline fallback: show local archive so user can still inspect cached models
+    for (const lm of dataset.savedModels ?? []) {
+      if (!byId.has(lm.id)) {
+        byId.set(lm.id, { ...lm, isLiveGlobal: lm.id === activeGlobalId });
+      }
     }
   }
 
@@ -1545,6 +1703,7 @@ export async function listAllSavedAndCloudModels(): Promise<{
     activeGlobalId,
     activeLocalGen: dataset.learnedModel.generation,
     cloudAvailable,
+    prunedLocalCount,
   };
 }
 
@@ -1796,6 +1955,9 @@ export async function patchAndUpgradeAiModel(options?: {
           peak_layers?: number;
           payload?: {
             source?: AiMatchSource;
+            modelGeneration?: number;
+            modelId?: string | null;
+            modelLabel?: string | null;
             moves?: RecordedMoveSample[];
             abilities?: RecordedAbilitySample[];
             standoffs?: RecordedStandoffSample[];
@@ -1804,7 +1966,7 @@ export async function patchAndUpgradeAiModel(options?: {
         }>;
         if (Array.isArray(rows)) {
           cloudRowsCount = rows.length;
-          // Merge & deduplicate cloud telemetry into dataset
+          // Merge & deduplicate cloud telemetry into dataset (preserving each row's modelGeneration!)
           const seenMoves = new Set(
             dataset.moves.map(
               (m) => `${m.ts}-${m.actorIsBot ? 1 : 0}-${m.survived ? 1 : 0}-${m.features.layerHeightNorm}`
@@ -1819,10 +1981,17 @@ export async function patchAndUpgradeAiModel(options?: {
             dataset.matches.map((mt) => `${mt.ts}-${mt.difficulty}-${mt.totalMoves}-${mt.botWon ? 1 : 0}`)
           );
           for (const row of rows) {
+            const rowGen =
+              typeof row.payload?.modelGeneration === 'number'
+                ? row.payload.modelGeneration
+                : undefined;
             const mt: RecordedMatchSample = {
               ts: new Date(row.created_at || Date.now()).getTime(),
               ver: row.client_version || APP_VERSION,
               source: row.payload?.source ?? 'BOT_MATCH',
+              modelGeneration: rowGen,
+              modelId: row.payload?.modelId ?? null,
+              modelLabel: row.payload?.modelLabel ?? null,
               difficulty: row.difficulty || 'NORMAL',
               presetMode: row.preset_mode || 'STANDARD',
               rulesMode: row.rules_mode || 'CLASSIC',
@@ -1842,13 +2011,21 @@ export async function patchAndUpgradeAiModel(options?: {
                 const k = `${mv.ts}-${mv.actorIsBot ? 1 : 0}-${mv.survived ? 1 : 0}-${mv.features.layerHeightNorm}`;
                 if (!seenMoves.has(k)) {
                   seenMoves.add(k);
-                  dataset.moves.push(mv);
+                  dataset.moves.push({
+                    ...mv,
+                    modelGeneration: mv.modelGeneration ?? rowGen,
+                  });
                 }
               }
             }
             if (Array.isArray(row.payload?.abilities)) {
               for (const ab of row.payload.abilities) {
-                if (ab?.powerUp) dataset.abilities.push(ab);
+                if (ab?.powerUp) {
+                  dataset.abilities.push({
+                    ...ab,
+                    modelGeneration: ab.modelGeneration ?? rowGen,
+                  });
+                }
               }
             }
             if (Array.isArray(row.payload?.standoffs)) {
@@ -1857,7 +2034,10 @@ export async function patchAndUpgradeAiModel(options?: {
                 const sk = `${st.ts}-${st.botWon ? 1 : 0}-${st.shotsFired}-${st.damageDealt}`;
                 if (!seenStandoffs.has(sk)) {
                   seenStandoffs.add(sk);
-                  dataset.standoffs.push(st);
+                  dataset.standoffs.push({
+                    ...st,
+                    modelGeneration: st.modelGeneration ?? rowGen,
+                  });
                 }
               }
             }
@@ -1879,7 +2059,61 @@ export async function patchAndUpgradeAiModel(options?: {
     }
   }
 
-  options?.onProgress?.(52, 'Evaluating dataset & training next Gen weights...');
+  // Filter telemetry strictly to data recorded by the MOST UPDATED AI model (not old gens!)
+  // Keep human reference moves so human-likeness reward scoring stays accurate.
+  const allTaggedGens = [
+    ...dataset.moves.map((m) => m.modelGeneration),
+    ...dataset.matches.map((m) => m.modelGeneration),
+    ...dataset.standoffs.map((s) => s.modelGeneration),
+  ].filter((g): g is number => typeof g === 'number' && Number.isFinite(g));
+
+  let targetFilterGen: number | null = null;
+  if (allTaggedGens.some((g) => g >= prevGen)) {
+    targetFilterGen = prevGen;
+  } else if (allTaggedGens.length > 0) {
+    targetFilterGen = Math.max(...allTaggedGens);
+  }
+
+  const filteredMoves =
+    targetFilterGen !== null
+      ? dataset.moves.filter(
+          (m) =>
+            !m.actorIsBot ||
+            (typeof m.modelGeneration === 'number' && m.modelGeneration >= targetFilterGen!)
+        )
+      : dataset.moves;
+  const filteredAbilities =
+    targetFilterGen !== null
+      ? dataset.abilities.filter(
+          (a) =>
+            !a.actorIsBot ||
+            (typeof a.modelGeneration === 'number' && a.modelGeneration >= targetFilterGen!)
+        )
+      : dataset.abilities;
+  const filteredStandoffs =
+    targetFilterGen !== null
+      ? dataset.standoffs.filter(
+          (s) => typeof s.modelGeneration === 'number' && s.modelGeneration >= targetFilterGen!
+        )
+      : dataset.standoffs;
+  const filteredMatches =
+    targetFilterGen !== null
+      ? dataset.matches.filter(
+          (mt) =>
+            typeof mt.modelGeneration === 'number' && mt.modelGeneration >= targetFilterGen!
+        )
+      : dataset.matches;
+
+  const skippedOldSamples =
+    Math.max(0, dataset.moves.length - filteredMoves.length) +
+    Math.max(0, dataset.matches.length - filteredMatches.length);
+
+  options?.onProgress?.(
+    52,
+    targetFilterGen !== null
+      ? `Evaluating Gen #${targetFilterGen} data (${filteredMoves.length} moves, skipped ${skippedOldSamples} old)...`
+      : 'Evaluating dataset & training next Gen weights...'
+  );
 
   // Archive previous model before patching
   upsertLocalSavedModel({
@@ -1895,8 +2129,18 @@ export async function patchAndUpgradeAiModel(options?: {
     model: cloneModel(dataset.learnedModel),
   });
 
-  // Train new model and bump generation!
-  const report = evaluateAndTrainDataset(dataset, APP_VERSION, true);
+  // Train incrementally on top of the CURRENT active model using ONLY the filtered latest-gen dataset!
+  const trainingSlice: AiLearningDataset = {
+    ...dataset,
+    moves: filteredMoves,
+    abilities: filteredAbilities,
+    standoffs: filteredStandoffs,
+    matches: filteredMatches,
+  };
+  const report = evaluateAndTrainDataset(trainingSlice, APP_VERSION, true, true);
+  dataset.learnedModel = cloneModel(trainingSlice.learnedModel);
+  dataset.updateReports = [...dataset.updateReports, report].slice(-MAX_STORED_REPORTS);
+
   // Guarantee generation strictly increments by +1 on manual patch
   if (dataset.learnedModel.generation <= prevGen) {
     dataset.learnedModel.generation = prevGen + 1;
@@ -1905,7 +2149,7 @@ export async function patchAndUpgradeAiModel(options?: {
   const nextGen = dataset.learnedModel.generation;
   const patchLabel =
     options?.label?.trim() ||
-    `Gen #${nextGen} Patch (${dataset.moves.length} moves · ${dataset.standoffs.length} duels)`;
+    `Gen #${nextGen} Patch (${filteredMoves.length} moves · ${filteredStandoffs.length} duels)`;
   dataset.activeModelLabel = patchLabel;
 
   options?.onProgress?.(78, `Saving Gen #${nextGen} to archive & Supabase...`);
@@ -1925,12 +2169,15 @@ export async function patchAndUpgradeAiModel(options?: {
     ok: true,
     prevGen,
     nextGen,
+    filteredModelGen: targetFilterGen,
+    skippedOldSamples,
     cloudTelemetryRows: cloudRowsCount,
-    totalMatches: dataset.matches.length,
-    totalMoves: dataset.moves.length,
-    totalStandoffs: dataset.standoffs.length,
-    botWinRatePct: Math.round(report.botWinRate * 100),
-    survivalRatePct: Math.round(report.pullSurvivalRate * 100),
+    totalMatches: filteredMatches.length,
+    totalMoves: filteredMoves.length,
+    totalStandoffs: filteredStandoffs.length,
+    botWinRatePct: Math.round(report.botWinRate),
+    survivalRatePct: Math.round(report.pullSurvivalRate),
+    rewardBreakdown: report.rewardBreakdown,
     snapshot: saved.snapshot,
     cloudSaved: saved.cloudSaved,
     publishedLive,

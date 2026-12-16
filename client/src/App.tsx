@@ -4228,13 +4228,32 @@ export default function App() {
   );
 
   const handleStandoffResolve = useCallback(
-    (winnerId: string, loserId: string, reason: 'ELIMINATED' | 'FELL_OFF') => {
+    (
+      winnerId: string | null,
+      loserId: string | null,
+      reason: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT'
+    ) => {
       if (mode === 'LOCAL') {
         setLocalRoomState((prev) => {
           if (!prev || prev.status !== 'PLAYING' || !prev.standoff || prev.standoff.phase === 'OUTRO') {
             return prev;
           }
           const st = prev.standoff;
+          if (reason === 'TIMEOUT') {
+            return {
+              ...prev,
+              standoff: {
+                ...st,
+                phase: 'OUTRO',
+                winnerId: null,
+                winnerName: null,
+                loserId: null,
+                loserName: null,
+                reason: 'TIMEOUT',
+                endedAt: Date.now(),
+              },
+            };
+          }
           const winnerName =
             st.fighters?.find((f) => f.playerId === winnerId)?.playerName ??
             prev.players.find((p) => p.id === winnerId)?.name ??
@@ -4444,6 +4463,24 @@ export default function App() {
         if (!prev || prev.status !== 'PLAYING' || !prev.standoff) return prev;
         const st = prev.standoff;
         const now = Date.now();
+
+        // 1-minute Standoff TIMEOUT Draw -> rift everyone out cleanly with NO punishment for anyone!
+        if (st.reason === 'TIMEOUT') {
+          return {
+            ...prev,
+            standoff: null,
+            standoffEndedAt: now,
+            turnStartedAt: now,
+            abilityNotice: {
+              id: now + Math.floor(Math.random() * 10000),
+              powerUp: 'STANDOFF',
+              actorName: 'Standoff',
+              summary: '⏱️ 60s Time Limit! Both players rifted out — Draw, no punishment!',
+              isSuper: false,
+              createdAt: now,
+            },
+          };
+        }
 
         // GunJenga FFA Standoff -> open Winner Power-Up Picker + Losers' Punishment Wheel!
         if (st.isFreeForAll) {

@@ -957,7 +957,7 @@ export function Lobby({
     });
   }, []);
 
-  const refreshAiModelsRegistry = useCallback(async () => {
+  const refreshAiModelsRegistry = useCallback(async (showPruneNotice = false) => {
     setLoadingModelsList(true);
     try {
       const res = await listAllSavedAndCloudModels();
@@ -968,6 +968,15 @@ export function Lobby({
         if (prev && res.models.some((m) => m.id === prev)) return prev;
         return res.activeGlobalId ?? res.models[0]?.id ?? '';
       });
+      if (showPruneNotice && res.cloudAvailable) {
+        setModelActionStatus({
+          kind: 'ok',
+          text:
+            res.prunedLocalCount > 0
+              ? `🔄 Synced with cloud — removed ${res.prunedLocalCount} old local model${res.prunedLocalCount === 1 ? '' : 's'} not in Supabase.`
+              : '🔄 Synced cleanly with Supabase cloud models.',
+        });
+      }
     } finally {
       setLoadingModelsList(false);
     }
@@ -2811,15 +2820,43 @@ export function Lobby({
                       </div>
                     )}
                     {lastPatchResult && !patchingAi && (
-                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 text-[10.5px] text-emerald-200">
-                        ✅ Patched <strong>Gen #{lastPatchResult.prevGen} → Gen #{lastPatchResult.nextGen}</strong>{' '}
-                        ({lastPatchResult.totalMoves} moves, {lastPatchResult.totalMatches} matches,{' '}
-                        {lastPatchResult.totalStandoffs} duels · {lastPatchResult.survivalRatePct}% survival)
-                        {lastPatchResult.publishedLive
-                          ? ' · 🟢 Published LIVE globally!'
-                          : lastPatchResult.cloudSaved
-                            ? ' · ☁️ Saved to cloud archive'
-                            : ' · 💾 Saved locally'}
+                      <div className="space-y-1 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-2 text-[10.5px] text-emerald-200">
+                        <div>
+                          ✅ Patched <strong>Gen #{lastPatchResult.prevGen} → Gen #{lastPatchResult.nextGen}</strong>{' '}
+                          ({lastPatchResult.totalMoves} moves, {lastPatchResult.totalMatches} matches,{' '}
+                          {lastPatchResult.totalStandoffs} duels · {lastPatchResult.survivalRatePct}% survival)
+                          {lastPatchResult.publishedLive
+                            ? ' · 🟢 Published LIVE globally!'
+                            : lastPatchResult.cloudSaved
+                              ? ' · ☁️ Saved to cloud archive'
+                              : ' · 💾 Saved locally'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] text-stone-300">
+                          {lastPatchResult.filteredModelGen !== null && (
+                            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-cyan-200">
+                              🎯 Latest Gen #{lastPatchResult.filteredModelGen} only
+                              {lastPatchResult.skippedOldSamples > 0
+                                ? ` (skipped ${lastPatchResult.skippedOldSamples} old)`
+                                : ''}
+                            </span>
+                          )}
+                          {lastPatchResult.rewardBreakdown && (
+                            <>
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-200">
+                                ✨ Uniqueness +{lastPatchResult.rewardBreakdown.uniquenessPoints}
+                              </span>
+                              <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-purple-200">
+                                🧑 Human-Like +{lastPatchResult.rewardBreakdown.humanLikenessPoints}
+                              </span>
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200">
+                                🔁 Repetitive -{lastPatchResult.rewardBreakdown.repetitivenessPenalty}
+                              </span>
+                              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-200">
+                                💥 Self-Faults: {lastPatchResult.rewardBreakdown.selfFaultLosses}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     )}
                     <button
@@ -2878,7 +2915,7 @@ export function Lobby({
                       <button
                         type="button"
                         disabled={loadingModelsList}
-                        onClick={() => void refreshAiModelsRegistry()}
+                        onClick={() => void refreshAiModelsRegistry(true)}
                         className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-800"
                       >
                         <RefreshCw className={`h-3 w-3 ${loadingModelsList ? 'animate-spin' : ''}`} />
