@@ -83,6 +83,11 @@ import {
   getActiveBotModel,
   recordPendingPlacementMetrics,
 } from '../ai/botLearning';
+import {
+  getAdaptiveCounterProfile,
+  recordAdaptiveBlockLooseness,
+  updateAdaptiveTowerLean,
+} from '../ai/adaptiveSession';
 
 /** Local error boundary around StandoffArena3D so any unexpected GPU/runtime hiccup never crashes the whole app. */
 class StandoffErrorBoundary extends Component<
@@ -3513,6 +3518,17 @@ function TowerPhysicsContent({
             layerBounds.set(b.layer, curB);
           }
 
+          // Update live tower lean angle & tilt vector for Adaptive AI awareness!
+          if (sumMass > 0) {
+            const comX = sumMx / sumMass;
+            const comZ = sumMz / sumMass;
+            const towerH = Math.max(4, (maxLayer + 1) * BLOCK_HEIGHT * 0.5);
+            const leanRad = Math.atan2(Math.hypot(comX, comZ), towerH);
+            const leanDeg = (leanRad * 180) / Math.PI;
+            const tiltLen = Math.hypot(comX, comZ) || 1;
+            updateAdaptiveTowerLean(leanDeg, comX / tiltLen, comZ / tiltLen);
+          }
+
           // Predict new tower Center of Mass after placing this block
           const predX = (sumMx + candPos[0] * candMass) / Math.max(1, sumMass + candMass);
           const predZ = (sumMz + candPos[2] * candMass) / Math.max(1, sumMass + candMass);
@@ -3546,17 +3562,24 @@ function TowerPhysicsContent({
           const cands = buildBlinkCandidates(bid);
           if (cands.length === 0) return null;
 
-          // Re-rank top candidates by tipping & collision consequence (counterbalances leaning towers!)
-          const evaluated = cands.slice(0, 6).map((c) => {
+          // Re-rank top candidates preserving buildBlinkCandidates' rank order (layerPenalty & support)
+          // while heavily penalizing suicidal 1-brick pinnacles (supCnt <= 1) and tipping CoM!
+          const evaluated = cands.slice(0, 8).map((c, idx) => {
             const conseq = evaluatePlacementConsequence(bid, c.pos, c.quat, false);
+            const supCnt = c.supportCount ?? 1;
+            const pinnaclePenalty = supCnt <= 1 ? 22 : 0;
+            const rankPrior = (8 - idx) * 2.5;
             return {
               cand: c,
               conseq,
               netScore:
-                (c.supportArea ?? 3) * 1.4 -
-                (c.balanceErr ?? 0) * 6 -
-                conseq.tipRisk * 14 -
-                (conseq.collides ? 100 : 0),
+                rankPrior +
+                (c.supportArea ?? 3) * 1.4 +
+                supCnt * 3.5 -
+                (c.balanceErr ?? 0) * 8 -
+                pinnaclePenalty -
+                conseq.tipRisk * 18 -
+                (conseq.collides ? 140 : 0),
             };
           });
           evaluated.sort((a, b) => b.netScore - a.netScore);
@@ -3573,29 +3596,50 @@ function TowerPhysicsContent({
           let quat = base.quat.clone();
           let isFlippedOnSide = false;
 
-          // Tiny organic hand tremor even on clean placements so bots never look robotic
-          const smallJitter = botDifficulty === 'EASY' ? 0.1 : 0.045;
+          // Tiny organic hand tremor even on clean placements (kept tight under urgency/tall towers)
+          const smallJitter = isUrgent ? 0.02 : botDifficulty === 'EASY' ? 0.08 : 0.035;
           pos[0] += (Math.random() - 0.5) * smallJitter * 2;
           pos[2] += (Math.random() - 0.5) * smallJitter * 2;
           const smallYawRad =
-            ((Math.random() - 0.5) * (botDifficulty === 'EASY' ? 9 : 4.5) * Math.PI) / 180;
+            ((Math.random() - 0.5) * (isUrgent ? 2 : botDifficulty === 'EASY' ? 8 : 3.5) * Math.PI) /
+            180;
           quat = new THREE.Quaternion()
             .setFromAxisAngle(new THREE.Vector3(0, 1, 0), smallYawRad)
             .multiply(quat);
 
-          // Creative / weird human-like placements ONLY when tower CoM & support can handle it!
+          // Check if any top-layer brick is already side-flipped -> never stack another flipped brick on top!
+          const topLayerHasFlipped = blocks.some((b) => {
+            if (b.isRemoved || b.id === bid || b.layer < base.layer - 1) return false;
+            const bBody = getLiveBody(b.id);
+            const r = bBody ? bBody.rotation() : null;
+            const bq = r
+              ? new THREE.Quaternion(r.x, r.y, r.z, r.w)
+              : new THREE.Quaternion(...b.quaternion);
+            const upY = new THREE.Vector3(0, 1, 0).applyQuaternion(bq).y;
+            return Math.abs(upY) < 0.7;
+          });
+
+          // Creative / weird human-like placements ONLY when NOT urgent, on multi-brick footing (supCnt >= 2),
+          // calm tower CoM, and not stacking on top of an already side-flipped brick!
           const hasSolidFooting =
-            (base.supportArea ?? 3) >= 2.4 &&
-            (base.balanceErr ?? 0) <= 0.28 &&
-            pickedEntry.conseq.tipRisk < 0.55;
+            !isUrgent &&
+            !topLayerHasFlipped &&
+            (base.supportCount ?? 1) >= 2 &&
+            (base.supportArea ?? 3) >= 2.8 &&
+            (base.balanceErr ?? 0) <= 0.22 &&
+            pickedEntry.conseq.tipRisk < 0.48;
+          const adaptChaos =
+            botDifficulty === 'ADAPTIVE' ? getAdaptiveCounterProfile().chaosMirrorLevel : 0;
           const quirkChance =
-            botArchetype === 'TRICKSTER'
-              ? 0.55
-              : botArchetype === 'GAMBLER'
-                ? 0.48
-                : botArchetype === 'SNIPER'
-                  ? 0.3
-                  : 0.18;
+            botDifficulty === 'ADAPTIVE'
+              ? Math.min(0.68, 0.22 + adaptChaos * 0.45)
+              : botArchetype === 'TRICKSTER'
+                ? 0.42
+                : botArchetype === 'GAMBLER'
+                  ? 0.36
+                  : botArchetype === 'SNIPER'
+                    ? 0.22
+                    : 0.12;
 
           if (hasSolidFooting && Math.random() < quirkChance) {
             const tryPos: Vec3 = [base.pos[0], base.pos[1], base.pos[2]];
@@ -3967,11 +4011,15 @@ function TowerPhysicsContent({
             const pulledDist = curVec.distanceTo(bSession.startBlockPos);
 
             // Smart pre-commit load-bearing & friction probe:
+            // - Disabled during urgent timers (Burning Hand / Speedrun Wager / This Ain't Mine) so bot never burns out!
             // - Ignores tiny harmless wood rubs (especially on '?' mystery blocks so bots don't abandon power-ups!)
             // - Immediately aborts if upper blocks are being DRAGGED along the pull axis (load-bearing block!)
-            // - Allows 1 emergency abort on severe upper-block drag even after normal probes are spent
-            const canNormalProbe = botProbesUsedRef.current < profile.maxProbes;
-            const canEmergencyDragAbort = botProbesUsedRef.current < profile.maxProbes + 1;
+            const isBurningOrUrgent = Boolean(
+              thisAintMine || burningBlockId !== null || speedrunUrgent
+            );
+            const canNormalProbe = !isBurningOrUrgent && botProbesUsedRef.current < profile.maxProbes;
+            const canEmergencyDragAbort =
+              !isBurningOrUrgent && botProbesUsedRef.current < profile.maxProbes + 1;
             if (!bSession.committed && pulledDist < 0.32 && canEmergencyDragAbort) {
               let maxUpperShift = 0;
               let maxDragAlongPull = 0;
@@ -4015,6 +4063,7 @@ function TowerPhysicsContent({
                 );
                 body.setAngvel({ x: 0, y: 0, z: 0 }, true);
                 soundEngine.stopSlide();
+                recordAdaptiveBlockLooseness(bSession.blockId, false);
                 botTriedIdsRef.current.add(bSession.blockId);
                 botProbesUsedRef.current += 1;
                 setDragBlockId(null);
@@ -4025,6 +4074,7 @@ function TowerPhysicsContent({
             if (botSessionRef.current) {
               if (!bSession.committed && pulledDist >= 0.35) {
                 bSession.committed = true;
+                recordAdaptiveBlockLooseness(bSession.blockId, true);
                 onGrabBlock(bSession.blockId, true);
               }
 
@@ -4117,7 +4167,7 @@ function TowerPhysicsContent({
                   ? BLOCK_WIDTH * 0.5 + 0.25
                   : BLOCK_HEIGHT;
                 const highGlideY = chosen.pos[1] + clearanceHalfH + 0.42;
-                const lowerTargetY = chosen.pos[1] + 0.1;
+                const lowerTargetY = chosen.pos[1] + 0.05;
 
                 // Stage 2: Glide horizontally HIGH above existing top-layer bricks so we never sweep/bulldoze them!
                 if (!bSession.alignedOverSlot) {

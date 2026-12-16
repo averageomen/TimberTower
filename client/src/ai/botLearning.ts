@@ -200,12 +200,25 @@ export interface RecordedMatchSample {
   reason: string;
 }
 
+export type AiTrainingFocus =
+  | 'BALANCED'
+  | 'SURVIVAL'
+  | 'TRAPS_AND_POWERUPS'
+  | 'STANDOFF';
+
+export type AiDataScope = 'LATEST_GEN' | 'LAST_2_GENS' | 'ALL_DATA';
+
 export interface AiRewardBreakdown {
   avgNetReward: number;
   uniquenessPoints: number;
   humanLikenessPoints: number;
+  trapSettingPoints: number;
+  placementQualityPoints: number;
+  powerUpMasteryPoints: number;
+  standoffCombatPoints: number;
   repetitivenessPenalty: number;
   selfFaultLosses: number;
+  abilitySelfSabotageCount: number;
 }
 
 export interface AiUpdateEvaluationReport {
@@ -444,7 +457,8 @@ export function evaluateAndTrainDataset(
   ds: AiLearningDataset,
   targetVersion: string,
   recordCheckpoint: boolean,
-  anchorOnCurrentModel = false
+  anchorOnCurrentModel = false,
+  focus: AiTrainingFocus = 'BALANCED'
 ): AiUpdateEvaluationReport {
   const baseModel =
     anchorOnCurrentModel && ds.learnedModel
@@ -453,6 +467,10 @@ export function evaluateAndTrainDataset(
   const nextModel = cloneModel(baseModel);
   const prior = baseModel.pullWeights;
   const w = nextModel.pullWeights;
+
+  const focusSurvivalMult = focus === 'SURVIVAL' ? 1.45 : 1.0;
+  const focusTrapMult = focus === 'TRAPS_AND_POWERUPS' ? 1.55 : 1.0;
+  const focusStandoffMult = focus === 'STANDOFF' ? 1.5 : 1.0;
 
   const totalMoves = ds.moves.length;
   const totalMatches = ds.matches.length;
@@ -483,12 +501,18 @@ export function evaluateAndTrainDataset(
   let totalNetReward = 0;
   let totalUniquenessPts = 0;
   let totalHumanLikePts = 0;
+  let totalTrapSettingPts = 0;
+  let totalPlacementQualPts = 0;
+  let totalPowerUpMasteryPts = 0;
+  let totalStandoffCombatPts = 0;
   let totalRepetitivePen = 0;
   let selfFaultLosses = 0;
+  let abilitySelfSabotageCount = 0;
   const recentBotSigs: string[] = [];
 
   // 1. Train pull & placement weights via regularized advantage gradient updates
-  //    with Uniqueness (+), Human-Likeness (+), Repetitiveness (-), and Self-Fault Loss (-) shaping!
+  //    with Uniqueness (+), Human-Likeness (+), Trap-Setting (+), Placement Quality (+/-),
+  //    Repetitiveness (-), and Self-Fault Loss (-) shaping!
   if (totalMoves >= 3) {
     const lr = clamp(6.0 / Math.sqrt(totalMoves + 12), 0.35, 2.4);
     const baselineExpected = baselineSurvival * 1.05 - (1 - baselineSurvival) * 2.8;
@@ -498,7 +522,12 @@ export function evaluateAndTrainDataset(
       let rawReward = 0;
 
       if (sample.survived) {
-        rawReward = 1.0 + (sample.causedNextTurnCollapse ? 0.45 : 0);
+        rawReward = 1.0;
+        if (sample.causedNextTurnCollapse) {
+          const trapPts = 0.55 * focusTrapMult;
+          rawReward += trapPts;
+          totalTrapSettingPts += trapPts;
+        }
 
         if (sample.actorIsBot) {
           const structTag = f.fullThreeCenter
@@ -534,7 +563,7 @@ export function evaluateAndTrainDataset(
           // B. Human-Likeness Reward (hunting '?' power-ups, mixing outer/mid-tower pulls like real players)
           let humanBonus = 0;
           if ((f.mysteryWanted > 0 || f.mysteryDeny > 0) && humanMysteryRate >= 0.2) {
-            humanBonus += 0.34;
+            humanBonus += 0.36 * focusTrapMult;
           }
           if ((f.fullThreeEdge > 0 || f.twoWithCenterEdge > 0) && humanEdgeRate >= 0.2) {
             humanBonus += 0.18;
@@ -548,9 +577,22 @@ export function evaluateAndTrainDataset(
           }
           rawReward += humanBonus;
           totalHumanLikePts += humanBonus;
+
+          // C. Placement Quality Check: reward rock-solid multi-brick placements, punish lucky 1-brick pinnacles!
+          if (sample.placement) {
+            if (sample.placement.supportCount >= 2 && sample.placement.balanceErr <= 0.16) {
+              const pq = 0.24 * focusSurvivalMult;
+              rawReward += pq;
+              totalPlacementQualPts += pq;
+            } else if (sample.placement.supportCount <= 1) {
+              const pPen = 0.45 * focusSurvivalMult;
+              rawReward -= pPen;
+              totalPlacementQualPts -= pPen;
+            }
+          }
         }
       } else {
-        // C. Heavy Self-Fault Loss Punishment!
+        // D. Heavy Self-Fault Loss Punishment!
         if (sample.actorIsBot) {
           const isPullPhaseSelfFault = !sample.placement;
           const isBadPlacementSelfFault = Boolean(
@@ -558,13 +600,13 @@ export function evaluateAndTrainDataset(
               (sample.placement.balanceErr > 0.25 || sample.placement.supportCount <= 1)
           );
           if (isPullPhaseSelfFault) {
-            rawReward = -3.6;
+            rawReward = -3.6 * focusSurvivalMult;
             selfFaultLosses += 1;
           } else if (isBadPlacementSelfFault) {
-            rawReward = -3.4;
+            rawReward = -3.4 * focusSurvivalMult;
             selfFaultLosses += 1;
           } else {
-            rawReward = -2.6;
+            rawReward = -2.6 * focusSurvivalMult;
             selfFaultLosses += 1;
           }
         } else {
@@ -659,10 +701,23 @@ export function evaluateAndTrainDataset(
       cur.winRiskSum += ab.towerRisk;
       cur.winRiskCount += 1;
     }
-    if (ab.causedOpponentCollapseSoon) cur.traps += 1;
+    if (ab.causedOpponentCollapseSoon) {
+      cur.traps += 1;
+      if (ab.actorIsBot) {
+        totalTrapSettingPts += 0.55 * focusTrapMult;
+        totalPowerUpMasteryPts += 0.55 * focusTrapMult;
+      }
+    }
     if (typeof ab.survivedOwnTurn === 'boolean') {
       cur.survivedOwnDenom += 1;
-      if (ab.survivedOwnTurn) cur.survivedOwn += 1;
+      if (ab.survivedOwnTurn) {
+        cur.survivedOwn += 1;
+        if (ab.actorIsBot) totalPowerUpMasteryPts += 0.28 * focusTrapMult;
+      } else if (ab.actorIsBot) {
+        // Self-sabotage penalty (e.g. burning out after Burning Hand or losing Speedrun Wager!)
+        abilitySelfSabotageCount += 1;
+        totalPowerUpMasteryPts -= 0.85 * focusSurvivalMult;
+      }
     }
     if (ab.targetZone && cur.zoneWins[ab.targetZone]) {
       cur.zoneWins[ab.targetZone].n += 1;
@@ -741,6 +796,18 @@ export function evaluateAndTrainDataset(
   const standoffs = ds.standoffs ?? [];
   let standoffWinRate: number | null = null;
   if (standoffs.length > 0) {
+    for (const s of standoffs) {
+      const sAcc = s.shotsFired > 0 ? s.shotsHit / s.shotsFired : 0;
+      const sHs = s.shotsHit > 0 ? s.headshots / s.shotsHit : 0;
+      if (s.botFellOff) {
+        totalStandoffCombatPts -= 1.5 * focusStandoffMult;
+      } else if (s.botWon) {
+        totalStandoffCombatPts +=
+          (0.5 + (sAcc >= 0.5 ? 0.25 : 0) + (sHs >= 0.3 ? 0.25 : 0)) * focusStandoffMult;
+      } else {
+        totalStandoffCombatPts -= 0.35 * focusStandoffMult;
+      }
+    }
     const sw = nextModel.standoffWeights;
     const sWins = standoffs.filter((s) => s.botWon).length;
     standoffWinRate = sWins / standoffs.length;
@@ -802,8 +869,13 @@ export function evaluateAndTrainDataset(
     avgNetReward: Number((totalMoves > 0 ? totalNetReward / totalMoves : 0).toFixed(2)),
     uniquenessPoints: Number(totalUniquenessPts.toFixed(1)),
     humanLikenessPoints: Number(totalHumanLikePts.toFixed(1)),
+    trapSettingPoints: Number(totalTrapSettingPts.toFixed(1)),
+    placementQualityPoints: Number(totalPlacementQualPts.toFixed(1)),
+    powerUpMasteryPoints: Number(totalPowerUpMasteryPts.toFixed(1)),
+    standoffCombatPoints: Number(totalStandoffCombatPts.toFixed(1)),
     repetitivenessPenalty: Number(totalRepetitivePen.toFixed(1)),
     selfFaultLosses,
+    abilitySelfSabotageCount,
   };
 
   const report: AiUpdateEvaluationReport = {
@@ -1921,6 +1993,8 @@ export async function patchAndUpgradeAiModel(options?: {
   label?: string;
   notes?: string;
   publishLive?: boolean;
+  focus?: AiTrainingFocus;
+  dataScope?: AiDataScope;
   onProgress?: (pct: number, stage: string) => void;
 }): Promise<AiPatchResult> {
   const prevGen = dataset.learnedModel.generation;
@@ -2067,11 +2141,19 @@ export async function patchAndUpgradeAiModel(options?: {
     ...dataset.standoffs.map((s) => s.modelGeneration),
   ].filter((g): g is number => typeof g === 'number' && Number.isFinite(g));
 
+  const dataScope: AiDataScope = options?.dataScope ?? 'LATEST_GEN';
+  const focus: AiTrainingFocus = options?.focus ?? 'BALANCED';
+
   let targetFilterGen: number | null = null;
-  if (allTaggedGens.some((g) => g >= prevGen)) {
-    targetFilterGen = prevGen;
-  } else if (allTaggedGens.length > 0) {
-    targetFilterGen = Math.max(...allTaggedGens);
+  if (dataScope !== 'ALL_DATA') {
+    const baseGen = allTaggedGens.some((g) => g >= prevGen)
+      ? prevGen
+      : allTaggedGens.length > 0
+        ? Math.max(...allTaggedGens)
+        : null;
+    if (baseGen !== null) {
+      targetFilterGen = dataScope === 'LAST_2_GENS' ? Math.max(1, baseGen - 1) : baseGen;
+    }
   }
 
   const filteredMoves =
@@ -2137,7 +2219,7 @@ export async function patchAndUpgradeAiModel(options?: {
     standoffs: filteredStandoffs,
     matches: filteredMatches,
   };
-  const report = evaluateAndTrainDataset(trainingSlice, APP_VERSION, true, true);
+  const report = evaluateAndTrainDataset(trainingSlice, APP_VERSION, true, true, focus);
   dataset.learnedModel = cloneModel(trainingSlice.learnedModel);
   dataset.updateReports = [...dataset.updateReports, report].slice(-MAX_STORED_REPORTS);
 

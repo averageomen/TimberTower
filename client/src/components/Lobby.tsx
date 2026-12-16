@@ -60,8 +60,10 @@ import {
 } from '../utils/updater';
 import { BOT_NAMES } from '../ai/botBrain';
 import {
+  AiDataScope,
   AiLearningSummary,
   AiPatchResult,
+  AiTrainingFocus,
   checkAndInstallLiveAiUpdate,
   deleteLocalModelSnapshot,
   getActiveBotModel,
@@ -892,6 +894,8 @@ export function Lobby({
   const [patchLabelDraft, setPatchLabelDraft] = useState<string>('');
   const [patchNotesDraft, setPatchNotesDraft] = useState<string>('');
   const [patchPublishLive, setPatchPublishLive] = useState<boolean>(true);
+  const [patchFocus, setPatchFocus] = useState<AiTrainingFocus>('BALANCED');
+  const [patchDataScope, setPatchDataScope] = useState<AiDataScope>('LATEST_GEN');
   const [patchingAi, setPatchingAi] = useState<boolean>(false);
   const [patchProgress, setPatchProgress] = useState<{ pct: number; stage: string }>({
     pct: 0,
@@ -912,6 +916,8 @@ export function Lobby({
     superPowerUpsEnabled: true,
     speedMultiplier: 2,
     targetMatches: 0,
+    rotateModes: false,
+    autoPatchOnFinish: true,
   });
   const keySeqBufferRef = useRef<string>('');
 
@@ -2061,6 +2067,7 @@ export function Lobby({
                         <option value="EASY">Easy AI</option>
                         <option value="NORMAL">Normal AI</option>
                         <option value="HARD">Hard AI</option>
+                        <option value="ADAPTIVE">🧠 Adaptive AI</option>
                       </select>
                       <button
                         type="button"
@@ -2455,15 +2462,15 @@ export function Lobby({
                               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-stone-950/80 px-2.5 py-2"
                             >
                               <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-200">
-                                <span>🤖</span>
+                                <span>{diff === 'ADAPTIVE' ? '🧠' : '🤖'}</span>
                                 <span>
                                   {localBotOpponents.length === 1
-                                    ? BOT_NAMES[diff].replace(/^🤖\s*/, '')
-                                    : `${BOT_NAMES[diff].replace(/^🤖\s*/, '')} #${idx + 1}`}
+                                    ? BOT_NAMES[diff].replace(/^[🤖🧠]\s*/, '')
+                                    : `${BOT_NAMES[diff].replace(/^[🤖🧠]\s*/, '')} #${idx + 1}`}
                                 </span>
                               </div>
                               <div className="flex items-center gap-1">
-                                {(['EASY', 'NORMAL', 'HARD'] as const).map((tier) => (
+                                {(['EASY', 'NORMAL', 'HARD', 'ADAPTIVE'] as const).map((tier) => (
                                   <button
                                     key={tier}
                                     type="button"
@@ -2474,11 +2481,19 @@ export function Lobby({
                                     }
                                     className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
                                       diff === tier
-                                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                                        ? tier === 'ADAPTIVE'
+                                          ? 'border-purple-400 bg-purple-500/30 text-purple-100'
+                                          : 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
                                         : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
                                     }`}
                                   >
-                                    {tier === 'EASY' ? 'Easy' : tier === 'NORMAL' ? 'Normal' : 'Hard'}
+                                    {tier === 'EASY'
+                                      ? 'Easy'
+                                      : tier === 'NORMAL'
+                                        ? 'Normal'
+                                        : tier === 'HARD'
+                                          ? 'Hard'
+                                          : '🧠 Adaptive'}
                                   </button>
                                 ))}
                                 {localBotOpponents.length > 1 && (
@@ -2785,7 +2800,7 @@ export function Lobby({
                         type="text"
                         value={patchLabelDraft}
                         onChange={(e) => setPatchLabelDraft(e.target.value)}
-                        placeholder={`Label (e.g. Gen #${aiSummary.generation + 1} Power-Up Patch)`}
+                        placeholder={`Label (e.g. Gen #${aiSummary.generation + 1} Patch)`}
                         className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
                       />
                       <input
@@ -2795,6 +2810,37 @@ export function Lobby({
                         placeholder="Optional patch notes..."
                         className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
                       />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-stone-400">
+                          Data Scope
+                        </div>
+                        <select
+                          value={patchDataScope}
+                          onChange={(e) => setPatchDataScope(e.target.value as AiDataScope)}
+                          className="w-full rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] font-bold text-cyan-200 outline-none focus:border-cyan-400"
+                        >
+                          <option value="LATEST_GEN">🎯 Latest Gen Only (Recommended)</option>
+                          <option value="LAST_2_GENS">📊 Last 2 Generations</option>
+                          <option value="ALL_DATA">🌐 All Recorded Data</option>
+                        </select>
+                      </div>
+                      <div>
+                        <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-stone-400">
+                          Reward Focus
+                        </div>
+                        <select
+                          value={patchFocus}
+                          onChange={(e) => setPatchFocus(e.target.value as AiTrainingFocus)}
+                          className="w-full rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] font-bold text-purple-200 outline-none focus:border-purple-400"
+                        >
+                          <option value="BALANCED">⚖️ Balanced All-Rounder</option>
+                          <option value="SURVIVAL">🛡️ Survival &amp; Placement Stability</option>
+                          <option value="TRAPS_AND_POWERUPS">😈 Trap-Setting &amp; Power-Ups</option>
+                          <option value="STANDOFF">🔫 Standoff Combat Specialist</option>
+                        </select>
+                      </div>
                     </div>
                     <label className="flex cursor-pointer items-center gap-2 text-[11px] text-stone-300">
                       <input
@@ -2848,11 +2894,29 @@ export function Lobby({
                               <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-purple-200">
                                 🧑 Human-Like +{lastPatchResult.rewardBreakdown.humanLikenessPoints}
                               </span>
+                              <span className="rounded bg-orange-500/20 px-1.5 py-0.5 text-orange-200">
+                                😈 Traps +{lastPatchResult.rewardBreakdown.trapSettingPoints}
+                              </span>
+                              <span className="rounded bg-teal-500/20 px-1.5 py-0.5 text-teal-200">
+                                🧱 Placement {lastPatchResult.rewardBreakdown.placementQualityPoints >= 0 ? '+' : ''}
+                                {lastPatchResult.rewardBreakdown.placementQualityPoints}
+                              </span>
+                              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-indigo-200">
+                                ⚡ Abilities {lastPatchResult.rewardBreakdown.powerUpMasteryPoints >= 0 ? '+' : ''}
+                                {lastPatchResult.rewardBreakdown.powerUpMasteryPoints}
+                              </span>
+                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-sky-200">
+                                🔫 Standoff {lastPatchResult.rewardBreakdown.standoffCombatPoints >= 0 ? '+' : ''}
+                                {lastPatchResult.rewardBreakdown.standoffCombatPoints}
+                              </span>
                               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200">
                                 🔁 Repetitive -{lastPatchResult.rewardBreakdown.repetitivenessPenalty}
                               </span>
                               <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-200">
                                 💥 Self-Faults: {lastPatchResult.rewardBreakdown.selfFaultLosses}
+                                {lastPatchResult.rewardBreakdown.abilitySelfSabotageCount > 0
+                                  ? ` (+${lastPatchResult.rewardBreakdown.abilitySelfSabotageCount} ability)`
+                                  : ''}
                               </span>
                             </>
                           )}
@@ -2870,6 +2934,8 @@ export function Lobby({
                             label: patchLabelDraft,
                             notes: patchNotesDraft,
                             publishLive: patchPublishLive,
+                            focus: patchFocus,
+                            dataScope: patchDataScope,
                             onProgress: (pct, stage) => setPatchProgress({ pct, stage }),
                           });
                           setLastPatchResult(res);
@@ -3141,8 +3207,8 @@ export function Lobby({
                     <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                       Simulation Speed
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {([1, 2, 3] as const).map((sp) => (
+                    <div className="grid grid-cols-4 gap-1">
+                      {([1, 2, 3, 5] as const).map((sp) => (
                         <button
                           key={sp}
                           type="button"
@@ -3265,6 +3331,52 @@ export function Lobby({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Training Automation Toggles */}
+                <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-stone-800 bg-stone-900/65 p-2.5 sm:grid-cols-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-stone-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selfPlayConfig.rotateModes)}
+                      onChange={(e) =>
+                        setSelfPlayConfig((c) => ({ ...c, rotateModes: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 accent-cyan-400"
+                    />
+                    <span>🔄 Rotate All Modes</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-stone-200">
+                    <input
+                      type="checkbox"
+                      checked={selfPlayConfig.superPowerUpsEnabled}
+                      onChange={(e) =>
+                        setSelfPlayConfig((c) => ({
+                          ...c,
+                          superPowerUpsEnabled: e.target.checked,
+                        }))
+                      }
+                      className="h-3.5 w-3.5 accent-purple-400"
+                    />
+                    <span>⚡ Super Power-Ups</span>
+                  </label>
+                  <label
+                    className={`flex cursor-pointer items-center gap-2 text-[11px] font-semibold ${
+                      selfPlayConfig.targetMatches > 0 ? 'text-emerald-200' : 'text-stone-500'
+                    }`}
+                    title="Select 5, 10, or 25 Matches to enable automatic patching on batch finish"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={selfPlayConfig.targetMatches <= 0}
+                      checked={Boolean(selfPlayConfig.autoPatchOnFinish) && selfPlayConfig.targetMatches > 0}
+                      onChange={(e) =>
+                        setSelfPlayConfig((c) => ({ ...c, autoPatchOnFinish: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 accent-emerald-400"
+                    />
+                    <span>🤖 Auto-Patch Batch</span>
+                  </label>
                 </div>
 
                 <button

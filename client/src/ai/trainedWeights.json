@@ -1,33 +1,33 @@
 {
-  "trainedForVersion": "1.0.56",
-  "generation": 11,
-  "trainedAt": "2026-12-16T00:43:00.205Z",
+  "trainedForVersion": "1.0.57",
+  "generation": 12,
+  "trainedAt": "2026-12-16T14:41:21.633Z",
   "evaluatedMatches": 158,
-  "evaluatedMoves": 528,
+  "evaluatedMoves": 532,
   "evaluatedStandoffs": 39,
   "pullWeights": {
-    "fullThreeCenter": 180.694,
-    "fullThreeEdge": 166.619,
-    "twoWithCenterEdge": 61.896,
-    "twoCenterRisky": -131.434,
-    "twoOuterRisky": -116.89,
-    "singlePillar": -347.846,
-    "layerHeightGain": 1.481,
-    "upperLoadPenalty": -5.628,
+    "fullThreeCenter": 195.205,
+    "fullThreeEdge": 188.84,
+    "twoWithCenterEdge": 62.832,
+    "twoCenterRisky": -131.278,
+    "twoOuterRisky": -117.242,
+    "singlePillar": -348.528,
+    "layerHeightGain": 1.59,
+    "upperLoadPenalty": -4,
     "tungstenPenalty": -130,
     "heavyPenalty": -62,
     "burnPenalty": -30,
-    "icePenalty": -23.387,
-    "oilPenalty": -26.672,
+    "icePenalty": -24.208,
+    "oilPenalty": -29.311,
     "bouncyPenalty": -12,
-    "poopedPenalty": -7.705,
-    "mysteryWantedBonus": 114.24,
-    "mysteryDenyBonus": 25.68
+    "poopedPenalty": -7.601,
+    "mysteryWantedBonus": 132.524,
+    "mysteryDenyBonus": 24.999
   },
   "placementWeights": {
     "supportAreaGain": 6.5,
     "supportCountGain": 3.2,
-    "balanceErrorPenalty": 15.997
+    "balanceErrorPenalty": 16
   },
   "abilityWeights": {
     "divineMinRisk": 0.17,
@@ -330,12 +330,12 @@
     }
   },
   "standoffWeights": {
-    "aimSpreadRad": 0.076,
-    "headshotBias": 0.39,
-    "fireCooldownMs": 435,
-    "crouchOnHitChance": 0.48,
-    "edgeMargin": 0.275,
-    "strafeIntervalMs": 740,
-    "aggression": 0.755
+    "aimSpreadRad": 0.118,
+    "headshotBias": 0.24,
+    "fireCooldownMs": 565,
+    "crouchOnHitChance": 0.45,
+    "edgeMargin": 0.3,
+    "strafeIntervalMs": 860,
+    "aggression": 0.56
   }
 }

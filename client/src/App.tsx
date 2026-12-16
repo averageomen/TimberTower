@@ -28,6 +28,7 @@ import {
   BotArchetype,
   getAiLearningSummary,
   initAiLearningSystem,
+  patchAndUpgradeAiModel,
   recordBotAbilityActivation,
   recordBotMatchFinished,
   recordPendingPullMove,
@@ -35,6 +36,15 @@ import {
   startNewBotMatchTelemetry,
   subscribeAiLearning,
 } from './ai/botLearning';
+import {
+  observeAdaptiveMatchResult,
+  observeHumanAbilityUse,
+  observeHumanPlacement,
+  observeHumanPull,
+  observeHumanSurvivedMove,
+  onAdaptiveAiRematch,
+  resetAdaptiveAiSession,
+} from './ai/adaptiveSession';
 import {
   AbilityNoticeState,
   advanceBurningBlocksOnTurn,
@@ -430,17 +440,20 @@ export default function App() {
     [matchResetVersion]
   );
   const [selfPlaySession, setSelfPlaySession] = useState<{
-    speed: 1 | 2 | 3;
+    speed: 1 | 2 | 3 | 5;
     targetMatches: number;
     completedMatches: number;
     paused: boolean;
     sessionStartMoves: number;
+    rotateModes: boolean;
+    autoPatchOnFinish: boolean;
+    autoPatched?: boolean;
   } | null>(null);
   const [openLabOnLobbyReturn, setOpenLabOnLobbyReturn] = useState<boolean>(false);
   const [liveAiSummary, setLiveAiSummary] = useState<AiLearningSummary>(() =>
     getAiLearningSummary()
   );
-  const selfPlaySpeedRef = useRef<1 | 2 | 3>(1);
+  const selfPlaySpeedRef = useRef<1 | 2 | 3 | 5>(1);
   selfPlaySpeedRef.current = selfPlaySession?.speed ?? 1;
 
   const remotePhysicsFrames = useRef<
@@ -1019,6 +1032,7 @@ export default function App() {
 
   const handleCreateOnlineRoom = (playerName: string) => {
     soundEngine.unlock();
+    resetAdaptiveAiSession();
     setMode('ONLINE');
     setChatMessages([]);
     setLobbyError(null);
@@ -1027,6 +1041,7 @@ export default function App() {
 
   const handleJoinOnlineRoom = (roomId: string, playerName: string) => {
     soundEngine.unlock();
+    resetAdaptiveAiSession();
     setMode('ONLINE');
     setChatMessages([]);
     setLobbyError(null);
@@ -1041,6 +1056,7 @@ export default function App() {
 
   const handleLeaveOnlineRoom = () => {
     void supabaseMultiplayer.leaveRoom();
+    resetAdaptiveAiSession();
     prevOnlineRoomRef.current = null;
     setOnlineRoomState(null);
     setChatMessages([]);
@@ -1077,6 +1093,7 @@ export default function App() {
     setBotHoveredBlockId(null);
     setSelfPlaySession(null);
     setOpenLabOnLobbyReturn(false);
+    resetAdaptiveAiSession();
     startNewBotMatchTelemetry();
     setMode('LOCAL');
     const rosterNames =
@@ -1155,6 +1172,7 @@ export default function App() {
     setBotReadyToMove(false);
     setBotHoveredBlockId(null);
     setOpenLabOnLobbyReturn(false);
+    resetAdaptiveAiSession();
     startNewBotMatchTelemetry();
     setMode('LOCAL');
 
@@ -1180,6 +1198,9 @@ export default function App() {
       completedMatches: 0,
       paused: false,
       sessionStartMoves: getAiLearningSummary().totalMovesLearned,
+      rotateModes: Boolean(cfg.rotateModes),
+      autoPatchOnFinish: Boolean(cfg.autoPatchOnFinish),
+      autoPatched: false,
     });
 
     setChatMessages([
@@ -1252,6 +1273,10 @@ export default function App() {
             riskAppetite: actorRisk,
             wantsMysteryPowerUp: Boolean(!activePlayer?.powerUp && powerUpsOn),
           });
+          if (!activePlayer?.isBot) {
+            const { highestLayer } = getHighestOccupiedLayer(localRoomState.blocks);
+            observeHumanPull(localRoomState.blocks, blockId, highestLayer);
+          }
         }
         const localPool = (
           localRoomState.presetMode === 'GROUP_EFFORT'
@@ -1788,6 +1813,9 @@ export default function App() {
                 : undefined,
             archetype: actorPlayer?.isBot ? getBotArchetypeForPlayer(actorId) : undefined,
           });
+          if (!actorPlayer?.isBot) {
+            observeHumanAbilityUse(powerUp);
+          }
         }
 
         const actorName = actorPlayer?.name ?? 'Player';
@@ -3310,8 +3338,12 @@ export default function App() {
     ) => {
       if (mode === 'LOCAL') {
         const gluedThisPlacement = Boolean(localRoomState?.superglueArmed);
-        const activePlayerName =
-          localRoomState?.players[localRoomState.currentTurnIndex]?.name ?? 'Player';
+        const activePl = localRoomState?.players[localRoomState.currentTurnIndex];
+        const activePlayerName = activePl?.name ?? 'Player';
+        if (activePl && !activePl.isBot) {
+          observeHumanPlacement(finalTransform.position, finalTransform.quaternion);
+          observeHumanSurvivedMove();
+        }
         const isLocalGroupEffort =
           localRoomState?.presetMode === 'GROUP_EFFORT' && Boolean(localRoomState.groupEffort);
         let groupEffortAllDone = false;
@@ -3780,6 +3812,7 @@ export default function App() {
 
   const handleRematch = useCallback(() => {
     soundEngine.unlock();
+    onAdaptiveAiRematch();
     if (mode === 'LOCAL') {
       clearLocalTimers();
       latestLocalSimTransformsRef.current.clear();
@@ -3865,6 +3898,7 @@ export default function App() {
     if (mode === 'ONLINE') {
       handleLeaveOnlineRoom();
     } else {
+      resetAdaptiveAiSession();
       setLocalRoomState(null);
       setMode('ONLINE');
       setChatMessages([]);
@@ -4794,6 +4828,10 @@ export default function App() {
     if (lastRecordedBotGameOverRef.current === matchKey) return;
     lastRecordedBotGameOverRef.current = matchKey;
     recordBotMatchFinished(localRoomState);
+    if (localRoomState.players.some((p) => p.isBot) && localRoomState.players.some((p) => !p.isBot)) {
+      const winner = localRoomState.players.find((p) => p.id === localRoomState.winnerId);
+      observeAdaptiveMatchResult(Boolean(winner?.isBot));
+    }
 
     if (selfPlaySession) {
       setSelfPlaySession((prev) =>
@@ -4808,7 +4846,7 @@ export default function App() {
     Boolean(selfPlaySession),
   ]);
 
-  // Auto-Rematch loop for Bot-vs-Bot AI Self-Play Training Lab
+  // Auto-Rematch loop (with optional Mode Rotation & Auto-Patch on Finish!) for AI Self-Play Training Lab
   useEffect(() => {
     if (
       mode !== 'LOCAL' ||
@@ -4823,11 +4861,71 @@ export default function App() {
       selfPlaySession.targetMatches > 0 &&
       selfPlaySession.completedMatches >= selfPlaySession.targetMatches
     ) {
+      if (selfPlaySession.autoPatchOnFinish && !selfPlaySession.autoPatched) {
+        setSelfPlaySession((prev) => (prev ? { ...prev, autoPatched: true } : null));
+        void patchAndUpgradeAiModel({
+          label: `Auto-Patch (${selfPlaySession.completedMatches} Self-Play matches)`,
+          publishLive: false,
+        }).then((res) => {
+          setChatMessages((prev) => [
+            ...prev.slice(-40),
+            {
+              id: `autopatch-${Date.now()}`,
+              senderId: 'system',
+              senderName: 'AI Training Lab',
+              message: `🧬 Auto-Patched Gen #${res.prevGen} → Gen #${res.nextGen} (${res.totalMoves} moves · ${res.survivalRatePct}% survival)!`,
+              emoji: '🧬',
+              system: true,
+              timestamp: Date.now(),
+            },
+          ]);
+        });
+      }
       return;
     }
-    const delayMs = selfPlaySession.speed >= 3 ? 850 : selfPlaySession.speed >= 2 ? 1150 : 1550;
+    const delayMs =
+      selfPlaySession.speed >= 5
+        ? 450
+        : selfPlaySession.speed >= 3
+          ? 850
+          : selfPlaySession.speed >= 2
+            ? 1150
+            : 1550;
     const tid = window.setTimeout(() => {
-      handleRematch();
+      if (selfPlaySession.rotateModes) {
+        const rotation: GamePresetMode[] = [
+          'STANDARD',
+          'SUPER_STACK',
+          'GUN_JENGA',
+          'HOT_TOWER',
+          'BOUNCE_HOUSE',
+        ];
+        const nextPreset = rotation[selfPlaySession.completedMatches % rotation.length];
+        setLocalRoomState((prev) => {
+          if (!prev) return prev;
+          const allBots = prev.players.map((p) => ({
+            name: p.name,
+            difficulty: p.botDifficulty ?? 'HARD',
+          }));
+          const fresh = createLocalRoomState(
+            [],
+            'CLASSIC',
+            nextPreset,
+            prev.customConfig,
+            prev.superPowerUpsEnabled !== false,
+            null,
+            allBots
+          );
+          return {
+            ...fresh,
+            towerRestoreVersion: prev.towerRestoreVersion + 1,
+          };
+        });
+        setMatchResetVersion((v) => v + 1);
+        startNewBotMatchTelemetry();
+      } else {
+        handleRematch();
+      }
     }, delayMs);
     return () => window.clearTimeout(tid);
   }, [
@@ -4836,6 +4934,9 @@ export default function App() {
     selfPlaySession?.completedMatches,
     selfPlaySession?.targetMatches,
     selfPlaySession?.speed,
+    selfPlaySession?.rotateModes,
+    selfPlaySession?.autoPatchOnFinish,
+    selfPlaySession?.autoPatched,
     localRoomState?.status,
     handleRematch,
   ]);
@@ -4885,10 +4986,15 @@ export default function App() {
         blocks: prev.blocks.length > 0 ? prev.blocks : cur.blocks,
         blockId: cur.activeBlockId,
         actorId: turnPlayer?.id,
-        actorIsBot: false,
+        actorIsBot: Boolean(turnPlayer?.isBot),
         difficulty: 'HARD',
         wantsMysteryPowerUp: Boolean(!turnPlayer?.powerUp && cur.powerUpsEnabled !== false),
       });
+      if (turnPlayer && !turnPlayer.isBot) {
+        const refBlocks = prev.blocks.length > 0 ? prev.blocks : cur.blocks;
+        const { highestLayer } = getHighestOccupiedLayer(refBlocks);
+        observeHumanPull(refBlocks, cur.activeBlockId, highestLayer);
+      }
     }
 
     // 3. Any online human player activated a power-up
@@ -4904,7 +5010,7 @@ export default function App() {
       );
       recordBotAbilityActivation({
         actorId: actorIdResolved,
-        actorIsBot: false,
+        actorIsBot: Boolean(actor?.isBot),
         powerUp: notice.powerUp,
         timing: isOffTurn
           ? 'OFF_TURN'
@@ -4918,11 +5024,21 @@ export default function App() {
         targetZone: cur.activeTurnZoneCall ?? undefined,
         targetRow: cur.activeTurnRowCall ?? undefined,
       });
+      if (actor && !actor.isBot) {
+        observeHumanAbilityUse(notice.powerUp);
+      }
     }
 
     // 4. Online move settled cleanly!
     if (cur.blocksMovedCount > prev.blocksMovedCount && cur.status === 'PLAYING') {
       resolvePendingMoveOutcome(true);
+      const prevTurnPlayer = prev.blocks.length > 0 ? cur.players[cur.currentTurnIndex] : null;
+      if (prev.activeBlockId !== null && (!prevTurnPlayer || !prevTurnPlayer.isBot)) {
+        const placedBlk = cur.blocks.find((b) => b.id === prev.activeBlockId);
+        if (placedBlk) {
+          observeHumanPlacement(placedBlk.position, placedBlk.quaternion);
+        }
+      }
     }
 
     // 5. Elimination collapse / timeout occurred mid-match
@@ -5341,7 +5457,7 @@ export default function App() {
 
           <div className="mt-2 flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1">
-              {([1, 2, 3] as const).map((sp) => (
+              {([1, 2, 3, 5] as const).map((sp) => (
                 <button
                   key={sp}
                   type="button"

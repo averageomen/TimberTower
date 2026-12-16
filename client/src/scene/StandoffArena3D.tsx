@@ -7,6 +7,11 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { soundEngine } from '../audio/soundEngine';
 import { getActiveBotModel, recordStandoffTelemetry } from '../ai/botLearning';
 import {
+  getAdaptiveCounterProfile,
+  observeAdaptiveStandoffHit,
+  observeAdaptiveStandoffResult,
+} from '../ai/adaptiveSession';
+import {
   BLOCK_HEIGHT,
   BLOCK_LENGTH,
   BLOCK_WIDTH,
@@ -1964,6 +1969,7 @@ export function StandoffArena3D({
         const botWon = isLocalMode
           ? winnerId !== localRoleId
           : botFighterIdSet.has(winnerId);
+        observeAdaptiveStandoffResult(botWon);
         recordStandoffTelemetry({
           difficulty: botDifficulty ?? 'NORMAL',
           isFreeForAll: fightersList.length > 2,
@@ -2289,10 +2295,33 @@ export function StandoffArena3D({
       !resolvedSentRef.current;
     if (shouldSimulateBots) {
       const sw = getActiveBotModel().standoffWeights;
+      const adaptProfile =
+        botDifficulty === 'ADAPTIVE' ? getAdaptiveCounterProfile() : null;
+      const adaptThreat = adaptProfile?.playerSkillThreat ?? 0;
+      // General AI is tuned fairer (wider spread, slightly slower cadence);
+      // ADAPTIVE starts fair and dynamically sharpens mid-duel whenever the player out-aims or beats it!
       const diffAimScale =
-        botDifficulty === 'EASY' ? 1.45 : botDifficulty === 'HARD' ? 0.82 : 1.0;
+        botDifficulty === 'EASY'
+          ? 1.65
+          : botDifficulty === 'ADAPTIVE'
+            ? Math.max(0.72, 1.14 - adaptThreat * 0.42)
+            : botDifficulty === 'HARD'
+              ? 1.05
+              : 1.25;
       const diffCooldownScale =
-        botDifficulty === 'EASY' ? 1.28 : botDifficulty === 'HARD' ? 0.86 : 1.0;
+        botDifficulty === 'EASY'
+          ? 1.4
+          : botDifficulty === 'ADAPTIVE'
+            ? Math.max(0.8, 1.08 - adaptThreat * 0.28)
+            : botDifficulty === 'HARD'
+              ? 1.02
+              : 1.15;
+      const effectiveHeadshotBias =
+        botDifficulty === 'ADAPTIVE'
+          ? Math.min(0.46, sw.headshotBias + adaptThreat * 0.18)
+          : botDifficulty === 'EASY'
+            ? sw.headshotBias * 0.6
+            : sw.headshotBias;
       if (botStandoffStatsRef.current.activeStartedAt === null) {
         botStandoffStatsRef.current.activeStartedAt = now;
       }
@@ -2585,13 +2614,13 @@ export function StandoffArena3D({
           const liveMuzzleY = bot.pos.y + (bot.crouching ? 0.29 : 0.42);
           const shotOrigin = new THREE.Vector3(bot.pos.x, liveMuzzleY, bot.pos.z);
           // Aim at whichever part of the enemy actually has clear Line of Sight!
-          const aimForHead = hasHeadLOS && (!hasBodyLOS || Math.random() < sw.headshotBias);
+          const aimForHead = hasHeadLOS && (!hasBodyLOS || Math.random() < effectiveHeadshotBias);
           const aimTargetY = aimForHead ? targetHeadY : targetBodyMidY + 0.04;
           const rawSpread = horizDist * sw.aimSpreadRad * diffAimScale;
           const spread = THREE.MathUtils.clamp(
-            myEliminatedRef.current ? rawSpread * 0.72 : rawSpread,
-            0.12,
-            0.46
+            myEliminatedRef.current ? rawSpread * 0.78 : rawSpread,
+            botDifficulty === 'ADAPTIVE' ? Math.max(0.12, 0.19 - adaptThreat * 0.07) : 0.18,
+            0.56
           );
           const aimVec = new THREE.Vector3(
             targetRt.pos.x - shotOrigin.x + (Math.random() - 0.5) * spread,
@@ -2657,6 +2686,9 @@ export function StandoffArena3D({
             botStandoffStatsRef.current.shotsHit += 1;
             if (isHead) botStandoffStatsRef.current.headshots += 1;
             botStandoffStatsRef.current.damageDealt += dmg;
+            if (targetId === localRoleId) {
+              observeAdaptiveStandoffHit(false, dmg, isHead);
+            }
             targetRt.hp = Math.max(0, targetRt.hp - dmg);
             if (targetId === localRoleId) {
               damageFlashIdRef.current += 1;
@@ -3022,6 +3054,7 @@ export function StandoffArena3D({
                 victimRt.hp = newHp;
                 if ((isLocalMode || isBotHost) && bestHitTargetId !== localRoleId) {
                   botStandoffStatsRef.current.damageTaken += damage;
+                  observeAdaptiveStandoffHit(true, damage, bestIsHeadshot);
                   const sw = getActiveBotModel().standoffWeights;
                   // Reactive evasion when hit: evasive jump OR crouch-dodge + strafe juke!
                   if (victimRt.grounded && Math.random() < 0.52) {

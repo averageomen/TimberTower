@@ -919,7 +919,7 @@ export interface Player {
   botDifficulty?: BotDifficulty;
 }
 
-export type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD';
+export type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD' | 'ADAPTIVE';
 
 export interface SelfPlayTrainingConfig {
   botCount: 2 | 3 | 4;
@@ -927,9 +927,13 @@ export interface SelfPlayTrainingConfig {
   presetMode: GamePresetMode;
   rulesMode: GameRulesMode;
   superPowerUpsEnabled: boolean;
-  speedMultiplier: 1 | 2 | 3;
+  speedMultiplier: 1 | 2 | 3 | 5;
   /** 0 = Continuous infinite loop until stopped; >0 = stop auto-rematch after N matches */
   targetMatches: number;
+  /** When true, automatically cycles through Standard, Super Stack, GunJenga, Hot Tower & Bounce House on rematch. */
+  rotateModes?: boolean;
+  /** When true and targetMatches > 0, automatically runs Evaluate & Patch AI when the batch finishes. */
+  autoPatchOnFinish?: boolean;
 }
 
 export interface BlockState {

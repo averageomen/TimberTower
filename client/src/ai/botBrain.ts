@@ -5,6 +5,10 @@ import {
   scorePullFeatures,
 } from './botLearning';
 import {
+  getAdaptiveCounterProfile,
+  getAdaptiveSession,
+} from './adaptiveSession';
+import {
   BlockState,
   BLOCK_HEIGHT,
   BotDifficulty,
@@ -78,12 +82,24 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     abilityUseChance: 0.95,
     judgmentNoise: 4,
   },
+  ADAPTIVE: {
+    thinkMinMs: 650,
+    thinkMaxMs: 1200,
+    pullSpeed: 1.15,
+    probeTolerance: 0.09,
+    maxProbes: 2,
+    pullChoiceSpread: 1,
+    placeChoiceSpread: 1,
+    abilityUseChance: 0.98,
+    judgmentNoise: 3,
+  },
 };
 
 export const BOT_NAMES: Record<BotDifficulty, string> = {
   EASY: '🤖 Rookie Bot',
   NORMAL: '🤖 Timber Bot',
   HARD: '🤖 Grandmaster Bot',
+  ADAPTIVE: '🧠 Adaptive AI',
 };
 
 export const ALL_BOT_ARCHETYPES: readonly BotArchetype[] = [
@@ -176,7 +192,11 @@ export function rankBotPullCandidates(
   const scored: Array<{ id: number; score: number }> = [];
 
   // Safe organic variety noise so openings & mid-games vary naturally every match
-  const varietyNoise = difficulty === 'HARD' ? 14 : difficulty === 'NORMAL' ? 24 : 52;
+  const varietyNoise =
+    difficulty === 'HARD' || difficulty === 'ADAPTIVE' ? 14 : difficulty === 'NORMAL' ? 24 : 52;
+  const isAdaptive = difficulty === 'ADAPTIVE';
+  const adaptProfile = isAdaptive ? getAdaptiveCounterProfile() : null;
+  const adaptSess = isAdaptive ? getAdaptiveSession() : null;
 
   for (const b of list) {
     if (exclude?.has(b.id)) continue;
@@ -188,26 +208,36 @@ export function rankBotPullCandidates(
       scoreBlockSafety(list, b, wantsMysteryPowerUp) +
       (Math.random() - 0.5) * Math.max(profile.judgmentNoise, varietyNoise);
 
-    // Archetype & calculated risk-taking adjustments
+    // Avoid pulling from the wobbly top-2 crown directly beneath the partial top layer unless forced!
+    if (b.layer >= highestLayer - 2 && highestLayer >= 8) {
+      score -= 18;
+    }
+
+    // Archetype & calculated risk-taking adjustments (mid-tower 0.25..0.78 has 90%+ survival!)
     if (archetype === 'ARCHITECT') {
-      score += layerRatio * 10;
-      if (inLayer.length === 3 && b.slot === 1) score += 8;
+      if (layerRatio >= 0.35 && layerRatio <= 0.78) score += 12;
+      if (inLayer.length === 3 && b.slot === 1) score += 10;
     } else if (archetype === 'TRICKSTER') {
-      if (b.hasMysteryPowerUp) score += 26;
-      if (inLayer.length === 3 && b.slot !== 1) score += 12; // Leaves an asymmetric 2-block row
-      if (layerRatio >= 0.28 && layerRatio <= 0.72) score += 9;
+      if (b.hasMysteryPowerUp) score += 28;
+      if (inLayer.length === 3 && b.slot !== 1) score += 14; // Leaves an asymmetric 2-block row trap
+      if (layerRatio >= 0.26 && layerRatio <= 0.72) score += 11;
     } else if (archetype === 'GAMBLER') {
       if (b.hasMysteryPowerUp) score += 24;
-      if (layerRatio >= 0.18 && layerRatio <= 0.62) score += 14 * riskAppetite;
-      // Bold calculated risk: willing to attempt a 2-block outer pull when riskAppetite is high
+      if (layerRatio >= 0.2 && layerRatio <= 0.65) score += 14 * riskAppetite;
       if (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1) {
-        score += 26 * riskAppetite;
+        score += 24 * riskAppetite;
       }
-      if (inLayer.length === 3 && b.slot === 1) score += 10 * riskAppetite;
+      if (inLayer.length === 3 && b.slot === 1) score += 12 * riskAppetite;
     } else {
       // SNIPER: surgical mid-tower traps that thin rows for the opponent
-      if (layerRatio >= 0.25 && layerRatio <= 0.68) score += 10;
-      if (inLayer.length === 3 && b.slot === 1) score += 14 * riskAppetite;
+      if (layerRatio >= 0.25 && layerRatio <= 0.7) score += 12;
+      if (inLayer.length === 3 && b.slot === 1) score += 16 * riskAppetite;
+    }
+
+    // Grandmaster Trap-Setting: on NORMAL/HARD, prefer safe mid-tower 3-block pulls that leave
+    // nastier 2-block rows for the next player!
+    if (difficulty !== 'EASY' && inLayer.length === 3 && layerRatio >= 0.22 && layerRatio <= 0.72) {
+      score += b.slot === 1 ? 9 : 5;
     }
 
     // Structural load-bearing check: avoid pulling blocks that directly support thin/fragile upper layers
@@ -237,11 +267,44 @@ export function rankBotPullCandidates(
           (inLayer.length === 2 && inLayer.some((o) => o.slot === 1) && b.slot !== 1));
       if (isStructurallySafeRow) {
         if (wantsMysteryPowerUp) {
-          score += difficulty === 'EASY' ? 48 : 82;
+          score += difficulty === 'EASY' ? 48 : 88;
         } else {
-          // Even when holding a power-up, prefer denying '?' blocks from the opponent
-          score += 24;
+          // Strongly deny '?' blocks from opponents on HARD/ADAPTIVE so they can't get comeback abilities
+          score +=
+            difficulty === 'ADAPTIVE'
+              ? 36 + Math.round((adaptProfile?.mysteryDenyUrgency ?? 0) * 52)
+              : difficulty === 'HARD'
+                ? 36
+                : 24;
         }
+      }
+    }
+
+    // Adaptive AI Session Counter-Play:
+    // - Uses live block looseness memory, tower lean direction, and human habit counter-traps!
+    if (isAdaptive && adaptProfile && adaptSess) {
+      if (adaptSess.knownLooseBlockIds.has(b.id)) score += 95;
+      if (adaptSess.knownTightBlockIds.has(b.id)) score -= 130;
+
+      // Tower angle awareness: when leaning, avoid pulling bricks crushed on the leaning side
+      // and prefer pulling unloaded bricks on the opposite side!
+      if (adaptProfile.towerLeanDeg >= 2.0) {
+        const tiltDot = b.position[0] * adaptProfile.towerTiltX + b.position[2] * adaptProfile.towerTiltZ;
+        if (tiltDot > 0.25) {
+          score -= Math.min(45, adaptProfile.towerLeanDeg * 6);
+        } else if (tiltDot < -0.25) {
+          score += Math.min(22, adaptProfile.towerLeanDeg * 3.5);
+        }
+      }
+
+      // If humans strongly favor center pulls, strip center blocks early to push them out of their comfort zone!
+      if (adaptProfile.humansFavorCenter && inLayer.length === 3 && b.slot === 1) {
+        score += 14 + Math.round(adaptProfile.playerSkillThreat * 16);
+      }
+
+      // Live skill escalation: as the player proves stronger, sharpen mid-tower trap-setting!
+      if (adaptProfile.playerSkillThreat >= 0.35 && inLayer.length === 3 && layerRatio >= 0.22 && layerRatio <= 0.72) {
+        score += Math.round(adaptProfile.playerSkillThreat * 14);
       }
     }
 
@@ -305,13 +368,18 @@ export function assessTowerRisk(blocks: readonly BlockState[]): TowerRisk {
   return { highestLayer, singleBlockLayers, shakyTwoBlockLayers, missingBlocks, risk };
 }
 
-/** Zone Call: lock the opponent into the third with the fewest comfortable pulls (guided by learned zone traps). */
-export function chooseBotZoneCall(blocks: readonly BlockState[]): ZoneCallTarget {
+/** Zone Call: lock the opponent into the third with the fewest comfortable pulls (guided by learned & adaptive zone traps). */
+export function chooseBotZoneCall(
+  blocks: readonly BlockState[],
+  difficulty: BotDifficulty = 'NORMAL'
+): ZoneCallTarget {
   const list = [...blocks];
   const zones: ZoneCallTarget[] = ['BOTTOM', 'MIDDLE', 'TOP'];
   const learnedZoneProfile = getActiveBotModel().abilityWeights.abilityProfiles?.ZONE_CALL;
   const preferredLearnedZone =
     learnedZoneProfile && learnedZoneProfile.uses >= 3 ? learnedZoneProfile.bestZone : undefined;
+  const adaptiveWeakZone =
+    difficulty === 'ADAPTIVE' ? getAdaptiveCounterProfile().humanWeakestZone : null;
   let best: ZoneCallTarget = 'BOTTOM';
   let bestEase = Infinity;
   for (const z of zones) {
@@ -323,6 +391,8 @@ export function chooseBotZoneCall(blocks: readonly BlockState[]): ZoneCallTarget
     // Lower layers carry more weight -> slightly harder to pull
     if (z === 'BOTTOM') ease *= 0.85;
     if (preferredLearnedZone === z) ease *= 0.88;
+    // Adaptive AI forces humans into the exact tower zone they avoid!
+    if (adaptiveWeakZone === z) ease *= 0.72;
     // Small variety tie-break so it doesn't robotically call the exact same zone when equal
     ease *= 0.96 + Math.random() * 0.08;
     if (ease < bestEase) {
@@ -357,9 +427,16 @@ export function chooseBotRowCall(blocks: readonly BlockState[]): number | null {
   return bestRow;
 }
 
-/** Ice: freeze the opponent's comfiest pulls. */
-export function chooseBotIceTargets(blocks: readonly BlockState[], count = 3): number[] {
+/** Ice: freeze the opponent's comfiest pulls (Adaptive AI specifically freezes center/loose favorites!). */
+export function chooseBotIceTargets(
+  blocks: readonly BlockState[],
+  count = 3,
+  difficulty: BotDifficulty = 'NORMAL'
+): number[] {
   const list = [...blocks];
+  const isAdaptive = difficulty === 'ADAPTIVE';
+  const adapt = isAdaptive ? getAdaptiveCounterProfile() : null;
+  const adaptSess = isAdaptive ? getAdaptiveSession() : null;
   return list
     .filter(
       (b) =>
@@ -367,7 +444,14 @@ export function chooseBotIceTargets(blocks: readonly BlockState[], count = 3): n
         b.effect !== 'ICE' &&
         (b.heavenlyTurnsRemaining ?? 0) <= 0
     )
-    .map((b) => ({ id: b.id, s: scoreBlockSafety(list, b) }))
+    .map((b) => {
+      let s = scoreBlockSafety(list, b);
+      if (isAdaptive && adapt && adaptSess) {
+        if (adapt.humansFavorCenter && b.slot === 1) s += 35;
+        if (adaptSess.knownLooseBlockIds.has(b.id)) s += 50;
+      }
+      return { id: b.id, s };
+    })
     .sort((a, b) => b.s - a.s)
     .slice(0, count)
     .map((x) => x.id);
@@ -480,15 +564,19 @@ export function decideBotPrePullAbility(
     }
     case 'DIVINE_INTERVENTION':
     case 'DIVINE_PROTECTION': {
+      const adaptDefenseBoost =
+        difficulty === 'ADAPTIVE' ? getAdaptiveCounterProfile().antiOffenseUrgency * 0.08 : 0;
       const minRisk =
         difficulty === 'EASY'
           ? Math.max(0.14, learnedAb.divineMinRisk - 0.08)
           : hasSweetSpot
-            ? Math.min(learnedAb.divineMinRisk, abProfile!.sweetSpotRisk)
-            : learnedAb.divineMinRisk;
+            ? Math.max(0.1, Math.min(learnedAb.divineMinRisk, abProfile!.sweetSpotRisk) - adaptDefenseBoost)
+            : Math.max(0.1, Math.min(0.18, learnedAb.divineMinRisk) - adaptDefenseBoost);
       return risk.risk >= minRisk ||
         Boolean(state.activeTurnSpeedrunWager) ||
         Boolean(state.activeTurnTungstenBlock) ||
+        Boolean(state.burningBlock) ||
+        Boolean(state.babyOilPuddle) ||
         (state.pullsRemainingThisTurn ?? 1) >= 2
         ? { powerUp: pw }
         : null;
@@ -535,13 +623,15 @@ export function decideBotPrePullAbility(
         : null;
     }
     case 'ZONE_CALL':
-      return roll(sweetSpotBonus) ? { powerUp: pw, zoneCall: chooseBotZoneCall(state.blocks) } : null;
+      return roll(sweetSpotBonus)
+        ? { powerUp: pw, zoneCall: chooseBotZoneCall(state.blocks, difficulty) }
+        : null;
     case 'ROW_CALL': {
       const row = chooseBotRowCall(state.blocks);
       return row !== null && roll(sweetSpotBonus) ? { powerUp: pw, rowCall: row } : null;
     }
     case 'ICE_BLOCK': {
-      const ids = chooseBotIceTargets(state.blocks);
+      const ids = chooseBotIceTargets(state.blocks, 3, difficulty);
       return ids.length > 0 && roll(sweetSpotBonus) ? { powerUp: pw, iceBlockIds: ids } : null;
     }
     case 'SMITE': {

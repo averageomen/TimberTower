@@ -2447,11 +2447,13 @@ class SupabaseRoomController {
     }
     const existingBots = this.roomState.players.filter((p) => p.isBot).length;
     const baseName =
-      difficulty === 'EASY'
-        ? '🤖 Rookie Bot'
-        : difficulty === 'HARD'
-          ? '🤖 Grandmaster Bot'
-          : '🤖 Timber Bot';
+      difficulty === 'ADAPTIVE'
+        ? '🧠 Adaptive AI'
+        : difficulty === 'EASY'
+          ? '🤖 Rookie Bot'
+          : difficulty === 'HARD'
+            ? '🤖 Grandmaster Bot'
+            : '🤖 Timber Bot';
     const botName = existingBots === 0 ? baseName : `${baseName} #${existingBots + 1}`;
     const botPlayer: Player = {
       id: `bot-${nanoid(8)}`,
