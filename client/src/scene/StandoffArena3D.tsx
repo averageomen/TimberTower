@@ -1963,8 +1963,14 @@ export function StandoffArena3D({
         fightersList[0].playerId;
       resolvedSentRef.current = true;
 
-      // Record Standoff combat telemetry when simulating AI bots (Local Mode OR Online Host with Bots)
-      if (isLocalMode || (isBotHost && botFighterIdSet.size > 0)) {
+      // Record Standoff combat telemetry ONLY for genuine Human-vs-Bot duels (never sum two bots fighting each other!)
+      const hasBotFighter = isLocalMode
+        ? fightersList.some((f) => f.playerId !== localRoleId)
+        : fightersList.some((f) => botFighterIdSet.has(f.playerId));
+      const hasHumanFighter = isLocalMode
+        ? fightersList.some((f) => f.playerId === localRoleId)
+        : fightersList.some((f) => !botFighterIdSet.has(f.playerId));
+      if (hasBotFighter && hasHumanFighter && (isLocalMode || isBotHost)) {
         const st = botStandoffStatsRef.current;
         const durationMs = st.activeStartedAt
           ? Math.max(400, Math.round(performance.now() - st.activeStartedAt))

@@ -210,11 +210,16 @@ export function rankBotPullCandidates(
 
     // Strongly avoid pulling from the wobbly top crown (1-3 layers below highestLayer) where
     // lightly-loaded / loose top bricks rest on top and get dragged/flung off by sliding friction!
+    // Telemetry across 726 bot moves: mid_6_11 has 8.6% fail vs high_12_15 25.8% and crown_16+ 47.9%!
     const distFromTop = highestLayer - b.layer;
     if (highestLayer >= 6) {
       if (distFromTop <= 2) score -= 135;
       else if (distFromTop === 3 && highestLayer >= 8) score -= 55;
-      else if (distFromTop === 4 && highestLayer >= 10) score -= 18;
+      else if (distFromTop === 4 && highestLayer >= 10) score -= 22;
+      if (highestLayer >= 12) {
+        if (b.layer >= 4 && b.layer <= 11) score += 22;
+        else if (b.layer >= 12 && distFromTop >= 4) score -= 14;
+      }
     }
 
     // Archetype & calculated risk-taking adjustments (mid-tower 0.25..0.78 has 90%+ survival!)

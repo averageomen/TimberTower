@@ -1907,8 +1907,8 @@ function TowerPhysicsContent({
           supportCount,
           balanceErr,
         };
-        // Reject cantilevered overhang > 0.68 units that tips under gravity (learned from telemetry!)
-        if (balanceErr <= 0.68) {
+        // Reject cantilevered overhang > 0.40 units (telemetry shows balanceErr >= 0.45 has a 75% collapse rate!)
+        if (balanceErr <= 0.4) {
           scored.push(entry);
         } else {
           fallbackCantilevered.push(entry);
@@ -3654,6 +3654,8 @@ function TowerPhysicsContent({
               supCnt <= 1 ? Math.min(c.supportArea ?? 2.4, 2.4) : (c.supportArea ?? 3);
             const heightSkipPenalty = Math.max(0, c.layer - minCandLayer) * 18;
             const rankPrior = (12 - idx) * 2.0;
+            const balErr = c.balanceErr ?? 0;
+            const overhangCliffPenalty = balErr > 0.35 ? (balErr - 0.35) * 48 : 0;
             return {
               cand: c,
               conseq,
@@ -3661,7 +3663,8 @@ function TowerPhysicsContent({
                 rankPrior +
                 effSupportArea * 1.4 +
                 supCnt * 3.5 -
-                (c.balanceErr ?? 0) * 8 -
+                balErr * 10 -
+                overhangCliffPenalty -
                 pinnaclePenalty -
                 heightSkipPenalty -
                 conseq.tipRisk * 18 -
@@ -3759,9 +3762,9 @@ function TowerPhysicsContent({
               tryPos[0] *= 0.86;
               tryPos[2] *= 0.86;
             } else {
-              // Style C: Quirky overhang — slide brick slightly out over the edge along its long axis!
+              // Style C: Quirky overhang — slide brick slightly out over the edge along its long axis (kept safe <= 0.32)!
               const longAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(base.quat).normalize();
-              const overhang = (Math.random() < 0.5 ? -1 : 1) * (0.28 + Math.random() * 0.3);
+              const overhang = (Math.random() < 0.5 ? -1 : 1) * (0.18 + Math.random() * 0.14);
               tryPos[0] += longAxis.x * overhang;
               tryPos[2] += longAxis.z * overhang;
               const slightSkewRad = ((Math.random() - 0.5) * 10 * Math.PI) / 180;
@@ -3998,9 +4001,48 @@ function TowerPhysicsContent({
                 tipRisk = Math.max(tipRisk, 1.15);
               }
 
+              // Lower-fulcrum lean check: if the tower is already leaning significantly, pulling an
+              // edge block on the crushed/leaning side drags the whole upper stack past lower pivots!
+              if (towerLeanMag > 0.32) {
+                const leanDot =
+                  (bPos.x * towerLeanX + bPos.z * towerLeanZ) / Math.max(0.01, towerLeanMag);
+                if (leanDot > 0.45) {
+                  tipRisk += 0.38;
+                }
+              }
+
               const tipLimit = botDifficulty === 'EASY' ? 0.96 : 0.78;
               return { wouldTip: tipRisk >= tipLimit, tipRisk };
             };
+
+            // Compute live global tower lean vector (upper-half CoM minus lower-half CoM) so we
+            // ALWAYS pull blocks OPPOSITE to the tower's lean direction (preventing dragging a tilting tower over!)
+            let towerLeanX = 0;
+            let towerLeanZ = 0;
+            let towerLeanMag = 0;
+            {
+              let loX = 0, loZ = 0, loN = 0;
+              let hiX = 0, hiZ = 0, hiN = 0;
+              const midY = Math.max(2.5, towerTopY * 0.45);
+              for (const ob of blocks) {
+                if (ob.isRemoved) continue;
+                const obBody = getLiveBody(ob.id);
+                const ot = obBody ? obBody.translation() : null;
+                const ox = ot ? ot.x : ob.position[0];
+                const oy = ot ? ot.y : ob.position[1];
+                const oz = ot ? ot.z : ob.position[2];
+                if (oy <= midY) {
+                  loX += ox; loZ += oz; loN++;
+                } else {
+                  hiX += ox; hiZ += oz; hiN++;
+                }
+              }
+              if (loN > 0 && hiN > 0) {
+                towerLeanX = hiX / hiN - loX / loN;
+                towerLeanZ = hiZ / hiN - loZ / loN;
+                towerLeanMag = Math.hypot(towerLeanX, towerLeanZ);
+              }
+            }
 
             // Pick the highest-ranked block that has at least one unobstructed exit corridor
             // AND won't tip the upper tower's Center of Mass off the remaining support!
@@ -4029,14 +4071,21 @@ function TowerPhysicsContent({
               else pAxis.normalize();
 
               const axisDot = t.x * pAxis.x + t.z * pAxis.z;
+              const leanAlongAxis = towerLeanX * pAxis.x + towerLeanZ * pAxis.z;
+              // If the tower is visibly leaning along this block's axis, pull OPPOSITE to the lean so
+              // friction pulls the upper stack back toward center instead of tipping it further!
               const prefSign: 1 | -1 =
-                Math.abs(axisDot) > 0.08
-                  ? axisDot >= 0
-                    ? 1
-                    : -1
-                  : Math.random() < 0.5
-                    ? 1
-                    : -1;
+                towerLeanMag > 0.22 && Math.abs(leanAlongAxis) > 0.14
+                  ? leanAlongAxis >= 0
+                    ? -1
+                    : 1
+                  : Math.abs(axisDot) > 0.08
+                    ? axisDot >= 0
+                      ? 1
+                      : -1
+                    : Math.random() < 0.5
+                      ? 1
+                      : -1;
               const altSign: 1 | -1 = prefSign === 1 ? -1 : 1;
 
               const prefCheck = evaluatePullExitClearance(candId, bPos, pAxis, prefSign);
