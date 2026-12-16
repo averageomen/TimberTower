@@ -5,12 +5,10 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Crosshair,
   Crown,
   Download,
   ExternalLink,
   FileText,
-  Film,
   Flame,
   Gamepad2,
   Link2,
@@ -23,9 +21,6 @@ import {
   Sparkles,
   Trash2,
   Users,
-  Volume2,
-  VolumeX,
-  Wifi,
 } from 'lucide-react';
 import {
   DEFAULT_SUPABASE_URL,
@@ -836,10 +831,10 @@ export function Lobby({
   initialRoomCode,
   errorMessage,
   serverRequiredUpdate,
-  muted,
-  standoffSensitivity,
-  onChangeStandoffSensitivity,
-  onToggleMute,
+  muted: _muted,
+  standoffSensitivity: _standoffSensitivity,
+  onChangeStandoffSensitivity: _onChangeStandoffSensitivity,
+  onToggleMute: _onToggleMute,
   onSaveSupabaseConfig,
   onSetOnlineGameMode,
   onSetOnlineCustomConfig,
@@ -857,7 +852,6 @@ export function Lobby({
   onOpenSettings,
 }: LobbyProps) {
   const [tab, setTab] = useState<'ONLINE' | 'LOCAL'>('ONLINE');
-  const [showSensConfig, setShowSensConfig] = useState(false);
   const [playerName, setPlayerName] = useState('Builder');
   const [joinCode, setJoinCode] = useState(initialRoomCode);
   const [urlDraft, setUrlDraft] = useState(supabaseConfig.url);
@@ -1535,109 +1529,18 @@ export function Lobby({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               {onOpenSettings && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onOpenSettings('REPLAYS')}
-                    title="Watch & Manage Replays"
-                    className="flex h-7 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-950/45 px-2.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-900/60 hover:brightness-110 cursor-pointer"
-                  >
-                    <Film className="h-3.5 w-3.5" />
-                    <span>Replays</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenSettings('GENERAL')}
-                    title="Settings (Audio, Sensitivity, Replays, Supabase)"
-                    className="flex h-7 items-center gap-1 rounded-full border border-stone-700 bg-stone-800/80 px-2.5 text-[10px] font-semibold text-amber-200 transition hover:border-amber-400/50 hover:brightness-110 cursor-pointer"
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>Settings</span>
-                  </button>
-                </>
-              )}
-              <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setShowSensConfig((v) => !v)}
-                  title="Standoff Mouse Sensitivity"
-                  aria-label="Standoff Mouse Sensitivity"
-                  className={`flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-semibold transition hover:brightness-110 ${
-                    showSensConfig
-                      ? 'border-amber-400/75 bg-amber-950/75 text-amber-200'
-                      : 'border-stone-700 bg-stone-800/80 text-amber-200'
-                  }`}
+                  onClick={() => onOpenSettings('GENERAL')}
+                  title="Settings (Audio, Sensitivity, Replays, Supabase)"
+                  className="flex h-8 items-center gap-1.5 rounded-full border border-amber-500/40 bg-stone-800/90 px-3 text-xs font-semibold text-amber-200 transition hover:border-amber-400/70 hover:bg-stone-800 hover:brightness-110 cursor-pointer"
                 >
-                  <Crosshair className="h-3.5 w-3.5" />
-                  <span className="font-mono">{standoffSensitivity.toFixed(2)}×</span>
+                  <Settings className="h-4 w-4" />
+                  <span>Settings</span>
                 </button>
-                {showSensConfig && (
-                  <div className="absolute right-0 top-9 z-40 w-60 rounded-2xl border border-amber-400/50 bg-stone-950/95 p-3 shadow-2xl backdrop-blur-md">
-                    <div className="flex items-center justify-between text-[11px] font-bold text-amber-100">
-                      <span>🔫 Standoff Sensitivity</span>
-                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
-                        {standoffSensitivity.toFixed(2)}×
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={3.0}
-                      step={0.05}
-                      value={standoffSensitivity}
-                      onChange={(e) => onChangeStandoffSensitivity(Number(e.target.value))}
-                      className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
-                    />
-                    <div className="mt-1 flex items-center justify-between text-[9.5px] text-stone-400">
-                      <span>0.2×</span>
-                      <button
-                        type="button"
-                        onClick={() => onChangeStandoffSensitivity(1.0)}
-                        className="rounded border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-semibold text-stone-300 hover:border-amber-400/50 hover:text-amber-200"
-                      >
-                        Reset 1.0×
-                      </button>
-                      <span>3.0×</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={onToggleMute}
-                title={muted ? 'Unmute music & sound effects' : 'Mute music & sound effects'}
-                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                className={`flex h-7 w-7 items-center justify-center rounded-full border transition hover:brightness-110 ${
-                  muted
-                    ? 'border-red-500/40 bg-red-950/50 text-red-300'
-                    : 'border-stone-700 bg-stone-800/80 text-amber-200'
-                }`}
-              >
-                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowServerConfig((v) => !v)}
-                title="Configure Supabase connection"
-                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110 ${
-                  connected
-                    ? isCustomServer
-                      ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-400/35'
-                      : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                    : 'bg-stone-800 text-stone-400 ring-1 ring-stone-700'
-                }`}
-              >
-                <Wifi className="h-3 w-3" />
-                {connected
-                  ? isCustomServer
-                    ? 'Test Server'
-                    : 'Supabase Online'
-                  : supabaseConfig.isConfigured
-                    ? 'Connecting...'
-                    : 'Setup Supabase'}
-              </button>
+              )}
             </div>
           </div>
         </div>

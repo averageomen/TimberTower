@@ -5429,13 +5429,14 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-stone-950">
-      <Canvas
-        shadows
-        dpr={[1, 2]}
-        gl={{ stencil: true }}
-        camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 320 }}
-        onPointerDown={() => soundEngine.unlock()}
-      >
+      {!activeReplay && (
+        <Canvas
+          shadows
+          dpr={[1, 2]}
+          gl={{ stencil: true }}
+          camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 320 }}
+          onPointerDown={() => soundEngine.unlock()}
+        >
         <Suspense fallback={null}>
           <JengaTower
             blocks={sceneBlocks}
@@ -5559,9 +5560,10 @@ export default function App() {
             onCollapse={handleCollapse}
           />
         </Suspense>
-      </Canvas>
+        </Canvas>
+      )}
 
-      {showLobby && (
+      {showLobby && !activeReplay && (
         <Lobby
           roomState={onlineRoomState}
           mySocketId={mySocketId}

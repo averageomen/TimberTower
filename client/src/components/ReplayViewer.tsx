@@ -21,7 +21,6 @@ import {
   ReplayFrame,
   ReplayStandoffFighterSnap,
 } from '../replay/replayTypes';
-import { EnvironmentScene } from '../scene/EnvironmentScene';
 import { BLOCK_HEIGHT, BLOCK_LENGTH, BLOCK_WIDTH } from '../types';
 
 type CameraMode = 'ORBIT' | 'FOLLOW' | `POV:${string}`;
@@ -86,6 +85,52 @@ function getBlockBaseColor(b: ReplayBlockSnap): string {
   const palette = ['#d8b282', '#cca26e', '#dfbc8e', '#c79b66'];
   return palette[b.id % palette.length];
 }
+
+const ReplayStudioEnvironment: React.FC = () => (
+  <>
+    <color attach="background" args={['#1d1510']} />
+    <fog attach="fog" args={['#1d1510', 26, 65]} />
+    <ambientLight intensity={0.62} color="#fff2df" />
+    <hemisphereLight args={['#ffecd2', '#3a2618', 0.55]} />
+    <directionalLight
+      position={[11, 20, 12]}
+      intensity={1.55}
+      color="#fff5e6"
+      castShadow
+      shadow-mapSize-width={2048}
+      shadow-mapSize-height={2048}
+      shadow-camera-near={1}
+      shadow-camera-far={55}
+      shadow-camera-left={-14}
+      shadow-camera-right={14}
+      shadow-camera-top={24}
+      shadow-camera-bottom={-6}
+      shadow-bias={-0.0005}
+    />
+    <directionalLight position={[-10, 12, -10]} intensity={0.45} color="#ffd8a8" />
+
+    {/* Round Warm Wooden Jenga Table (matches live game table at Y = 0) */}
+    <mesh position={[0, -0.35, 0]} receiveShadow>
+      <cylinderGeometry args={[12.5, 12.8, 0.7, 64]} />
+      <meshStandardMaterial color="#5c3820" roughness={0.62} metalness={0.04} />
+    </mesh>
+    {/* Table brass rim */}
+    <mesh position={[0, -0.02, 0]} rotation={[Math.PI / 2, 0, 0]}>
+      <torusGeometry args={[12.5, 0.08, 12, 64]} />
+      <meshStandardMaterial color="#b48a4e" roughness={0.35} metalness={0.7} />
+    </mesh>
+    {/* Center placement mat */}
+    <mesh position={[0, 0.004, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <circleGeometry args={[4.4, 48]} />
+      <meshStandardMaterial color="#2b1e16" roughness={0.92} />
+    </mesh>
+    {/* Floor underneath */}
+    <mesh position={[0, -8, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <planeGeometry args={[120, 120]} />
+      <meshStandardMaterial color="#140e0a" roughness={0.95} />
+    </mesh>
+  </>
+);
 
 const ReplaySoldierMesh: React.FC<{
   fighter: ReplayStandoffFighterSnap;
@@ -282,7 +327,7 @@ const ReplayScene3D: React.FC<ReplaySceneProps> = ({
 
   return (
     <>
-      <EnvironmentScene />
+      <ReplayStudioEnvironment />
 
       {!isPov && (
         <OrbitControls
