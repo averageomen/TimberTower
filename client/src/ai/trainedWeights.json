@@ -1,33 +1,33 @@
 {
-  "trainedForVersion": "1.0.63",
-  "generation": 17,
-  "trainedAt": "2026-12-16T19:06:07.975Z",
-  "evaluatedMatches": 236,
-  "evaluatedMoves": 895,
+  "trainedForVersion": "1.0.64",
+  "generation": 18,
+  "trainedAt": "2026-12-17T16:55:54.437Z",
+  "evaluatedMatches": 238,
+  "evaluatedMoves": 912,
   "evaluatedStandoffs": 62,
   "pullWeights": {
     "fullThreeCenter": 220,
     "fullThreeEdge": 190,
-    "twoWithCenterEdge": 62.867,
-    "twoCenterRisky": -130.524,
-    "twoOuterRisky": -117.869,
-    "singlePillar": -354.714,
-    "layerHeightGain": 1.662,
+    "twoWithCenterEdge": 63.365,
+    "twoCenterRisky": -130.357,
+    "twoOuterRisky": -117.839,
+    "singlePillar": -356.376,
+    "layerHeightGain": 1.565,
     "upperLoadPenalty": -4,
     "tungstenPenalty": -130,
     "heavyPenalty": -62,
     "burnPenalty": -30,
-    "icePenalty": -28.331,
-    "oilPenalty": -42.579,
+    "icePenalty": -29.142,
+    "oilPenalty": -45.183,
     "bouncyPenalty": -12,
-    "poopedPenalty": -7.091,
+    "poopedPenalty": -6.982,
     "mysteryWantedBonus": 135,
-    "mysteryDenyBonus": 20.522
+    "mysteryDenyBonus": 18.569
   },
   "placementWeights": {
-    "supportAreaGain": 5.459,
+    "supportAreaGain": 5.916,
     "supportCountGain": 3.2,
-    "balanceErrorPenalty": 16
+    "balanceErrorPenalty": 15.996
   },
   "abilityWeights": {
     "divineMinRisk": 0.17,
@@ -50,11 +50,11 @@
       "SMITE": 10.99,
       "EAGLE_LANDING": 16.51,
       "SHIM": -5.17,
-      "INFERNO": -9.9,
+      "INFERNO": -8.06,
       "SUPERGLUE": -13.23,
       "LEAD_BLOCK": 10.81,
       "SHOT_CLOCK": -7.6,
-      "BLINK_PLACE": 6.14,
+      "BLINK_PLACE": 6.59,
       "LOOSEST_PING": -18,
       "ZONE_CALL": -4.18,
       "DIVINE_INTERVENTION": 24,
@@ -67,7 +67,7 @@
       "ICE_BLOCK": -18,
       "DISCO_FEVER": 23.77,
       "BABY_OIL": 10.78,
-      "DIVINE_PROTECTION": 24,
+      "DIVINE_PROTECTION": 22.93,
       "PERFECT_ALIGNMENT": 8.7,
       "RETURN_RECEIPT": -1.36
     },
@@ -201,12 +201,12 @@
         "usePriorityDelta": -5.17
       },
       "INFERNO": {
-        "uses": 12,
-        "winRate": 0.1,
-        "trapRate": 0.333,
-        "survivalRate": 0.833,
-        "sweetSpotRisk": 0.25,
-        "usePriorityDelta": -9.9
+        "uses": 13,
+        "winRate": 0.156,
+        "trapRate": 0.308,
+        "survivalRate": 0.846,
+        "sweetSpotRisk": 0.357,
+        "usePriorityDelta": -8.06
       },
       "SHOT_CLOCK": {
         "uses": 21,
@@ -217,12 +217,12 @@
         "usePriorityDelta": -7.6
       },
       "BLINK_PLACE": {
-        "uses": 25,
-        "winRate": 0.411,
-        "trapRate": 0.6,
-        "survivalRate": 0.96,
-        "sweetSpotRisk": 0.191,
-        "usePriorityDelta": 6.14
+        "uses": 26,
+        "winRate": 0.431,
+        "trapRate": 0.577,
+        "survivalRate": 0.962,
+        "sweetSpotRisk": 0.246,
+        "usePriorityDelta": 6.59
       },
       "LOOSEST_PING": {
         "uses": 10,
@@ -322,12 +322,12 @@
         "usePriorityDelta": 10.78
       },
       "DIVINE_PROTECTION": {
-        "uses": 4,
-        "winRate": 0.786,
-        "trapRate": 1,
+        "uses": 5,
+        "winRate": 0.813,
+        "trapRate": 0.8,
         "survivalRate": 1,
         "sweetSpotRisk": 0.85,
-        "usePriorityDelta": 24
+        "usePriorityDelta": 22.93
       },
       "PERFECT_ALIGNMENT": {
         "uses": 4,
@@ -354,6 +354,6 @@
     "crouchOnHitChance": 0.45,
     "edgeMargin": 0.26,
     "strafeIntervalMs": 860,
-    "aggression": 0.685
+    "aggression": 0.71
   }
 }

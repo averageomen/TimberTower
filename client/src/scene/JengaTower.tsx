@@ -874,6 +874,7 @@ function TowerPhysicsContent({
   } | null>(null);
   const botTriedIdsRef = useRef<Set<number>>(new Set());
   const botProbesUsedRef = useRef<number>(0);
+  const botCalmWaitUntilRef = useRef<number>(0);
   const raycasterRef = useRef(new THREE.Raycaster());
   const collapseReportedRef = useRef(false);
   const divineInterventionArmedRef = useRef(divineInterventionArmed);
@@ -3825,6 +3826,32 @@ function TowerPhysicsContent({
               }
             }
           } else {
+            // Human-like composure: if the tower is still visibly rocking/swaying (e.g. from a
+            // previous aborted probe or a wobbly single-block fulcrum), pause briefly until it
+            // calms down instead of rapid-fire poking and pumping resonant sway!
+            if (!isUrgent && botProbesUsedRef.current > 0) {
+              let maxCrownSpeed = 0;
+              for (const ob of blocks) {
+                if (ob.isRemoved) continue;
+                const obBody = getLiveBody(ob.id);
+                if (!obBody) continue;
+                try {
+                  const v = obBody.linvel();
+                  const sp = Math.hypot(v.x, v.y, v.z);
+                  if (sp > maxCrownSpeed) maxCrownSpeed = sp;
+                } catch {
+                  // Ignore
+                }
+              }
+              if (maxCrownSpeed > 0.16 && botCalmWaitUntilRef.current === 0) {
+                botCalmWaitUntilRef.current = nowMs + 1300;
+              }
+              if (maxCrownSpeed > 0.14 && nowMs < botCalmWaitUntilRef.current) {
+                return;
+              }
+              botCalmWaitUntilRef.current = 0;
+            }
+
             // Pull-path consequence check: verify whether pulling a block in +1 or -1 would
             // smash into another block in the extraction lane OR clip an overhanging block above!
             const evaluatePullExitClearance = (
@@ -4016,32 +4043,83 @@ function TowerPhysicsContent({
               return { wouldTip: tipRisk >= tipLimit, tipRisk };
             };
 
-            // Compute live global tower lean vector (upper-half CoM minus lower-half CoM) so we
-            // ALWAYS pull blocks OPPOSITE to the tower's lean direction (preventing dragging a tilting tower over!)
+            // Compute live global tower instability vector combining:
+            //   1. Top-crown lean (top 4 layers CoM minus base 4 layers CoM — undiluted by mid-tower)
+            //   2. Worst hollow/unsupported cliff across all layers (e.g. missing edge blocks on L0/L2/L8
+            //      shifting support center away from tower CoM -> pulling toward that hollow side topples it!)
             let towerLeanX = 0;
             let towerLeanZ = 0;
             let towerLeanMag = 0;
+            let cliffDangerX = 0;
+            let cliffDangerZ = 0;
             {
               let loX = 0, loZ = 0, loN = 0;
               let hiX = 0, hiZ = 0, hiN = 0;
-              const midY = Math.max(2.5, towerTopY * 0.45);
+              let allX = 0, allZ = 0, allM = 0;
+              const layerBounds = new Map<
+                number,
+                { minX: number; maxX: number; minZ: number; maxZ: number }
+              >();
+              const maxLayerY = Math.max(2.0, towerTopY);
+              const baseCutY = Math.min(2.2, maxLayerY * 0.25);
+              const crownCutY = Math.max(baseCutY + 1.0, maxLayerY - BLOCK_HEIGHT * 4.5);
               for (const ob of blocks) {
                 if (ob.isRemoved) continue;
                 const obBody = getLiveBody(ob.id);
                 const ot = obBody ? obBody.translation() : null;
+                const or = obBody ? obBody.rotation() : null;
                 const ox = ot ? ot.x : ob.position[0];
                 const oy = ot ? ot.y : ob.position[1];
                 const oz = ot ? ot.z : ob.position[2];
-                if (oy <= midY) {
+                const oq = or
+                  ? new THREE.Quaternion(or.x, or.y, or.z, or.w)
+                  : new THREE.Quaternion(...ob.quaternion);
+                const ext = getWorldHalfExtents(oq);
+                const m = ob.isTungsten ? 10 : ob.isHeavy ? 3 : 1;
+                allX += ox * m;
+                allZ += oz * m;
+                allM += m;
+                if (oy <= baseCutY) {
                   loX += ox; loZ += oz; loN++;
-                } else {
+                }
+                if (oy >= crownCutY) {
                   hiX += ox; hiZ += oz; hiN++;
                 }
+                const bnd = layerBounds.get(ob.layer) ?? {
+                  minX: Infinity,
+                  maxX: -Infinity,
+                  minZ: Infinity,
+                  maxZ: -Infinity,
+                };
+                if (ox - ext.hx < bnd.minX) bnd.minX = ox - ext.hx;
+                if (ox + ext.hx > bnd.maxX) bnd.maxX = ox + ext.hx;
+                if (oz - ext.hz < bnd.minZ) bnd.minZ = oz - ext.hz;
+                if (oz + ext.hz > bnd.maxZ) bnd.maxZ = oz + ext.hz;
+                layerBounds.set(ob.layer, bnd);
               }
               if (loN > 0 && hiN > 0) {
                 towerLeanX = hiX / hiN - loX / loN;
                 towerLeanZ = hiZ / hiN - loZ / loN;
                 towerLeanMag = Math.hypot(towerLeanX, towerLeanZ);
+              }
+              if (allM > 0) {
+                const comX = allX / allM;
+                const comZ = allZ / allM;
+                let worstRatio = 0;
+                for (const bnd of layerBounds.values()) {
+                  const cx = (bnd.minX + bnd.maxX) * 0.5;
+                  const cz = (bnd.minZ + bnd.maxZ) * 0.5;
+                  const hw = Math.max(0.45, (bnd.maxX - bnd.minX) * 0.5);
+                  const hd = Math.max(0.45, (bnd.maxZ - bnd.minZ) * 0.5);
+                  const dx = comX - cx;
+                  const dz = comZ - cz;
+                  const ratio = Math.max(Math.abs(dx) / hw, Math.abs(dz) / hd);
+                  if (ratio > worstRatio) {
+                    worstRatio = ratio;
+                    cliffDangerX = dx;
+                    cliffDangerZ = dz;
+                  }
+                }
               }
             }
 
@@ -4072,12 +4150,13 @@ function TowerPhysicsContent({
               else pAxis.normalize();
 
               const axisDot = t.x * pAxis.x + t.z * pAxis.z;
-              const leanAlongAxis = towerLeanX * pAxis.x + towerLeanZ * pAxis.z;
-              // If the tower is visibly leaning along this block's axis, pull OPPOSITE to the lean so
-              // friction pulls the upper stack back toward center instead of tipping it further!
+              const dangerAlongAxis =
+                (towerLeanX + cliffDangerX) * pAxis.x + (towerLeanZ + cliffDangerZ) * pAxis.z;
+              // Always pull OPPOSITE to the combined top-crown lean + hollow-support cliff vector so
+              // friction pulls the tower AWAY from the unsupported cliff and back toward solid support!
               const prefSign: 1 | -1 =
-                towerLeanMag > 0.22 && Math.abs(leanAlongAxis) > 0.14
-                  ? leanAlongAxis >= 0
+                Math.abs(dangerAlongAxis) > 0.1
+                  ? dangerAlongAxis >= 0
                     ? -1
                     : 1
                   : Math.abs(axisDot) > 0.08
@@ -4207,6 +4286,28 @@ function TowerPhysicsContent({
             if (!dragSessionRef.current) setDragBlockId(null);
           } else if (bSession.phase === 'INSPECTING') {
             if (nowMs >= bSession.inspectUntilMs) {
+              // Capture fresh probeBaseline at the exact moment PULLING begins (not 420ms earlier during
+              // INSPECTING!) so residual sway from a previous poke never triggers false-positive aborts!
+              const freshBaseline: Array<{ id: number; x: number; z: number; isDirect?: boolean }> = [];
+              const maxTowerLayer = blocks.reduce(
+                (acc, b) => (!b.isRemoved && b.layer > acc ? b.layer : acc),
+                0
+              );
+              for (const ob of blocks) {
+                if (ob.isRemoved || ob.id === bSession.blockId) continue;
+                const isDirect = ob.layer >= bBlock.layer + 1 && ob.layer <= bBlock.layer + 3;
+                const isTopCrown = ob.layer >= Math.max(bBlock.layer + 1, maxTowerLayer - 1);
+                if (!isDirect && !isTopCrown) continue;
+                const obBody = getLiveBody(ob.id);
+                if (!obBody) continue;
+                try {
+                  const ot = obBody.translation();
+                  freshBaseline.push({ id: ob.id, x: ot.x, z: ot.z, isDirect });
+                } catch {
+                  // Ignore
+                }
+              }
+              bSession.probeBaseline = freshBaseline;
               soundEngine.playSelect(true, getBlockSoundMaterial(bBlock));
               onBotHoverBlock?.(null);
               setDragBlockId(bSession.blockId);
