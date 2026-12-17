@@ -3312,13 +3312,46 @@ export function Lobby({
                   type="button"
                   onClick={() => {
                     setTrainingLabOpen(false);
-                    onStartSelfPlayTraining?.(selfPlayConfig);
+                    onStartSelfPlayTraining?.({ ...selfPlayConfig, evolutionMode: false });
                   }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300 px-4 py-3 text-sm font-black text-stone-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300 px-4 py-3 text-sm font-black text-stone-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110 cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   Launch AI Self-Play Training ({selfPlayConfig.botCount} Bots • {selfPlayConfig.speedMultiplier}×)
                 </button>
+
+                {/* 6-AI Adaptive Evolutionary Tournament Mode */}
+                <div className="rounded-xl border border-fuchsia-500/40 bg-gradient-to-br from-fuchsia-950/50 via-purple-950/40 to-stone-950/80 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-extrabold text-fuchsia-200 flex items-center gap-1.5">
+                      <span>🧬 6-AI Adaptive Evolution Mode</span>
+                    </div>
+                    <span className="rounded-full bg-fuchsia-500/20 border border-fuchsia-400/40 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                      6 Adaptive AIs · Elimination
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-purple-100/75">
+                    6 Adaptive AIs battle each other with distinct mutated weights (1 Elite Champion + 5 Mutants). Each round&apos;s winner breeds the next generation of 6 similar AIs. Use <strong className="text-fuchsia-200">Cancel and Train</strong> anytime to upload the current best AI directly to Supabase!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrainingLabOpen(false);
+                      onStartSelfPlayTraining?.({
+                        ...selfPlayConfig,
+                        botCount: 6,
+                        difficultyMode: 'ADAPTIVE_EVOLUTION',
+                        rulesMode: 'ELIMINATION',
+                        targetMatches: 0,
+                        evolutionMode: true,
+                      });
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-purple-500 to-cyan-400 px-4 py-2.5 text-xs font-black text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 cursor-pointer"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Launch 6-AI Adaptive Evolution ({selfPlayConfig.speedMultiplier}×)
+                  </button>
+                </div>
               </div>
               )}
             </div>

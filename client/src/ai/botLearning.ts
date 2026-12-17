@@ -1,5 +1,6 @@
 import shippedWeightsJson from './trainedWeights.json';
 import { supabaseMultiplayer } from '../network/supabaseClient';
+import { getActiveEvolutionOverrideModel } from './evolutionTrainer';
 import {
   BlockState,
   BotDifficulty,
@@ -1100,7 +1101,7 @@ export function subscribeAiLearning(listener: () => void): () => void {
 }
 
 export function getActiveBotModel(): BotTrainedModel {
-  return dataset.learnedModel;
+  return getActiveEvolutionOverrideModel() ?? dataset.learnedModel;
 }
 
 export interface AiLearningSummary {
@@ -1830,6 +1831,72 @@ async function uploadModelSnapshotToCloud(
       error: err instanceof Error ? err.message : 'Network error uploading model.',
     };
   }
+}
+
+/** Applies an evolved 6-AI champion model locally and uploads it to the Supabase cloud model list. */
+export async function applyAndUploadEvolvedModel(
+  evolvedModel: BotTrainedModel,
+  label: string,
+  notes: string
+): Promise<{ snapshot: SavedAiModelSnapshot; cloudSaved: boolean; error?: string }> {
+  let maxCloudGen = dataset.learnedModel.generation;
+  try {
+    const cloudRes = await fetchCloudAiModels();
+    for (const cm of cloudRes.models) {
+      if (cm.generation > maxCloudGen) maxCloudGen = cm.generation;
+    }
+  } catch {
+    // Use local generation fallback
+  }
+
+  const nextGen = maxCloudGen + 1;
+  const normalized = cloneModel(normalizeTrainedModel(evolvedModel));
+  normalized.generation = nextGen;
+  normalized.trainedForVersion = APP_VERSION;
+  normalized.trainedAt = new Date().toISOString();
+  normalized.evaluatedMatches = Math.max(normalized.evaluatedMatches, dataset.matches.length);
+  normalized.evaluatedMoves = Math.max(normalized.evaluatedMoves, dataset.moves.length);
+  normalized.evaluatedStandoffs = Math.max(
+    normalized.evaluatedStandoffs ?? 0,
+    dataset.standoffs.length
+  );
+
+  // Replace Gen # placeholder if label had a provisional generation number
+  const finalLabel = label.replace(/Gen #\d+/i, `Gen #${nextGen}`).trim();
+
+  dataset.learnedModel = normalized;
+  dataset.activeModelLabel = finalLabel;
+
+  const baseSnap: SavedAiModelSnapshot = {
+    id: `evo-gen-${nextGen}-${Date.now()}`,
+    label: finalLabel,
+    generation: nextGen,
+    trainedForVersion: APP_VERSION,
+    trainedAt: normalized.trainedAt,
+    evaluatedMatches: normalized.evaluatedMatches,
+    evaluatedMoves: normalized.evaluatedMoves,
+    evaluatedStandoffs: normalized.evaluatedStandoffs ?? 0,
+    notes,
+    source: 'LOCAL_ARCHIVE',
+    model: normalized,
+  };
+
+  let finalSnap = baseSnap;
+  let cloudSaved = false;
+  let error: string | undefined;
+
+  const up = await uploadModelSnapshotToCloud(baseSnap, false);
+  if (up.cloudSnapshot) {
+    finalSnap = up.cloudSnapshot;
+    cloudSaved = true;
+  } else {
+    error = up.error;
+  }
+
+  upsertLocalSavedModel(finalSnap);
+  await persistDataset();
+  notifyListeners();
+  return { snapshot: finalSnap, cloudSaved, error };
 }
 
 /** Saves the current active AI model to the local archive (and optionally Supabase cloud). */

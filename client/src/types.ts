@@ -922,8 +922,8 @@ export interface Player {
 export type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD' | 'ADAPTIVE';
 
 export interface SelfPlayTrainingConfig {
-  botCount: 2 | 3 | 4;
-  difficultyMode: 'HARD_VS_HARD' | 'NORMAL_VS_HARD' | 'MIXED';
+  botCount: 2 | 3 | 4 | 6;
+  difficultyMode: 'HARD_VS_HARD' | 'NORMAL_VS_HARD' | 'MIXED' | 'ADAPTIVE_EVOLUTION';
   presetMode: GamePresetMode;
   rulesMode: GameRulesMode;
   superPowerUpsEnabled: boolean;
@@ -934,6 +934,8 @@ export interface SelfPlayTrainingConfig {
   rotateModes?: boolean;
   /** When true and targetMatches > 0, automatically runs Evaluate & Patch AI when the batch finishes. */
   autoPatchOnFinish?: boolean;
+  /** When true, runs 6 Adaptive AIs with distinct mutated weights; each match winner breeds the next generation! */
+  evolutionMode?: boolean;
 }
 
 export interface BlockState {

@@ -31,7 +31,9 @@ import {
 } from './ai/botBrain';
 import {
   AiLearningSummary,
+  applyAndUploadEvolvedModel,
   BotArchetype,
+  getActiveBotModel,
   getAiLearningSummary,
   initAiLearningSystem,
   patchAndUpgradeAiModel,
@@ -42,6 +44,14 @@ import {
   startNewBotMatchTelemetry,
   subscribeAiLearning,
 } from './ai/botLearning';
+import {
+  advanceEvolutionWithWinner,
+  buildEvolutionCloudModelPayload,
+  EvolutionSessionState,
+  setActiveEvolutionTurnIndex,
+  startEvolutionSession,
+  stopEvolutionSession,
+} from './ai/evolutionTrainer';
 import {
   observeAdaptiveMatchResult,
   observeHumanAbilityUse,
@@ -454,6 +464,9 @@ export default function App() {
     rotateModes: boolean;
     autoPatchOnFinish: boolean;
     autoPatched?: boolean;
+    evolutionMode?: boolean;
+    evoState?: EvolutionSessionState | null;
+    evoSaving?: boolean;
   } | null>(null);
   const [openLabOnLobbyReturn, setOpenLabOnLobbyReturn] = useState<boolean>(false);
   const [liveAiSummary, setLiveAiSummary] = useState<AiLearningSummary>(() =>
@@ -1204,39 +1217,55 @@ export default function App() {
     startNewBotMatchTelemetry();
     setMode('LOCAL');
 
-    const alphaLabels = ['Alpha', 'Beta', 'Gamma', 'Omega'];
-    const botsRoster: Array<{ name: string; difficulty: BotDifficulty }> = [];
-    for (let i = 0; i < cfg.botCount; i++) {
-      let diff: BotDifficulty = 'HARD';
-      if (cfg.difficultyMode === 'NORMAL_VS_HARD') {
-        diff = i % 2 === 0 ? 'HARD' : 'NORMAL';
-      } else if (cfg.difficultyMode === 'MIXED') {
-        diff = (['HARD', 'NORMAL', 'EASY', 'HARD'] as const)[i] ?? 'HARD';
+    let botsRoster: Array<{ name: string; difficulty: BotDifficulty }> = [];
+    let evoInitState: EvolutionSessionState | null = null;
+
+    if (cfg.evolutionMode) {
+      evoInitState = startEvolutionSession(getActiveBotModel());
+      botsRoster = evoInitState.competitors.map((c) => ({
+        name: `${c.name} (${c.traitTag})`,
+        difficulty: 'ADAPTIVE' as BotDifficulty,
+      }));
+    } else {
+      stopEvolutionSession();
+      const alphaLabels = ['Alpha', 'Beta', 'Gamma', 'Omega'];
+      for (let i = 0; i < cfg.botCount; i++) {
+        let diff: BotDifficulty = 'HARD';
+        if (cfg.difficultyMode === 'NORMAL_VS_HARD') {
+          diff = i % 2 === 0 ? 'HARD' : 'NORMAL';
+        } else if (cfg.difficultyMode === 'MIXED') {
+          diff = (['HARD', 'NORMAL', 'EASY', 'HARD'] as const)[i] ?? 'HARD';
+        }
+        const tierTag = diff === 'HARD' ? 'GM' : diff === 'NORMAL' ? 'Smart' : 'Rookie';
+        botsRoster.push({
+          name: `🤖 ${alphaLabels[i] ?? `Bot ${i + 1}`} (${tierTag})`,
+          difficulty: diff,
+        });
       }
-      const tierTag = diff === 'HARD' ? 'GM' : diff === 'NORMAL' ? 'Smart' : 'Rookie';
-      botsRoster.push({
-        name: `🤖 ${alphaLabels[i] ?? `Bot ${i + 1}`} (${tierTag})`,
-        difficulty: diff,
-      });
     }
 
     setSelfPlaySession({
       speed: cfg.speedMultiplier,
-      targetMatches: cfg.targetMatches,
+      targetMatches: cfg.evolutionMode ? 0 : cfg.targetMatches,
       completedMatches: 0,
       paused: false,
       sessionStartMoves: getAiLearningSummary().totalMovesLearned,
       rotateModes: Boolean(cfg.rotateModes),
       autoPatchOnFinish: Boolean(cfg.autoPatchOnFinish),
       autoPatched: false,
+      evolutionMode: Boolean(cfg.evolutionMode),
+      evoState: evoInitState,
+      evoSaving: false,
     });
 
     setChatMessages([
       {
         id: `selfplay-start-${Date.now()}`,
         senderId: 'system',
-        senderName: 'AI Training Lab',
-        message: `🧬 AI Self-Play Training started (${botsRoster.map((b) => b.name).join(' vs ')}) at ${cfg.speedMultiplier}× speed!`,
+        senderName: cfg.evolutionMode ? '6-AI Evolution Arena' : 'AI Training Lab',
+        message: cfg.evolutionMode
+          ? `🧬 6-AI Adaptive Evolution Round #1 started! 1 Elite Champion vs 5 mutated variants at ${cfg.speedMultiplier}× speed.`
+          : `🧬 AI Self-Play Training started (${botsRoster.map((b) => b.name).join(' vs ')}) at ${cfg.speedMultiplier}× speed!`,
         emoji: '🧬',
         system: true,
         timestamp: Date.now(),
@@ -1246,7 +1275,7 @@ export default function App() {
     setLocalRoomState(
       createLocalRoomState(
         [],
-        cfg.rulesMode,
+        cfg.evolutionMode ? 'ELIMINATION' : cfg.rulesMode,
         cfg.presetMode,
         createDefaultCustomConfig(),
         cfg.superPowerUpsEnabled,
@@ -3929,6 +3958,7 @@ export default function App() {
     }
     replaySessionKeyRef.current = null;
     clearLocalTimers();
+    stopEvolutionSession();
     setSelfPlaySession(null);
     if (mode === 'ONLINE') {
       handleLeaveOnlineRoom();
@@ -4881,7 +4911,31 @@ export default function App() {
     Boolean(selfPlaySession),
   ]);
 
-  // Auto-Rematch loop (with optional Mode Rotation & Auto-Patch on Finish!) for AI Self-Play Training Lab
+  // Sync per-turn mutated genome override during 6-AI Adaptive Evolutionary Training
+  useEffect(() => {
+    if (mode === 'LOCAL' && selfPlaySession?.evolutionMode && localRoomState) {
+      setActiveEvolutionTurnIndex(localRoomState.currentTurnIndex);
+    } else {
+      setActiveEvolutionTurnIndex(null);
+    }
+  }, [mode, selfPlaySession?.evolutionMode, localRoomState?.currentTurnIndex]);
+
+  const handleCancelAndTrainEvolution = useCallback(async () => {
+    if (!selfPlaySession?.evolutionMode || selfPlaySession.evoSaving) return;
+    setSelfPlaySession((prev) => (prev ? { ...prev, evoSaving: true, paused: true } : null));
+    try {
+      const payload = buildEvolutionCloudModelPayload(liveAiSummary.generation + 1);
+      if (payload) {
+        await applyAndUploadEvolvedModel(payload.model, payload.label, payload.notes);
+      }
+    } finally {
+      stopEvolutionSession();
+      setOpenLabOnLobbyReturn(true);
+      handleExitToLobby();
+    }
+  }, [selfPlaySession?.evolutionMode, selfPlaySession?.evoSaving, liveAiSummary.generation, handleExitToLobby]);
+
+  // Auto-Rematch loop (with optional Mode Rotation, 6-AI Evolution breeding, & Auto-Patch on Finish!) for AI Self-Play Training Lab
   useEffect(() => {
     if (
       mode !== 'LOCAL' ||
@@ -4927,7 +4981,62 @@ export default function App() {
             ? 1150
             : 1550;
     const tid = window.setTimeout(() => {
-      if (selfPlaySession.rotateModes) {
+      if (selfPlaySession.evolutionMode) {
+        const winnerIdx = Math.max(
+          0,
+          localRoomState.players.findIndex((p) => p.id === localRoomState.winnerId)
+        );
+        const nextEvo = advanceEvolutionWithWinner(winnerIdx);
+        if (nextEvo) {
+          setSelfPlaySession((prev) =>
+            prev ? { ...prev, evoState: nextEvo } : null
+          );
+          const rotation: GamePresetMode[] = [
+            'STANDARD',
+            'SUPER_STACK',
+            'GUN_JENGA',
+            'HOT_TOWER',
+            'BOUNCE_HOUSE',
+          ];
+          const nextPreset = selfPlaySession.rotateModes
+            ? rotation[nextEvo.completedRounds % rotation.length]
+            : (localRoomState.presetMode ?? 'STANDARD');
+          const nextBots = nextEvo.competitors.map((c) => ({
+            name: `${c.name} (${c.traitTag})`,
+            difficulty: 'ADAPTIVE' as BotDifficulty,
+          }));
+          setChatMessages((prev) => [
+            ...prev.slice(-40),
+            {
+              id: `evo-next-${Date.now()}`,
+              senderId: 'system',
+              senderName: '6-AI Evolution Arena',
+              message: `🧬 ${nextEvo.lastWinnerSummary ?? `Starting Evo Round #${nextEvo.round}`}`,
+              emoji: '🧬',
+              system: true,
+              timestamp: Date.now(),
+            },
+          ]);
+          setLocalRoomState((prev) => {
+            if (!prev) return prev;
+            const fresh = createLocalRoomState(
+              [],
+              'ELIMINATION',
+              nextPreset,
+              prev.customConfig,
+              prev.superPowerUpsEnabled !== false,
+              null,
+              nextBots
+            );
+            return {
+              ...fresh,
+              towerRestoreVersion: prev.towerRestoreVersion + 1,
+            };
+          });
+          setMatchResetVersion((v) => v + 1);
+          startNewBotMatchTelemetry();
+        }
+      } else if (selfPlaySession.rotateModes) {
         const rotation: GamePresetMode[] = [
           'STANDARD',
           'SUPER_STACK',
@@ -5608,18 +5717,69 @@ export default function App() {
         />
       )}
 
-      {/* Floating Live AI Self-Play Training Lab Control Banner */}
+      {/* Floating Live AI Self-Play / 6-AI Evolutionary Training Lab Control Banner */}
       {selfPlaySession && activeRoomState && !showLobby && (
-        <div className="pointer-events-auto fixed bottom-5 left-4 z-50 w-72 rounded-2xl border border-cyan-400/55 bg-stone-950/92 p-3 text-xs text-stone-200 shadow-2xl shadow-cyan-500/15 backdrop-blur-md">
+        <div
+          className={`pointer-events-auto fixed bottom-5 left-4 z-50 w-80 rounded-2xl border bg-stone-950/92 p-3 text-xs text-stone-200 shadow-2xl backdrop-blur-md ${
+            selfPlaySession.evolutionMode
+              ? 'border-fuchsia-400/60 shadow-fuchsia-500/20'
+              : 'border-cyan-400/55 shadow-cyan-500/15'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-extrabold text-cyan-300">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
-              <span>🧬 AI SELF-PLAY LAB</span>
+            <div
+              className={`flex items-center gap-1.5 font-extrabold ${
+                selfPlaySession.evolutionMode ? 'text-fuchsia-300' : 'text-cyan-300'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 animate-pulse rounded-full ${
+                  selfPlaySession.evolutionMode ? 'bg-fuchsia-400' : 'bg-cyan-400'
+                }`}
+              />
+              <span>
+                {selfPlaySession.evolutionMode
+                  ? '🧬 6-AI EVOLUTION ARENA'
+                  : '🧬 AI SELF-PLAY LAB'}
+              </span>
             </div>
-            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
-              Gen #{liveAiSummary.generation}
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                selfPlaySession.evolutionMode
+                  ? 'bg-fuchsia-500/20 text-fuchsia-200'
+                  : 'bg-cyan-500/20 text-cyan-200'
+              }`}
+            >
+              {selfPlaySession.evolutionMode
+                ? `Round #${selfPlaySession.evoState?.round ?? 1}`
+                : `Gen #${liveAiSummary.generation}`}
             </span>
           </div>
+
+          {selfPlaySession.evolutionMode && selfPlaySession.evoState && (
+            <div className="mt-1.5 rounded-xl border border-fuchsia-500/25 bg-fuchsia-950/35 px-2.5 py-1.5 text-[11px] space-y-0.5">
+              <div className="flex items-center justify-between">
+                <span className="text-fuchsia-200/80">Current Best:</span>
+                <span className="font-bold text-amber-200 truncate max-w-[175px]">
+                  👑 {selfPlaySession.evoState.championLabel}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-stone-300">
+                <span>
+                  Alive:{' '}
+                  <strong className="text-emerald-300">
+                    {activeRoomState.players.filter((p) => !p.eliminated).length}/6
+                  </strong>
+                </span>
+                <span>
+                  Generations Evolved:{' '}
+                  <strong className="text-fuchsia-200">
+                    {selfPlaySession.evoState.completedRounds}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="mt-1.5 flex items-center justify-between text-[11px] text-stone-300">
             <span>
@@ -5640,6 +5800,21 @@ export default function App() {
             </span>
           </div>
 
+          {selfPlaySession.evolutionMode && (
+            <button
+              type="button"
+              disabled={Boolean(selfPlaySession.evoSaving)}
+              onClick={() => void handleCancelAndTrainEvolution()}
+              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-fuchsia-500 via-purple-500 to-emerald-400 px-3 py-2 text-xs font-black text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 disabled:opacity-60 cursor-pointer"
+            >
+              <span>
+                {selfPlaySession.evoSaving
+                  ? '⏳ Saving Best AI to Cloud...'
+                  : '🧬 Cancel and Train (Upload Best AI)'}
+              </span>
+            </button>
+          )}
+
           <div className="mt-2 flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1">
               {([1, 2, 3, 5] as const).map((sp) => (
@@ -5649,7 +5824,7 @@ export default function App() {
                   onClick={() =>
                     setSelfPlaySession((prev) => (prev ? { ...prev, speed: sp } : null))
                   }
-                  className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-bold transition ${
+                  className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-bold transition cursor-pointer ${
                     selfPlaySession.speed === sp
                       ? 'border-cyan-400 bg-cyan-500/30 text-cyan-100'
                       : 'border-stone-700 bg-stone-900 text-stone-400 hover:text-stone-200'
@@ -5668,7 +5843,7 @@ export default function App() {
                     prev ? { ...prev, paused: !prev.paused } : null
                   )
                 }
-                className="rounded-lg border border-stone-700 bg-stone-900 px-2 py-1 text-[10.5px] font-semibold text-amber-200 hover:border-amber-400/50"
+                className="rounded-lg border border-stone-700 bg-stone-900 px-2 py-1 text-[10.5px] font-semibold text-amber-200 hover:border-amber-400/50 cursor-pointer"
               >
                 {selfPlaySession.paused ? '▶ Auto' : '⏸ Pause'}
               </button>
@@ -5678,9 +5853,9 @@ export default function App() {
                   setOpenLabOnLobbyReturn(true);
                   handleExitToLobby();
                 }}
-                className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2 py-1 text-[10.5px] font-bold text-rose-200 hover:bg-rose-900/80"
+                className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2 py-1 text-[10.5px] font-bold text-rose-200 hover:bg-rose-900/80 cursor-pointer"
               >
-                ⏹ Lab
+                ⏹ {selfPlaySession.evolutionMode ? 'Discard' : 'Lab'}
               </button>
             </div>
           </div>
