@@ -405,7 +405,7 @@ export function GameHUD({
     setChatInput('');
   };
 
-  if (roomState.standoff && roomState.status === 'PLAYING') {
+  if ((roomState.standoff || roomState.raceoff) && roomState.status === 'PLAYING') {
     return null;
   }
 
@@ -1489,6 +1489,7 @@ export function GameHUD({
                   myPowerUp === 'LAW_AND_ORDER' ||
                   myPowerUp === 'PERFECT_ALIGNMENT' ||
                   myPowerUp === 'STANDOFF' ||
+                  myPowerUp === 'RACEOFF' ||
                   ((myPowerUp === 'DIVINE_INTERVENTION' || myPowerUp === 'DIVINE_PROTECTION') &&
                     isMyTurn)) &&
                 myActiveBlockId !== null;

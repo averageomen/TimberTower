@@ -688,6 +688,9 @@ export function decideBotPrePullAbility(
         ? { powerUp: pw, standoffTargetId: target.id }
         : null;
     }
+    case 'RACEOFF': {
+      return roll(sweetSpotBonus + 0.18) ? { powerUp: pw } : null;
+    }
 
     // Post-commit / off-turn / unsupported -> hold for now
     default:

@@ -1,22 +1,27 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Environment, Lightformer } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { soundEngine } from './audio/soundEngine';
 import { GameHUD } from './components/GameHUD';
 import { GunJengaPostStandoffModal } from './components/GunJengaPostStandoffModal';
 import { Lobby } from './components/Lobby';
+import { RaceoffHUD } from './components/RaceoffHUD';
 import { ReplayViewer } from './components/ReplayViewer';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { StandoffHUD } from './components/StandoffHUD';
 import { LiveReplayBlockTransform, replayRecorder } from './replay/replayRecorder';
 import { loadReplayFile } from './replay/replayStorage';
 import { ReplayFile, ReplayStandoffSnap } from './replay/replayTypes';
+import { getGraphicsFlags, getGraphicsQuality } from './utils/graphicsSettings';
 import { APP_VERSION } from './utils/updater';
 import {
   SupabaseConfig,
   supabaseMultiplayer,
 } from './network/supabaseClient';
+import { PostProcessingPipeline } from './scene/GraphicsEffects3D';
 import { JengaTower } from './scene/JengaTower';
+import { RaceoffArena3D } from './scene/RaceoffArena3D';
 import {
   assessTowerRisk,
   BOT_NAMES,
@@ -126,6 +131,12 @@ import {
   POWER_UP_META,
   PowerUpType,
   Quat,
+  RACEOFF_COUNTDOWN_MS,
+  RACEOFF_OUTRO_MS,
+  RaceoffFinishPayload,
+  RaceoffHudSnapshot,
+  RaceoffPosePayload,
+  RaceoffRacer,
   RemoteCoopDragPayload,
   rollGroupEffortRound,
   rollGunJengaPunishments,
@@ -137,6 +148,7 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   SPEEDRUN_WAGER_DURATION_MS,
+  STANDOFF_FIGHTER_PALETTE,
   StandoffElimPayload,
   StandoffHitPayload,
   StandoffHudSnapshot,
@@ -185,6 +197,7 @@ const CLEAR_LOCAL_ABILITIES = {
   thisAintMine: null,
   standoff: null,
   standoffEndedAt: null,
+  raceoff: null,
   gunJengaReward: null,
   dramaticBanner: null,
   abilityNotice: null,
@@ -500,6 +513,12 @@ export default function App() {
   const standoffHitsRef = useRef<StandoffHitPayload[]>([]);
   const standoffElimsRef = useRef<StandoffElimPayload[]>([]);
   const [standoffHud, setStandoffHud] = useState<StandoffHudSnapshot | null>(null);
+  const raceoffPosesRef = useRef<Map<string, RaceoffPosePayload>>(new Map());
+  const [raceoffHud, setRaceoffHud] = useState<RaceoffHudSnapshot | null>(null);
+  const [raceoffSpecMode, setRaceoffSpecMode] = useState<'BIRDS_EYE' | 'FOLLOW'>('BIRDS_EYE');
+  const [raceoffSpecTargetId, setRaceoffSpecTargetId] = useState<string | null>(null);
+  const localRaceoffCountdownRef = useRef<number | null>(null);
+  const localRaceoffOutroRef = useRef<number | null>(null);
   const [standoffSensitivity, setStandoffSensitivity] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('jenga_standoff_sensitivity'));
@@ -663,6 +682,9 @@ export default function App() {
       onStandoffElim: (payload) => {
         standoffElimsRef.current.push(payload);
       },
+      onRaceoffPose: (payload) => {
+        raceoffPosesRef.current.set(payload.playerId, payload);
+      },
       onSoundEvent: (event) => {
         soundEngine.playRemoteEvent(event);
       },
@@ -708,12 +730,24 @@ export default function App() {
   useEffect(() => {
     if (!activeRoomState) {
       soundEngine.setMusicTrack('MENU');
+    } else if (activeRoomState.raceoff && activeRoomState.status === 'PLAYING') {
+      soundEngine.setMusicTrack('NONE');
     } else if (activeRoomState.status === 'WAITING') {
       soundEngine.setMusicTrack('WAITING');
     } else {
       soundEngine.setMusicTrack('GAME');
     }
   }, [activeRoomState]);
+
+  // Clear Raceoff transient HUD/pose state whenever no race is active
+  useEffect(() => {
+    if (!activeRoomState?.raceoff) {
+      setRaceoffHud(null);
+      raceoffPosesRef.current.clear();
+      setRaceoffSpecMode('BIRDS_EYE');
+      setRaceoffSpecTargetId(null);
+    }
+  }, [activeRoomState?.raceoff?.id]);
 
   // Trigger explosion & Lego collapse audio once per elimination event
   const elimAudioKey = activeRoomState?.lastEliminatedPlayerId
@@ -936,7 +970,12 @@ export default function App() {
       return;
     }
 
-    if (localRoomState.status === 'PLAYING' && !localRoomState.standoff && !localRoomState.gunJengaReward) {
+    if (
+      localRoomState.status === 'PLAYING' &&
+      !localRoomState.standoff &&
+      !localRoomState.raceoff &&
+      !localRoomState.gunJengaReward
+    ) {
       if (localTurnTimeoutRef.current !== null) {
         window.clearTimeout(localTurnTimeoutRef.current);
       }
@@ -983,6 +1022,7 @@ export default function App() {
     localRoomState?.standoffEndedAt,
     localRoomState?.turnDurationMs,
     localRoomState?.standoff?.id,
+    localRoomState?.raceoff?.id,
     localRoomState?.gunJengaReward?.id,
     clearLocalTimers,
     applyLocalElimination,
@@ -2728,6 +2768,58 @@ export default function App() {
           return;
         }
 
+        if (powerUp === 'RACEOFF') {
+          if (localRoomState.activeBlockId !== null) return;
+          const now = Date.now();
+          const notice = makeNotice(
+            'RACEOFF',
+            '★ RACEOFF! Ripping open a giant spacetime rift — tower transforming into a 3-lap Grand Prix!'
+          );
+          setLocalRoomState((prev) => {
+            if (!prev || prev.status !== 'PLAYING' || prev.activeBlockId !== null) return prev;
+            const liveBlocks = prev.blocks.map((b) => {
+              const live = latestLocalSimTransformsRef.current.get(b.id);
+              return live
+                ? {
+                    ...b,
+                    position: [...live.position] as Vec3,
+                    quaternion: [...live.quaternion] as Quat,
+                  }
+                : b;
+            });
+            const savedBlocks = cloneBlocks(liveBlocks);
+            const activeRacers = prev.players.filter((p) => !p.eliminated);
+            const racers: RaceoffRacer[] = activeRacers.map((p, idx) => ({
+              playerId: p.id,
+              playerName: p.name,
+              color: STANDOFF_FIGHTER_PALETTE[idx % STANDOFF_FIGHTER_PALETTE.length].color,
+              isBot: Boolean(p.isBot),
+              botDifficulty: p.botDifficulty,
+              gridIndex: idx,
+            }));
+            return {
+              ...prev,
+              players: clearActorPowerUp(prev.players),
+              raceoff: {
+                id: now + Math.floor(Math.random() * 10000),
+                seed: ((now ^ (Math.floor(Math.random() * 0x7fffffff))) >>> 0) || 1337,
+                activatedById: activePlayer.id,
+                activatedByName: activePlayer.name,
+                racers,
+                phase: 'LOADING',
+                readyPlayerIds: racers.filter((r) => r.isBot).map((r) => r.playerId),
+                startedAt: now,
+                savedBlocks,
+              },
+              abilityNotice: notice,
+              lastEliminatedPlayerId: null,
+              lastEliminatedAt: null,
+            };
+          });
+          soundEngine.playAbility('RACEOFF', false);
+          return;
+        }
+
         if (powerUp === 'DIVINE_INTERVENTION' || powerUp === 'DIVINE_PROTECTION') {
           if (isActorOnTurn && localRoomState.activeBlockId !== null) return;
           const isPersistent = powerUp === 'DIVINE_PROTECTION';
@@ -4139,7 +4231,8 @@ export default function App() {
       activeBotPlayer &&
       !wheelSpinActive &&
       !activeRoomState.gunJengaReward &&
-      !activeRoomState.standoff
+      !activeRoomState.standoff &&
+      !activeRoomState.raceoff
   );
 
   const effectiveActiveBlockId = isGroupEffort
@@ -4267,6 +4360,12 @@ export default function App() {
       if (localBannerTimeoutRef.current !== null) {
         window.clearTimeout(localBannerTimeoutRef.current);
       }
+      if (localRaceoffCountdownRef.current !== null) {
+        window.clearTimeout(localRaceoffCountdownRef.current);
+      }
+      if (localRaceoffOutroRef.current !== null) {
+        window.clearTimeout(localRaceoffOutroRef.current);
+      }
     };
   }, []);
 
@@ -4381,6 +4480,131 @@ export default function App() {
     },
     [mode]
   );
+
+  const scheduleLocalRaceoffFinishRestore = useCallback((raceId: number) => {
+    if (localRaceoffOutroRef.current !== null) {
+      window.clearTimeout(localRaceoffOutroRef.current);
+    }
+    localRaceoffOutroRef.current = window.setTimeout(() => {
+      localRaceoffOutroRef.current = null;
+      latestLocalSimTransformsRef.current.clear();
+      setLocalRoomState((prev) => {
+        if (!prev || prev.raceoff?.id !== raceId) return prev;
+        const restored = cloneBlocks(prev.raceoff.savedBlocks);
+        const now = Date.now();
+        return {
+          ...prev,
+          raceoff: null,
+          blocks: restored,
+          lastStableBlocks: cloneBlocks(restored),
+          activeBlockId: null,
+          towerRestoreVersion: (prev.towerRestoreVersion ?? 1) + 1,
+          turnStartedAt: now,
+          standoffEndedAt: now,
+        };
+      });
+      setMatchResetVersion((v) => v + 1);
+    }, RACEOFF_OUTRO_MS);
+  }, []);
+
+  const handleRaceoffLocalLoaded = useCallback(() => {
+    const ro = activeRoomState?.raceoff;
+    if (!ro) return;
+    if (mode === 'ONLINE') {
+      void supabaseMultiplayer.sendRaceoffReady(ro.id);
+      return;
+    }
+    if (ro.phase !== 'LOADING') return;
+    const now = Date.now();
+    const raceId = ro.id;
+    setLocalRoomState((prev) => {
+      if (!prev || prev.raceoff?.id !== raceId || prev.raceoff.phase !== 'LOADING') return prev;
+      const allIds = Array.from(
+        new Set([...prev.raceoff.readyPlayerIds, ...prev.raceoff.racers.map((r) => r.playerId)])
+      );
+      return {
+        ...prev,
+        raceoff: {
+          ...prev.raceoff,
+          readyPlayerIds: allIds,
+          phase: 'COUNTDOWN',
+          countdownStartedAt: now,
+        },
+      };
+    });
+    if (localRaceoffCountdownRef.current !== null) {
+      window.clearTimeout(localRaceoffCountdownRef.current);
+    }
+    localRaceoffCountdownRef.current = window.setTimeout(() => {
+      localRaceoffCountdownRef.current = null;
+      setLocalRoomState((prev) => {
+        if (!prev || prev.raceoff?.id !== raceId || prev.raceoff.phase !== 'COUNTDOWN') {
+          return prev;
+        }
+        return {
+          ...prev,
+          raceoff: {
+            ...prev.raceoff,
+            phase: 'RACING',
+            raceStartedAt: Date.now(),
+          },
+        };
+      });
+    }, RACEOFF_COUNTDOWN_MS);
+  }, [activeRoomState?.raceoff, mode]);
+
+  const handleRaceoffReportFinish = useCallback(
+    (payload: RaceoffFinishPayload) => {
+      soundEngine.playRaceFinishFanfare(payload.playerId === myPlayerId);
+      if (mode === 'ONLINE') {
+        void supabaseMultiplayer.reportRaceoffFinish(payload);
+        return;
+      }
+      setLocalRoomState((prev) => {
+        if (!prev || !prev.raceoff || prev.raceoff.id !== payload.raceoffId || prev.raceoff.phase === 'OUTRO') {
+          return prev;
+        }
+        const winner = prev.raceoff.racers.find((r) => r.playerId === payload.playerId);
+        return {
+          ...prev,
+          raceoff: {
+            ...prev.raceoff,
+            phase: 'OUTRO',
+            outroStartedAt: Date.now(),
+            winnerId: payload.playerId,
+            winnerName: winner?.playerName ?? payload.playerName ?? 'Winner',
+            reason: 'FINISHED',
+          },
+        };
+      });
+      scheduleLocalRaceoffFinishRestore(payload.raceoffId);
+    },
+    [mode, myPlayerId, scheduleLocalRaceoffFinishRestore]
+  );
+
+  const handleRaceoffTimeout = useCallback(() => {
+    const ro = activeRoomState?.raceoff;
+    if (!ro || ro.phase === 'OUTRO') return;
+    if (mode === 'ONLINE') {
+      void supabaseMultiplayer.triggerRaceoffTimeout();
+      return;
+    }
+    setLocalRoomState((prev) => {
+      if (!prev || prev.raceoff?.id !== ro.id || prev.raceoff.phase === 'OUTRO') return prev;
+      return {
+        ...prev,
+        raceoff: {
+          ...prev.raceoff,
+          phase: 'OUTRO',
+          outroStartedAt: Date.now(),
+          winnerId: null,
+          winnerName: null,
+          reason: 'TIMEOUT',
+        },
+      };
+    });
+    scheduleLocalRaceoffFinishRestore(ro.id);
+  }, [activeRoomState?.raceoff, mode, scheduleLocalRaceoffFinishRestore]);
 
   const finalizeLocalGunJengaReward = useCallback(
     (prev: RoomState, chosenPowerUp: PowerUpType | null): RoomState => {
@@ -5567,7 +5791,55 @@ export default function App() {
           onPointerDown={() => soundEngine.unlock()}
         >
         <Suspense fallback={null}>
-          <JengaTower
+          {activeRoomState?.raceoff && activeRoomState.status === 'PLAYING' ? (
+            (() => {
+              const gfx = getGraphicsFlags(getGraphicsQuality());
+              return (
+                <>
+                  <Environment resolution={128} frames={1}>
+                    <Lightformer
+                      form="circle"
+                      intensity={3.0}
+                      color="#fff3d6"
+                      position={[50, 75, 45]}
+                      scale={36}
+                    />
+                    <Lightformer
+                      form="ring"
+                      intensity={1.4}
+                      color="#93c5fd"
+                      position={[0, 48, 0]}
+                      rotation={[Math.PI / 2, 0, 0]}
+                      scale={90}
+                    />
+                    <Lightformer
+                      form="rect"
+                      intensity={1.1}
+                      color="#fbcfe8"
+                      position={[-60, 22, -55]}
+                      scale={[50, 22, 1]}
+                    />
+                  </Environment>
+                  <PostProcessingPipeline hdrBloom={gfx.hdrBloom} motionBlur={gfx.motionBlur} />
+                  <RaceoffArena3D
+                    raceoff={activeRoomState.raceoff}
+                    mode={mode}
+                    myPlayerId={myPlayerId}
+                    isAuthority={mode === 'LOCAL' || isPhysicsHost}
+                    remotePosesRef={raceoffPosesRef}
+                    spectatorMode={raceoffSpecMode}
+                    spectatorTargetId={raceoffSpecTargetId}
+                    onLocalLoaded={handleRaceoffLocalLoaded}
+                    onBroadcastPose={(pose) => supabaseMultiplayer.sendRaceoffPose(pose)}
+                    onReportFinish={handleRaceoffReportFinish}
+                    onRaceTimeout={handleRaceoffTimeout}
+                    onHudUpdate={setRaceoffHud}
+                  />
+                </>
+              );
+            })()
+          ) : (
+            <JengaTower
             blocks={sceneBlocks}
             status={sceneStatus}
             isMyTurn={isMyTurn}
@@ -5688,6 +5960,7 @@ export default function App() {
             onSettlingStabilityChange={handleSettlingStabilityChange}
             onCollapse={handleCollapse}
           />
+          )}
         </Suspense>
         </Canvas>
       )}
@@ -5879,6 +6152,18 @@ export default function App() {
           />
         )}
 
+      {activeRoomState?.raceoff &&
+        activeRoomState.status === 'PLAYING' &&
+        raceoffHud && (
+          <RaceoffHUD
+            snapshot={raceoffHud}
+            onChangeSpectatorView={(m, id) => {
+              setRaceoffSpecMode(m);
+              setRaceoffSpecTargetId(id);
+            }}
+          />
+        )}
+
       {activeRoomState?.gunJengaReward &&
         activeRoomState.status === 'PLAYING' && (
           <GunJengaPostStandoffModal
@@ -5959,6 +6244,7 @@ export default function App() {
                 pw === 'LAW_AND_ORDER' ||
                 pw === 'PERFECT_ALIGNMENT' ||
                 pw === 'STANDOFF' ||
+                pw === 'RACEOFF' ||
                 ((pw === 'DIVINE_INTERVENTION' || pw === 'DIVINE_PROTECTION') && isMyTurn)) &&
               effectiveActiveBlockId !== null
             ) {

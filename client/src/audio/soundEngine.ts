@@ -345,6 +345,7 @@ const ABILITY_MEME_MAP: Record<PowerUpType, { key: SoundKey; volume: number; max
   INFERNO: { key: 'meme_inferno_burn', volume: 0.88, maxDur: 2.4 },
   DIDDY_PARTY: { key: 'meme_baby_oil', volume: 0.84, maxDur: 3.8 },
   PERFECT_ALIGNMENT: { key: 'meme_law_and_order', volume: 0.92, maxDur: 2.8 },
+  RACEOFF: { key: 'meme_karate_flick', volume: 0.0, maxDur: 0.05 }, // Handled by procedural rift + turbo rev in playAbility
 };
 
 const EMOTE_SOUND_MAP: Record<string, SoundKey> = {
@@ -383,6 +384,22 @@ class SoundEngine {
   private sfxVolume = 1.0;
   private musicVolume = 1.0;
   private emoteSoundsMuted = false;
+
+  // Raceoff continuous realistic engine audio nodes & Mario Kart style procedural music timer
+  private raceEngineNodes: {
+    oscSub: OscillatorNode;
+    oscMain: OscillatorNode;
+    oscHarm: OscillatorNode;
+    intakeFilter: BiquadFilterNode;
+    exhaustFilter: BiquadFilterNode;
+    masterGain: GainNode;
+    tireNoise: AudioBufferSourceNode;
+    tireFilter: BiquadFilterNode;
+    tireGain: GainNode;
+  } | null = null;
+  private raceMusicIntervalId: number | null = null;
+  private raceMusicStep = 0;
+  private raceMusicFinalLap = false;
   private buffers = new Map<SoundKey, AudioBuffer>();
   private loadingPromise: Promise<void> | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -1388,6 +1405,16 @@ class SoundEngine {
       this.playStandoffStartSfx();
       return;
     }
+    if (ability === 'RACEOFF') {
+      this.playStandoffRift(true);
+      const ctx = this.ensureContext();
+      if (ctx) {
+        // Sports-car twin-turbo rev surge into the spacetime rift
+        this.playTone(ctx, 88, 290, 0.58, 0.22, 'sawtooth', 0.14);
+        this.playTone(ctx, 176, 580, 0.54, 0.14, 'triangle', 0.16);
+      }
+      return;
+    }
     const entry = ABILITY_MEME_MAP[ability];
     if (!entry || entry.volume <= 0) return;
     this.playBuffer(entry.key, entry.volume, 1.0, 0, entry.maxDur);
@@ -1623,6 +1650,343 @@ class SoundEngine {
     this.playTone(ctx, 480, 1820, 0.11, 0.12, 'sawtooth', 0.93);
     this.playTone(ctx, 98, 26, 0.72, 0.32, 'sine', 0.96);
     scheduleNoiseBurst(0.96, 0.85, 'lowpass', 2200, 260, 1.1, 0.32);
+  }
+
+  // ===================== RACEOFF REALISTIC ENGINE & MARIO KART MUSIC =====================
+
+  /** Starts a crisp, multi-harmonic sports car engine + tire drift synthesizer. */
+  public startRaceEngine(): void {
+    if (this.raceEngineNodes) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const oscSub = ctx.createOscillator();
+    const oscMain = ctx.createOscillator();
+    const oscHarm = ctx.createOscillator();
+    oscSub.type = 'sawtooth';
+    oscMain.type = 'sawtooth';
+    oscHarm.type = 'triangle';
+
+    oscSub.frequency.setValueAtTime(42, now);
+    oscMain.frequency.setValueAtTime(84, now);
+    oscHarm.frequency.setValueAtTime(168, now);
+
+    const gSub = ctx.createGain();
+    const gMain = ctx.createGain();
+    const gHarm = ctx.createGain();
+    gSub.gain.value = 0.42;
+    gMain.gain.value = 0.52;
+    gHarm.gain.value = 0.24;
+
+    // Warm saturation waveshaper for realistic exhaust growl
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i * 2) / 256 - 1;
+      curve[i] = ((3 + 12) * x * 20 * (Math.PI / 180)) / (Math.PI + 12 * Math.abs(x));
+    }
+    shaper.curve = curve;
+
+    const exhaustFilter = ctx.createBiquadFilter();
+    exhaustFilter.type = 'lowpass';
+    exhaustFilter.frequency.setValueAtTime(340, now);
+    exhaustFilter.Q.value = 2.4;
+
+    const intakeFilter = ctx.createBiquadFilter();
+    intakeFilter.type = 'peaking';
+    intakeFilter.frequency.setValueAtTime(520, now);
+    intakeFilter.Q.value = 1.8;
+    intakeFilter.gain.value = 5.5;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, now);
+
+    oscSub.connect(gSub);
+    oscMain.connect(gMain);
+    oscHarm.connect(gHarm);
+    gSub.connect(shaper);
+    gMain.connect(shaper);
+    gHarm.connect(shaper);
+    shaper.connect(exhaustFilter);
+    exhaustFilter.connect(intakeFilter);
+    intakeFilter.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    // Tire screech loop for high-speed drifts
+    const tireNoise = ctx.createBufferSource();
+    tireNoise.buffer = this.getNoiseBuffer(ctx);
+    tireNoise.loop = true;
+    const tireFilter = ctx.createBiquadFilter();
+    tireFilter.type = 'bandpass';
+    tireFilter.frequency.setValueAtTime(1850, now);
+    tireFilter.Q.value = 5.2;
+    const tireGain = ctx.createGain();
+    tireGain.gain.setValueAtTime(0.0001, now);
+
+    tireNoise.connect(tireFilter);
+    tireFilter.connect(tireGain);
+    tireGain.connect(ctx.destination);
+
+    oscSub.start(now);
+    oscMain.start(now);
+    oscHarm.start(now);
+    tireNoise.start(now);
+
+    this.raceEngineNodes = {
+      oscSub,
+      oscMain,
+      oscHarm,
+      intakeFilter,
+      exhaustFilter,
+      masterGain,
+      tireNoise,
+      tireFilter,
+      tireGain,
+    };
+  }
+
+  /** Updates engine RPM pitch, throttle growl, turbo intake, and drift tire screech in real time. */
+  public updateRaceEngine(
+    rpmNorm: number,
+    throttle: number,
+    drifting: boolean,
+    boosting: boolean
+  ): void {
+    const nodes = this.raceEngineNodes;
+    const ctx = this.ctx;
+    if (!nodes || !ctx) return;
+
+    const now = ctx.currentTime;
+    const clampedRpm = Math.max(0, Math.min(1.15, rpmNorm));
+    const vol = this.muted ? 0 : this.sfxVolume;
+
+    // Sports V6/V8 pitch range: crisp idle ~48Hz -> screaming redline ~198Hz fundamental
+    const baseHz = 48 + clampedRpm * 145 + (boosting ? 18 : 0);
+    nodes.oscSub.frequency.setTargetAtTime(baseHz * 0.5, now, 0.035);
+    nodes.oscMain.frequency.setTargetAtTime(baseHz, now, 0.03);
+    nodes.oscHarm.frequency.setTargetAtTime(baseHz * 2.02, now, 0.03);
+
+    const filterCut = 260 + clampedRpm * 1650 + throttle * 750 + (boosting ? 650 : 0);
+    nodes.exhaustFilter.frequency.setTargetAtTime(filterCut, now, 0.04);
+    nodes.intakeFilter.frequency.setTargetAtTime(380 + clampedRpm * 1100, now, 0.05);
+
+    const targetGain = (0.045 + throttle * 0.065 + clampedRpm * 0.045) * vol;
+    nodes.masterGain.gain.setTargetAtTime(Math.max(0.0001, targetGain), now, 0.045);
+
+    const screechTarget = drifting && clampedRpm > 0.25 ? 0.075 * vol : 0.0001;
+    nodes.tireFilter.frequency.setTargetAtTime(1650 + clampedRpm * 720, now, 0.05);
+    nodes.tireGain.gain.setTargetAtTime(screechTarget, now, 0.05);
+  }
+
+  public playRaceGearShift(): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    // Crisp exhaust pop / blow-off valve chirp on upshift
+    const vol = 0.08 * this.sfxVolume;
+    this.playTone(ctx, 170, 68, 0.075, vol, 'sawtooth', 0);
+    this.playTone(ctx, 980, 420, 0.05, vol * 0.45, 'triangle', 0.01);
+  }
+
+  public stopRaceEngine(): void {
+    const nodes = this.raceEngineNodes;
+    if (!nodes) return;
+    this.raceEngineNodes = null;
+    try {
+      nodes.oscSub.stop();
+      nodes.oscMain.stop();
+      nodes.oscHarm.stop();
+      nodes.tireNoise.stop();
+      nodes.masterGain.disconnect();
+      nodes.tireGain.disconnect();
+    } catch {
+      // Ignore already-stopped oscillators
+    }
+  }
+
+  /**
+   * Starts upbeat Mario Kart–style procedural arcade Grand Prix music (140 BPM, brassy lead,
+   * funky slap bass, crisp snare/kick/hat groove; accelerates 1.13x on Final Lap!).
+   */
+  public startRaceMusic(finalLap = false): void {
+    this.raceMusicFinalLap = finalLap;
+    if (this.raceMusicIntervalId !== null) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.raceMusicStep = 0;
+
+    // 32-step upbeat racing circuit melody in F Major / G Mixolydian (MIDI notes, 0 = rest)
+    const leadMelody = [
+      72, 0, 74, 76, 79, 0, 76, 74,
+      72, 74, 76, 79, 84, 0, 81, 0,
+      79, 0, 76, 74, 72, 0, 74, 76,
+      74, 0, 71, 74, 79, 0, 0, 0,
+      76, 0, 79, 81, 84, 0, 83, 81,
+      79, 76, 74, 76, 79, 0, 72, 0,
+      74, 76, 79, 81, 84, 83, 81, 79,
+      81, 0, 83, 0, 84, 0, 0, 0,
+    ];
+    const bassLine = [
+      48, 0, 48, 55, 52, 0, 55, 0,
+      53, 0, 53, 60, 57, 0, 55, 0,
+      50, 0, 50, 57, 53, 0, 57, 0,
+      55, 0, 55, 59, 62, 59, 55, 53,
+    ];
+
+    const midiToHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+
+    const scheduleStep = () => {
+      if (this.raceMusicIntervalId === null) return;
+      const c = this.ctx;
+      const mVol = this.muted ? 0 : this.musicVolume * 0.24;
+      if (c && mVol > 0.002) {
+        const now = c.currentTime;
+        const step = this.raceMusicStep;
+        const leadMidi = leadMelody[step % leadMelody.length];
+        const bassMidi = bassLine[step % bassLine.length];
+
+        // Brassy Mario Kart lead synth
+        if (leadMidi > 0) {
+          const osc = c.createOscillator();
+          const filt = c.createBiquadFilter();
+          const gain = c.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(midiToHz(leadMidi), now);
+          filt.type = 'lowpass';
+          filt.frequency.setValueAtTime(2800, now);
+          filt.frequency.exponentialRampToValueAtTime(950, now + 0.14);
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(mVol * 0.55, now + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+          osc.connect(filt);
+          filt.connect(gain);
+          gain.connect(c.destination);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        }
+
+        // Funky octave slap bass
+        if (bassMidi > 0) {
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(midiToHz(bassMidi), now);
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(mVol * 0.85, now + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(now);
+          osc.stop(now + 0.16);
+        }
+
+        // Punchy four-on-the-floor kick + offbeat hi-hat + snare on 2 & 4
+        const beatPos = step % 8;
+        if (beatPos === 0 || beatPos === 4) {
+          const kOsc = c.createOscillator();
+          const kGain = c.createGain();
+          kOsc.type = 'sine';
+          kOsc.frequency.setValueAtTime(145, now);
+          kOsc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+          kGain.gain.setValueAtTime(mVol * 0.95, now);
+          kGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+          kOsc.connect(kGain);
+          kGain.connect(c.destination);
+          kOsc.start(now);
+          kOsc.stop(now + 0.12);
+        }
+        if (beatPos === 2 || beatPos === 6) {
+          const nSrc = c.createBufferSource();
+          nSrc.buffer = this.getNoiseBuffer(c);
+          const nFilt = c.createBiquadFilter();
+          nFilt.type = 'highpass';
+          nFilt.frequency.value = 1600;
+          const nGain = c.createGain();
+          nGain.gain.setValueAtTime(mVol * 0.32, now);
+          nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+          nSrc.connect(nFilt);
+          nFilt.connect(nGain);
+          nGain.connect(c.destination);
+          nSrc.start(now);
+          nSrc.stop(now + 0.08);
+        } else if (step % 2 === 1) {
+          const hSrc = c.createBufferSource();
+          hSrc.buffer = this.getNoiseBuffer(c);
+          const hFilt = c.createBiquadFilter();
+          hFilt.type = 'highpass';
+          hFilt.frequency.value = 7200;
+          const hGain = c.createGain();
+          hGain.gain.setValueAtTime(mVol * 0.12, now);
+          hGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+          hSrc.connect(hFilt);
+          hFilt.connect(hGain);
+          hGain.connect(c.destination);
+          hSrc.start(now);
+          hSrc.stop(now + 0.045);
+        }
+      }
+
+      this.raceMusicStep += 1;
+      const stepMs = this.raceMusicFinalLap ? 94 : 108;
+      this.raceMusicIntervalId = window.setTimeout(scheduleStep, stepMs);
+    };
+
+    this.raceMusicIntervalId = window.setTimeout(scheduleStep, 40);
+  }
+
+  public setRaceMusicFinalLap(isFinalLap: boolean): void {
+    if (isFinalLap && !this.raceMusicFinalLap) {
+      this.playRaceLapChime(true);
+    }
+    this.raceMusicFinalLap = isFinalLap;
+  }
+
+  public stopRaceMusic(): void {
+    if (this.raceMusicIntervalId !== null) {
+      window.clearTimeout(this.raceMusicIntervalId);
+      this.raceMusicIntervalId = null;
+    }
+    this.raceMusicFinalLap = false;
+  }
+
+  public playRaceCountdownBeep(isGo: boolean): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const v = 0.22 * this.sfxVolume;
+    if (isGo) {
+      this.playTone(ctx, 880, 1318.5, 0.32, v, 'sawtooth', 0);
+      this.playTone(ctx, 1318.5, 1760, 0.36, v * 0.85, 'triangle', 0.03);
+    } else {
+      this.playTone(ctx, 440, 440, 0.14, v * 0.85, 'triangle', 0);
+    }
+  }
+
+  public playRaceLapChime(isFinalLap: boolean): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const v = 0.2 * this.sfxVolume;
+    const notes = isFinalLap
+      ? [587.33, 739.99, 880, 1174.66, 1479.98]
+      : [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      this.playTone(ctx, f, f, 0.2, v, 'triangle', idx * 0.065);
+    });
+  }
+
+  public playRaceFinishFanfare(won: boolean): void {
+    if (this.muted || this.sfxVolume <= 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const v = 0.22 * this.sfxVolume;
+    const notes = won
+      ? [523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5, 1318.5]
+      : [440, 392, 349.23, 329.63];
+    notes.forEach((f, idx) => {
+      this.playTone(ctx, f, f, 0.28, v, won ? 'triangle' : 'sawtooth', idx * 0.09);
+    });
   }
 }
 

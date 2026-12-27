@@ -692,13 +692,14 @@ export function VolumetricFogShroud({
 
   return (
     <mesh position={position} raycast={() => null}>
-      <cylinderGeometry args={[topRadius, bottomRadius, height, 36, 12, false]} />
+      {/* openEnded=true so there is never a hard flat circular disc lid cutting across the tower */}
+      <cylinderGeometry args={[topRadius, bottomRadius, height, 36, 12, true]} />
       <shaderMaterial
         ref={matRef}
         uniforms={uniforms}
         transparent
         depthWrite={false}
-        side={THREE.DoubleSide}
+        side={THREE.FrontSide}
         vertexShader={`
           uniform float uTime;
           uniform float uSpeed;
@@ -760,20 +761,20 @@ export function VolumetricFogShroud({
             vec2 uv2 = vec2(vUv.x * 7.0 - uTime * uSpeed * 0.16, vUv.y * 4.0 - uTime * uSpeed * 0.22);
             float n = fbm(uv1) * 0.65 + fbm(uv2) * 0.35;
 
-            // Soft top & silhouette Fresnel fade so smoke has wispy edges while staying dense in core
+            // Solid opaque core concealing the tower completely, with soft wispy silhouette & top fade
             float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
-            float edgeSoft = smoothstep(0.04, 0.42, ndotv);
-            float topSoft = smoothstep(1.0, 0.72, vUv.y + (n - 0.5) * 0.22);
-            float bottomSoft = smoothstep(0.0, 0.12, vUv.y);
+            float edgeSoft = smoothstep(0.03, 0.26, ndotv);
+            float topSoft = smoothstep(1.0, 0.78, vUv.y + (n - 0.5) * 0.18);
+            float bottomSoft = smoothstep(0.0, 0.06, vUv.y);
 
-            // Overhead directional lighting + warm rim scattering
-            float topLit = clamp(vNormalWorld.y * 0.5 + 0.55, 0.0, 1.0);
-            vec3 col = mix(uColorDeep, uColorLit, clamp(n * 0.85 + topLit * 0.38, 0.0, 1.0));
-            float rim = pow(1.0 - ndotv, 2.2);
-            col = mix(col, uColorRim, rim * 0.45);
+            // Overhead directional lighting + subtle rim scattering
+            float topLit = clamp(vNormalWorld.y * 0.45 + 0.5, 0.0, 1.0);
+            vec3 col = mix(uColorDeep, uColorLit, clamp(n * 0.78 + topLit * 0.3, 0.0, 1.0));
+            float rim = pow(1.0 - ndotv, 2.4);
+            col = mix(col, uColorRim, rim * 0.32);
             col += uColorRim * uEmissiveBoost * n;
 
-            float alpha = clamp((0.72 + n * 0.45) * edgeSoft * topSoft * bottomSoft * uOpacity, 0.0, 0.98);
+            float alpha = clamp((0.92 + n * 0.32) * edgeSoft * topSoft * bottomSoft * uOpacity, 0.0, 1.0);
             gl_FragColor = vec4(col, alpha);
           }
         `}

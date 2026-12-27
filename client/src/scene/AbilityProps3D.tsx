@@ -2693,18 +2693,18 @@ export function MirageHellMist3D({
 
   const puffs = useMemo(
     () =>
-      Array.from({ length: 40 }, (_, i) => {
-        const angle = (i / 40) * Math.PI * 2 * 3;
-        const heightFrac = (i + 0.5) / 40;
-        const radius = 2.6 + (i % 4) * 0.95;
+      Array.from({ length: 58 }, (_, i) => {
+        const angle = (i / 58) * Math.PI * 2 * 4;
+        const heightFrac = (i + 0.5) / 58;
+        const radius = 2.1 + (i % 4) * 0.95;
         return {
           angle,
           heightFrac,
           radius,
-          size: 4.8 + (i % 4) * 1.15,
+          size: 5.6 + (i % 4) * 1.25,
           spin: (i % 2 === 0 ? 1 : -1) * (0.42 + (i % 3) * 0.2),
           rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.35 + (i % 3) * 0.14),
-          color: i % 3 === 0 ? '#7e22ce' : i % 3 === 1 ? '#9333ea' : '#581c87',
+          color: i % 3 === 0 ? '#581c87' : i % 3 === 1 ? '#7e22ce' : '#3b0764',
         };
       }),
     []
@@ -2754,7 +2754,7 @@ export function MirageHellMist3D({
         const s = p.size * (0.72 + 0.35 * opacityEnv);
         child.scale.set(s * 1.15, s * 0.92, 1);
         const mat = (child as THREE.Sprite).material as THREE.SpriteMaterial;
-        mat.opacity = 0.85 * opacityEnv;
+        mat.opacity = 0.96 * opacityEnv;
         mat.rotation = idx * 0.7 + t * p.rotSpeed;
       });
     }

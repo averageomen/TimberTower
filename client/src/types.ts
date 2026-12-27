@@ -395,6 +395,108 @@ export interface StandoffHudSnapshot {
   reason?: 'ELIMINATED' | 'FELL_OFF' | 'TIMEOUT' | null;
 }
 
+export type RaceoffBiome = 'FOREST' | 'TAIGA' | 'SAVANNAH' | 'CITY' | 'BEACH';
+
+export interface RaceoffRacer {
+  playerId: string;
+  playerName: string;
+  color: string;
+  isBot: boolean;
+  botDifficulty?: BotDifficulty;
+  gridIndex: number;
+}
+
+export interface RaceoffState {
+  id: number;
+  seed: number;
+  activatedById: string;
+  activatedByName: string;
+  racers: RaceoffRacer[];
+  phase: 'LOADING' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
+  readyPlayerIds: string[];
+  startedAt: number;
+  countdownStartedAt?: number | null;
+  raceStartedAt?: number | null;
+  outroStartedAt?: number | null;
+  winnerId?: string | null;
+  winnerName?: string | null;
+  finishOrder?: Array<{ playerId: string; playerName: string; finishMs: number; laps: number }>;
+  reason?: 'FINISHED' | 'TIMEOUT' | null;
+  /** Exact snapshot of the Jenga tower saved before transforming into the racetrack. */
+  savedBlocks: BlockState[];
+}
+
+export interface RaceoffPosePayload {
+  raceoffId: number;
+  playerId: string;
+  position: Vec3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  speed: number;
+  steer: number;
+  lap: number;
+  progress: number;
+  drifting: boolean;
+  braking: boolean;
+  finished: boolean;
+  ts: number;
+}
+
+export interface RaceoffReadyPayload {
+  raceoffId: number;
+  playerId: string;
+  ts: number;
+}
+
+export interface RaceoffFinishPayload {
+  raceoffId: number;
+  playerId: string;
+  playerName: string;
+  finishMs: number;
+  laps: number;
+  ts: number;
+}
+
+export interface RaceoffRacerHudInfo {
+  playerId: string;
+  name: string;
+  color: string;
+  isBot: boolean;
+  positionRank: number;
+  lap: number;
+  progress: number;
+  speedKmh: number;
+  finished: boolean;
+  mapX: number;
+  mapZ: number;
+}
+
+export interface RaceoffHudSnapshot {
+  raceoffId: number;
+  phase: 'LOADING' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
+  isParticipant: boolean;
+  myPlayerId: string | null;
+  myRank: number;
+  myLap: number;
+  totalLaps: number;
+  speedKmh: number;
+  gear: number;
+  rpmNorm: number;
+  driftCharge: number;
+  wrongWay: boolean;
+  countdownSec: number;
+  raceRemainingSec: number;
+  readyPlayerIds: string[];
+  racers: RaceoffRacerHudInfo[];
+  winnerName?: string | null;
+  reason?: 'FINISHED' | 'TIMEOUT' | null;
+  spectatorMode: 'BIRDS_EYE' | 'FOLLOW';
+  spectatorTargetId: string | null;
+  riftFlashOpacity: number;
+  trackPreviewPts: Array<[number, number]>;
+}
+
 export interface DramaticBannerState {
   id: number;
   title: string;
@@ -457,7 +559,8 @@ export type PowerUpType =
   | 'DIVINE_PROTECTION'
   | 'INFERNO'
   | 'DIDDY_PARTY'
-  | 'PERFECT_ALIGNMENT';
+  | 'PERFECT_ALIGNMENT'
+  | 'RACEOFF';
 export type BlockEffectType = 'ICE' | 'BURN';
 
 export const ALL_POWER_UPS: readonly PowerUpType[] = [
@@ -503,6 +606,7 @@ export const SUPER_UPGRADE_MAP: Partial<Record<PowerUpType, PowerUpType>> = {
   BURNING_HAND: 'INFERNO',
   BABY_OIL: 'DIDDY_PARTY',
   LAW_AND_ORDER: 'PERFECT_ALIGNMENT',
+  STANDOFF: 'RACEOFF',
 };
 
 export const SUPER_STACK_POWER_UPS: readonly PowerUpType[] = Object.keys(
@@ -871,6 +975,16 @@ export const POWER_UP_META: Record<PowerUpType, PowerUpMeta> = {
     isSuper: true,
     baseAbility: 'LAW_AND_ORDER',
   },
+  RACEOFF: {
+    name: 'Raceoff',
+    emoji: '🏎️',
+    iconPath: './icons/raceoff.png',
+    description:
+      'SUPER: Saves the tower, rips open a giant cosmic rift, and transforms the blocks into a 3-lap random biome Grand Prix! First to finish 3 laps wins — losers spin the Punishment Wheel!',
+    requiresTarget: false,
+    isSuper: true,
+    baseAbility: 'STANDOFF',
+  },
 };
 
 export interface MirageBlockState {
@@ -1016,6 +1130,8 @@ export interface RoomState {
   lawAndOrder?: LawAndOrderState | null;
   thisAintMine?: ThisAintMineState | null;
   standoff?: StandoffState | null;
+  /** Super Standoff: all-player 3-lap 3D Grand Prix race with saved tower restoration. */
+  raceoff?: RaceoffState | null;
   /** Timestamp when the most recent Standoff finished on this turn (guarantees a fresh full turn timer). */
   standoffEndedAt?: number | null;
   /** GunJenga mode: completed turns since last all-player FFA Standoff (triggers every 5 turns). */
@@ -1104,6 +1220,11 @@ export const STANDOFF_OUTRO_MS = 3_600;
 export const STANDOFF_PENALTY_PULLS = 2;
 export const GUN_JENGA_STANDOFF_INTERVAL = 5;
 export const GUN_JENGA_WHEEL_DURATION_MS = 3_800;
+export const RACEOFF_TOTAL_LAPS = 3;
+export const RACEOFF_MAX_DURATION_MS = 240_000; // 4 minutes max
+export const RACEOFF_COUNTDOWN_MS = 3_400;
+export const RACEOFF_OUTRO_MS = 4_200;
+export const RACEOFF_LOAD_TIMEOUT_MS = 7_500;
 
 /** Returns the display name of an active/armed ability if one is currently in effect (blocks activating another ability). */
 export function getActiveBlockingAbilityLabel(
@@ -1119,6 +1240,7 @@ export function getActiveBlockingAbilityLabel(
     return POWER_UP_META.DISCO_FEVER.name;
   }
   if (state.standoff) return POWER_UP_META.STANDOFF.name;
+  if (state.raceoff) return POWER_UP_META.RACEOFF.name;
   if (state.gunJengaReward) return 'GunJenga Rewards';
   if (state.thisAintMine) return POWER_UP_META.THIS_AINT_MINE.name;
   if (state.raptureState) return POWER_UP_META.THE_RAPTURE.name;

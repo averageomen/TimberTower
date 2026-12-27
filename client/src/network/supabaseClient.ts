@@ -79,7 +79,15 @@ import {
   ShimWedgeState,
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
+  RACEOFF_COUNTDOWN_MS,
+  RACEOFF_LOAD_TIMEOUT_MS,
+  RACEOFF_OUTRO_MS,
+  RaceoffFinishPayload,
+  RaceoffPosePayload,
+  RaceoffRacer,
+  RaceoffReadyPayload,
   SPEEDRUN_WAGER_DURATION_MS,
+  STANDOFF_FIGHTER_PALETTE,
   StandoffElimPayload,
   StandoffHitPayload,
   StandoffPosePayload,
@@ -126,6 +134,7 @@ const CLEAR_TURN_ABILITIES = {
   lawAndOrder: null,
   thisAintMine: null,
   standoff: null,
+  raceoff: null,
   standoffEndedAt: null,
   gunJengaReward: null,
   dramaticBanner: null,
@@ -212,6 +221,7 @@ export interface SupabaseRoomCallbacks {
   onStandoffShot?: (payload: StandoffShotPayload) => void;
   onStandoffHit?: (payload: StandoffHitPayload) => void;
   onStandoffElim?: (payload: StandoffElimPayload) => void;
+  onRaceoffPose?: (payload: RaceoffPosePayload) => void;
   onSoundEvent: (event: GlobalSoundEvent) => void;
   onChatMessage: (message: ChatMessage) => void;
   onDramaticBanner?: (banner: DramaticBannerState) => void;
@@ -715,7 +725,7 @@ class SupabaseRoomController {
     const backupDelayMs = isCoord ? 0 : 650;
     const serverNow = this.getServerNow();
 
-    if (state.status === 'PLAYING' && !state.standoff && !state.gunJengaReward) {
+    if (state.status === 'PLAYING' && !state.standoff && !state.raceoff && !state.gunJengaReward) {
       const effectiveTurnStart = Math.max(state.turnStartedAt, state.standoffEndedAt ?? 0);
       const remaining = Math.max(0, effectiveTurnStart + state.turnDurationMs - serverNow);
       this.turnTimeoutId = window.setTimeout(() => {
@@ -859,6 +869,7 @@ class SupabaseRoomController {
       !this.roomState ||
       this.roomState.status !== 'PLAYING' ||
       Boolean(this.roomState.standoff) ||
+      Boolean(this.roomState.raceoff) ||
       Boolean(this.roomState.gunJengaReward) ||
       (!this.isCoordinator() && !allowBackup)
     ) {
@@ -1770,6 +1781,21 @@ class SupabaseRoomController {
       .on('broadcast', { event: 'standoff:elim' }, ({ payload }) => {
         if (payload) {
           this.callbacks?.onStandoffElim?.(payload as StandoffElimPayload);
+        }
+      })
+      .on('broadcast', { event: 'raceoff:pose' }, ({ payload }) => {
+        if (payload) {
+          this.callbacks?.onRaceoffPose?.(payload as RaceoffPosePayload);
+        }
+      })
+      .on('broadcast', { event: 'raceoff:ready' }, ({ payload }) => {
+        if (payload) {
+          void this.handleIncomingRaceoffReady(payload as RaceoffReadyPayload);
+        }
+      })
+      .on('broadcast', { event: 'raceoff:finish' }, ({ payload }) => {
+        if (payload) {
+          void this.handleIncomingRaceoffFinish(payload as RaceoffFinishPayload);
         }
       })
       .on('broadcast', { event: 'coop:grab' }, ({ payload }) => {
@@ -4657,6 +4683,58 @@ class SupabaseRoomController {
       return;
     }
 
+    if (powerUp === 'RACEOFF') {
+      if (this.roomState.activeBlockId !== null) {
+        this.callbacks?.onError('Raceoff can only be used before pulling a block.');
+        return;
+      }
+      const serverNow = this.getServerNow();
+      const activeRacers = this.roomState.players.filter((p) => !p.eliminated && p.connected);
+      const racers: RaceoffRacer[] = activeRacers.map((p, idx) => ({
+        playerId: p.id,
+        playerName: p.name,
+        color: STANDOFF_FIGHTER_PALETTE[idx % STANDOFF_FIGHTER_PALETTE.length].color,
+        isBot: Boolean(p.isBot),
+        botDifficulty: p.botDifficulty,
+        gridIndex: idx,
+      }));
+      const savedBlocks = this.roomState.blocks.map((b) => ({
+        ...b,
+        position: [...b.position] as [number, number, number],
+        quaternion: [...b.quaternion] as [number, number, number, number],
+      }));
+      const raceId = Date.now() + Math.floor(Math.random() * 1000);
+      const nextState: RoomState = {
+        ...this.roomState,
+        players: nextPlayers,
+        raceoff: {
+          id: raceId,
+          seed: Math.floor(Math.random() * 900_000) + 100_000,
+          activatedById: active.id,
+          activatedByName: active.name,
+          racers,
+          phase: 'LOADING',
+          readyPlayerIds: racers.filter((r) => r.isBot).map((r) => r.playerId),
+          startedAt: serverNow,
+          savedBlocks,
+        },
+        abilityNotice: makeNotice(
+          'RACEOFF',
+          active.name,
+          'Ripped open reality — transformed the tower into a 3-Lap Grand Prix!'
+        ),
+        lastEliminatedPlayerId: null,
+        lastEliminatedAt: null,
+      };
+      await this.commitAndBroadcastState(nextState);
+      soundEngine.playAbility('RACEOFF', true);
+      // Safety fallback: auto-start countdown if any client lags during loading
+      window.setTimeout(() => {
+        void this.maybeStartRaceoffCountdown(raceId, true);
+      }, RACEOFF_LOAD_TIMEOUT_MS);
+      return;
+    }
+
     if (powerUp === 'KARATE_FLICK') {
       if (this.roomState.activeBlockId !== null) {
         this.callbacks?.onError('Karate Flick can only be used before pulling a block.');
@@ -5069,6 +5147,185 @@ class SupabaseRoomController {
       type: 'broadcast',
       event: 'standoff:elim',
       payload,
+    });
+  }
+
+  public sendRaceoffPose(payload: RaceoffPosePayload): void {
+    if (!this.channel || !this.roomState?.raceoff) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: 'raceoff:pose',
+      payload,
+    });
+  }
+
+  public sendRaceoffReady(raceoffId: number): void {
+    const payload: RaceoffReadyPayload = {
+      raceoffId,
+      playerId: this.clientId,
+      ts: this.getServerNow(),
+    };
+    if (this.isCoordinator()) {
+      void this.handleIncomingRaceoffReady(payload);
+    } else if (this.channel) {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'raceoff:ready',
+        payload,
+      });
+    }
+  }
+
+  private async handleIncomingRaceoffReady(payload: RaceoffReadyPayload): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== payload.raceoffId || ro.phase !== 'LOADING') return;
+    if (ro.readyPlayerIds.includes(payload.playerId)) return;
+    const nextReady = [...ro.readyPlayerIds, payload.playerId];
+    const allReady = ro.racers.every((r) => r.isBot || nextReady.includes(r.playerId));
+    if (allReady) {
+      await this.maybeStartRaceoffCountdown(ro.id, true, nextReady);
+    } else {
+      await this.commitAndBroadcastState({
+        ...this.roomState,
+        raceoff: { ...ro, readyPlayerIds: nextReady },
+      });
+    }
+  }
+
+  private async maybeStartRaceoffCountdown(
+    raceoffId: number,
+    force = false,
+    readyOverride?: string[]
+  ): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== raceoffId || ro.phase !== 'LOADING') return;
+    const readyList = readyOverride ?? ro.readyPlayerIds;
+    const allReady = force || ro.racers.every((r) => r.isBot || readyList.includes(r.playerId));
+    if (!allReady) return;
+    const serverNow = this.getServerNow();
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      raceoff: {
+        ...ro,
+        phase: 'COUNTDOWN',
+        readyPlayerIds: readyList,
+        countdownStartedAt: serverNow,
+      },
+    });
+    window.setTimeout(() => {
+      void this.startRaceoffGreenLight(raceoffId);
+    }, RACEOFF_COUNTDOWN_MS);
+  }
+
+  private async startRaceoffGreenLight(raceoffId: number): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== raceoffId || ro.phase !== 'COUNTDOWN') return;
+    const serverNow = this.getServerNow();
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      raceoff: {
+        ...ro,
+        phase: 'RACING',
+        raceStartedAt: serverNow,
+      },
+    });
+  }
+
+  public reportRaceoffFinish(payload: RaceoffFinishPayload): void {
+    if (this.isCoordinator()) {
+      void this.handleIncomingRaceoffFinish(payload);
+    } else if (this.channel) {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'raceoff:finish',
+        payload,
+      });
+    }
+  }
+
+  private async handleIncomingRaceoffFinish(payload: RaceoffFinishPayload): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== payload.raceoffId || ro.phase !== 'RACING') return;
+    const serverNow = this.getServerNow();
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      raceoff: {
+        ...ro,
+        phase: 'OUTRO',
+        outroStartedAt: serverNow,
+        winnerId: payload.playerId,
+        winnerName: payload.playerName,
+        reason: 'FINISHED',
+        finishOrder: [
+          ...(ro.finishOrder ?? []),
+          {
+            playerId: payload.playerId,
+            playerName: payload.playerName,
+            finishMs: payload.finishMs,
+            laps: payload.laps,
+          },
+        ],
+      },
+    });
+    window.setTimeout(() => {
+      void this.finishRaceoff(ro.id);
+    }, RACEOFF_OUTRO_MS);
+  }
+
+  public async triggerRaceoffTimeout(): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.phase !== 'RACING') return;
+    const serverNow = this.getServerNow();
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      raceoff: {
+        ...ro,
+        phase: 'OUTRO',
+        outroStartedAt: serverNow,
+        winnerId: null,
+        winnerName: null,
+        reason: 'TIMEOUT',
+      },
+    });
+    window.setTimeout(() => {
+      void this.finishRaceoff(ro.id);
+    }, RACEOFF_OUTRO_MS);
+  }
+
+  public async finishRaceoff(raceoffId: number): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== raceoffId) return;
+    const serverNow = this.getServerNow();
+    const restoredBlocks = ro.savedBlocks.map((b) => ({
+      ...b,
+      position: [...b.position] as [number, number, number],
+      quaternion: [...b.quaternion] as [number, number, number, number],
+    }));
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      blocks: restoredBlocks,
+      lastStableBlocks: restoredBlocks,
+      towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 0) + 1,
+      raceoff: null,
+      turnStartedAt: serverNow,
+      standoffEndedAt: serverNow,
+      turnDurationMs: TURN_DURATION_MS,
+      abilityNotice: ro.winnerName
+        ? {
+            id: Date.now() + Math.floor(Math.random() * 1000),
+            powerUp: 'RACEOFF',
+            actorName: ro.winnerName,
+            summary: `Won the 3-Lap Raceoff Grand Prix! Tower restored cleanly.`,
+            isSuper: true,
+            createdAt: serverNow,
+          }
+        : this.roomState.abilityNotice,
     });
   }
 

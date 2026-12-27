@@ -486,7 +486,7 @@ function resolveNonOverlappingPlacement(
 
 function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
   const puffsGroupRef = useRef<THREE.Group>(null);
-  const cloudHeight = Math.max(5.4, towerTopY * 0.58);
+  const cloudHeight = Math.max(5.6, towerTopY * 0.58);
   const cloudMaps = useMemo(() => getSmokeCloudMaps(), []);
 
   const puffs = useMemo(() => {
@@ -499,15 +499,27 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       rotSpeed: number;
       color: string;
     }> = [];
-    const palette = ['#475569', '#526270', '#64748b', '#3b4854', '#718494'];
-    for (let i = 0; i < 46; i++) {
-      const ring = i % 3;
-      const radius = ring === 0 ? 1.85 : ring === 1 ? 2.95 : 4.05;
+    // Thick, moody charcoal-slate smoke bank (dark & dense so blocks cannot be seen through it!)
+    const palette = ['#1b242b', '#232e37', '#2b3842', '#171f26', '#33414d'];
+    const total = 84;
+    for (let i = 0; i < total; i++) {
+      // Reserve top 14 puffs to form a thick billowing smoke crown sealing the top view seamlessly
+      const isCrown = i >= total - 14;
+      const ring = i % 4;
+      const radius = isCrown
+        ? 1.55 + ((i * 13) % 10) * 0.22
+        : ring === 0
+          ? 1.45
+          : ring === 1
+            ? 2.45
+            : ring === 2
+              ? 3.35
+              : 4.15;
       items.push({
         angle: (i * 2.39996) % (Math.PI * 2),
-        radius: radius + ((i * 17) % 10) * 0.06,
-        yNorm: (i + 0.5) / 46,
-        scale: ring === 0 ? 4.8 : ring === 1 ? 5.2 : 4.6,
+        radius: radius + ((i * 17) % 10) * 0.05,
+        yNorm: isCrown ? 0.88 + ((i % 4) * 0.04) : (i + 0.5) / (total - 14),
+        scale: isCrown ? 5.2 : ring === 0 ? 5.8 : ring === 1 ? 5.6 : ring === 2 ? 5.2 : 4.5,
         speed: (i % 2 === 0 ? 1 : -1) * (0.14 + (i % 5) * 0.03),
         rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.18 + (i % 4) * 0.07),
         color: palette[i % palette.length],
@@ -525,11 +537,11 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       const a = p.angle + t * p.speed;
       child.position.set(
         Math.cos(a) * p.radius,
-        0.55 + p.yNorm * cloudHeight + Math.sin(t * 0.9 + idx) * 0.24,
+        0.5 + p.yNorm * cloudHeight + Math.sin(t * 0.9 + idx) * 0.22,
         Math.sin(a) * p.radius
       );
-      const breathe = p.scale * (0.94 + Math.sin(t * 1.1 + idx * 0.7) * 0.09);
-      child.scale.set(breathe * 1.15, breathe * 0.92, 1);
+      const breathe = p.scale * (0.95 + Math.sin(t * 1.1 + idx * 0.7) * 0.08);
+      child.scale.set(breathe * 1.15, breathe * 0.94, 1);
       const sp = child as THREE.Sprite;
       if (sp.material) {
         (sp.material as THREE.SpriteMaterial).rotation = idx * 0.9 + t * p.rotSpeed;
@@ -539,21 +551,21 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
 
   return (
     <group>
-      {/* Dense Volumetric GLSL Smoke Core (soft Fresnel edges + swirling fBM fog, zero clay-ball silhouette!) */}
+      {/* Dense Volumetric GLSL Smoke Shroud (100% opaque core over tower, soft wispy outer edges) */}
       <VolumetricFogShroud
-        topRadius={3.35}
-        bottomRadius={3.95}
-        height={cloudHeight + 0.7}
-        position={[0, cloudHeight * 0.5 + 0.2, 0]}
-        colorDeep="#1e293b"
-        colorLit="#64748b"
-        colorRim="#cbd5e1"
-        opacity={0.96}
+        topRadius={3.45}
+        bottomRadius={4.05}
+        height={cloudHeight + 0.6}
+        position={[0, cloudHeight * 0.5 + 0.15, 0]}
+        colorDeep="#11181f"
+        colorLit="#2d3a46"
+        colorRim="#64748b"
+        opacity={1.0}
         speed={0.42}
-        emissiveBoost={0.06}
+        emissiveBoost={0.02}
       />
 
-      {/* Soft Alpha-Mapped Billowing Smoke Cloud Billboards */}
+      {/* Thick Overlapping Alpha-Mapped Billowing Smoke Clouds (zero peek-through from any angle) */}
       <group ref={puffsGroupRef}>
         {puffs.map((p, idx) => (
           <sprite key={idx} raycast={() => null}>
@@ -562,7 +574,7 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
               alphaMap={cloudMaps.alphaMap}
               color={p.color}
               transparent
-              opacity={0.78}
+              opacity={0.96}
               depthWrite={false}
             />
           </sprite>
@@ -572,13 +584,13 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       {/* Subtle Rising GPU Smoke Wisps */}
       <GpuAbilityParticles
         count={64}
-        bounds={[8.4, cloudHeight + 2.2, 8.4]}
+        bounds={[8.6, cloudHeight + 2.4, 8.6]}
         position={[0, cloudHeight * 0.58 + 0.4, 0]}
-        colorA="#cbd5e1"
-        colorB="#64748b"
+        colorA="#94a3b8"
+        colorB="#334155"
         speed={0.52}
         size={34}
-        hdrBoost={0.9}
+        hdrBoost={0.72}
         mode="RISE"
         seedOffset={404}
       />

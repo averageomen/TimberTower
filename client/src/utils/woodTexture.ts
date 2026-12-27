@@ -735,18 +735,33 @@ export function getSmokeCloudMaps(): { map: THREE.CanvasTexture; alphaMap: THREE
   aCtx.fillStyle = 'rgb(0,0,0)';
   aCtx.fillRect(0, 0, size, size);
 
-  // Layer 22 overlapping soft billowing cloud puffs for a fluffy organic cumulus silhouette
-  for (let i = 0; i < 22; i++) {
-    const angle = (i / 22) * Math.PI * 2 + rng() * 0.5;
-    const dist = i < 4 ? rng() * size * 0.1 : size * (0.12 + rng() * 0.21);
+  // Dense opaque central cloud core so each smoke puff genuinely blocks vision (zero peek-through!)
+  const coreGrad = aCtx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * 0.04,
+    size * 0.5,
+    size * 0.5,
+    size * 0.36
+  );
+  coreGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  coreGrad.addColorStop(0.65, 'rgba(255,255,255,0.96)');
+  coreGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  aCtx.fillStyle = coreGrad;
+  aCtx.fillRect(0, 0, size, size);
+
+  // Layer 26 overlapping soft billowing cloud puffs for a thick fluffy cumulus silhouette
+  for (let i = 0; i < 26; i++) {
+    const angle = (i / 26) * Math.PI * 2 + rng() * 0.5;
+    const dist = i < 6 ? rng() * size * 0.14 : size * (0.14 + rng() * 0.21);
     const cx = size * 0.5 + Math.cos(angle) * dist;
     const cy = size * 0.5 + Math.sin(angle) * dist;
-    const r = size * (0.14 + rng() * 0.18);
+    const r = size * (0.16 + rng() * 0.18);
 
-    const aGrad = aCtx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
-    aGrad.addColorStop(0, 'rgba(255,255,255,0.82)');
-    aGrad.addColorStop(0.5, 'rgba(220,220,220,0.48)');
-    aGrad.addColorStop(0.82, 'rgba(90,90,90,0.16)');
+    const aGrad = aCtx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    aGrad.addColorStop(0, 'rgba(255,255,255,0.96)');
+    aGrad.addColorStop(0.55, 'rgba(240,240,240,0.72)');
+    aGrad.addColorStop(0.84, 'rgba(110,110,110,0.22)');
     aGrad.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = aGrad;
     aCtx.beginPath();
