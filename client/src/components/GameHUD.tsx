@@ -749,6 +749,7 @@ export function GameHUD({
                 roomState.activeTurnSmokeScreen ||
                 roomState.activeTurnZoneCall ||
                 typeof roomState.activeTurnRowCall === 'number' ||
+                (Array.isArray(roomState.activeTurnRowCalls) && roomState.activeTurnRowCalls.length > 0) ||
                 roomState.activeTurnNoPowerUpPickup ||
                 roomState.pieceOnHandBlockId !== null && roomState.pieceOnHandBlockId !== undefined ||
                 roomState.superglueArmed ||
@@ -845,12 +846,20 @@ export function GameHUD({
                       🌫️ Smoke Screen
                     </span>
                   )}
-                  {typeof roomState.activeTurnRowCall === 'number' && (
+                  {Array.isArray(roomState.activeTurnRowCalls) && roomState.activeTurnRowCalls.length > 0 && (
+                    <span className="rounded-lg border border-fuchsia-400/85 bg-fuchsia-950/90 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100 shadow shadow-fuchsia-500/30">
+                      🏁 Raceoff Lock: Rows {roomState.activeTurnRowCalls.map((r) => `#${r + 1}`).join(' & ')} Only!
+                    </span>
+                  )}
+                  {typeof roomState.activeTurnRowCall === 'number' &&
+                    !(Array.isArray(roomState.activeTurnRowCalls) && roomState.activeTurnRowCalls.length > 0) && (
                     <span className="rounded-lg border border-purple-400/85 bg-purple-950/90 px-2 py-0.5 text-[10px] font-bold text-purple-100 shadow shadow-purple-500/30">
                       🎯 Row Call: Row #{roomState.activeTurnRowCall + 1} Only!
                     </span>
                   )}
-                  {roomState.activeTurnZoneCall && typeof roomState.activeTurnRowCall !== 'number' && (
+                  {roomState.activeTurnZoneCall &&
+                    typeof roomState.activeTurnRowCall !== 'number' &&
+                    !(Array.isArray(roomState.activeTurnRowCalls) && roomState.activeTurnRowCalls.length > 0) && (
                     <span className="rounded-lg border border-rose-400/75 bg-rose-950/85 px-2 py-0.5 text-[10px] font-bold text-rose-200">
                       🎯 Zone Call: {roomState.activeTurnZoneCall} Third Only!
                     </span>

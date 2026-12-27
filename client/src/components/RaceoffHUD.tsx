@@ -93,6 +93,17 @@ export function RaceoffHUD({ snapshot, onChangeSpectatorView }: RaceoffHUDProps)
         </div>
       )}
 
+      {/* CINEMATIC INTRO BANNER (World Materializing -> Camera Rifting to Car) */}
+      {snapshot.phase === 'INTRO' && (
+        <div className="fixed inset-x-0 bottom-8 flex flex-col items-center">
+          <div className="neu-pill rounded-full border border-fuchsia-400/45 px-6 py-2 text-center shadow-2xl">
+            <span className="text-[11px] font-black uppercase tracking-[0.26em] text-fuchsia-200">
+              ★ RACEOFF • ENTERING GRAND PRIX RIFT
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* MARIO KART COUNTDOWN LIGHTS (3... 2... 1... GO!) */}
       {snapshot.phase === 'COUNTDOWN' && (
         <div className="fixed inset-x-0 top-1/4 flex flex-col items-center">

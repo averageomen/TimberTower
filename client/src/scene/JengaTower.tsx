@@ -131,7 +131,7 @@ interface JengaTowerProps {
   blinkPlaceArmed: boolean;
   smokeScreenActive: boolean;
   activeZoneCall?: ZoneCallTarget | null;
-  activeRowCall?: number | null;
+  activeRowCall?: number | number[] | null;
   loosestPingBlockId?: number | null;
   shimWedges?: readonly ShimWedgeState[];
   pigeonLanding?: PigeonLandingState | null;
@@ -6208,9 +6208,10 @@ function TowerPhysicsContent({
         <DivineProtectionAura3D towerTopY={towerTopY} />
       )}
 
-      {typeof activeRowCall === 'number' && status === 'PLAYING' && (
-        <RowCallHighlight3D layer={activeRowCall} />
-      )}
+      {status === 'PLAYING' &&
+        (Array.isArray(activeRowCall)
+          ? activeRowCall.map((r) => <RowCallHighlight3D key={`rc-${r}`} layer={r} />)
+          : typeof activeRowCall === 'number' && <RowCallHighlight3D layer={activeRowCall} />)}
 
       {powerUpTargeting === 'ROW_CALL' &&
         status === 'PLAYING' &&
@@ -6328,17 +6329,20 @@ function TowerPhysicsContent({
         const { highestLayer, countInHighest } = getHighestOccupiedLayer(blocks);
         const maxLegalLayer =
           countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
+        const allowedRowCalls = Array.isArray(activeRowCall)
+          ? activeRowCall.filter((r) => typeof r === 'number' && r >= 1 && r < highestLayer)
+          : typeof activeRowCall === 'number' && activeRowCall >= 1 && activeRowCall < highestLayer
+            ? [activeRowCall]
+            : [];
         const hasSelectableInRowCall = Boolean(
-          typeof activeRowCall === 'number' &&
-            activeRowCall >= 1 &&
-            activeRowCall < highestLayer &&
+          allowedRowCalls.length > 0 &&
             blocks.some(
               (b) =>
                 !b.isRemoved &&
                 !b.isGlued &&
                 (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
                 (b.infernoTurnsRemaining ?? 0) <= 0 &&
-                b.layer === activeRowCall
+                allowedRowCalls.includes(b.layer)
             )
         );
         const zoneRange =
@@ -6440,7 +6444,7 @@ function TowerPhysicsContent({
           const isLockedByRowCall =
             hasSelectableInRowCall &&
             status === 'PLAYING' &&
-            block.layer !== activeRowCall &&
+            !allowedRowCalls.includes(block.layer) &&
             block.id !== activeBlockId &&
             block.id !== dragBlockId &&
             block.id !== stashedBlockId;
@@ -6449,7 +6453,7 @@ function TowerPhysicsContent({
             (hoveredRowCallLayer !== null && block.layer === hoveredRowCallLayer) ||
             (hasSelectableInRowCall &&
               status === 'PLAYING' &&
-              block.layer === activeRowCall &&
+              allowedRowCalls.includes(block.layer) &&
               !block.isGlued &&
               (block.heavenlyTurnsRemaining ?? 0) <= 0 &&
               (block.infernoTurnsRemaining ?? 0) <= 0 &&
@@ -6468,7 +6472,9 @@ function TowerPhysicsContent({
               block.id !== stashedBlockId);
 
           const lockedOutTooltip = isLockedByRowCall
-            ? `🎯 Row Call: Pull from Row #${(activeRowCall ?? 0) + 1} only`
+            ? allowedRowCalls.length > 1
+              ? `🏁 Raceoff Lock: Pull from Rows ${allowedRowCalls.map((r) => `#${r + 1}`).join(' or ')} only`
+              : `🎯 Row Call: Pull from Row #${(allowedRowCalls[0] ?? 0) + 1} only`
             : isLockedByZone && zoneLabel
               ? `🎯 Zone Call: Pull from ${zoneLabel} third only`
               : null;

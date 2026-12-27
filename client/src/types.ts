@@ -51,16 +51,19 @@ export const GUN_JENGA_PUNISHMENTS: readonly GunJengaPunishment[] = [
 
 export interface GunJengaRewardState {
   id: number;
-  /** 'GUN_JENGA_FFA' (default) = winner picks power-up + losers spin; 'DUEL_PUNISHMENT' = 1v1 duel loser loses held ability & spins wheel for their turn. */
-  mode?: 'GUN_JENGA_FFA' | 'DUEL_PUNISHMENT';
+  /** 'GUN_JENGA_FFA' = winner picks power-up + losers spin; 'DUEL_PUNISHMENT' = 1v1 duel loser spins wheel; 'RACEOFF_PUNISHMENT' = loser spins wheel + winner picks 2 rows loser must pull from. */
+  mode?: 'GUN_JENGA_FFA' | 'DUEL_PUNISHMENT' | 'RACEOFF_PUNISHMENT';
   winnerId: string;
   winnerName: string;
   loserId?: string | null;
   loserName?: string | null;
-  /** Held ability stripped from the loser in a 1v1 Standoff duel (shown on the wheel modal). */
+  /** Held ability stripped from the loser in a 1v1 Standoff duel or Raceoff (shown on the wheel modal). */
   lostPowerUp?: PowerUpType | null;
   winnerCurrentPowerUp: PowerUpType | null;
   winnerChosenPowerUp: PowerUpType | null;
+  /** For RACEOFF_PUNISHMENT: selectable tower row indices and the 2 rows chosen by the race winner. */
+  selectableRows?: number[];
+  winnerChosenRows?: number[] | null;
   loserPunishments: Record<string, GunJengaPunishment>;
   startedAt: number;
   wheelDurationMs: number;
@@ -412,14 +415,17 @@ export interface RaceoffState {
   activatedById: string;
   activatedByName: string;
   racers: RaceoffRacer[];
-  phase: 'LOADING' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
+  phase: 'LOADING' | 'INTRO' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
   readyPlayerIds: string[];
   startedAt: number;
+  introStartedAt?: number | null;
   countdownStartedAt?: number | null;
   raceStartedAt?: number | null;
   outroStartedAt?: number | null;
   winnerId?: string | null;
   winnerName?: string | null;
+  loserId?: string | null;
+  loserName?: string | null;
   finishOrder?: Array<{ playerId: string; playerName: string; finishMs: number; laps: number }>;
   reason?: 'FINISHED' | 'TIMEOUT' | null;
   /** Exact snapshot of the Jenga tower saved before transforming into the racetrack. */
@@ -453,6 +459,8 @@ export interface RaceoffFinishPayload {
   raceoffId: number;
   playerId: string;
   playerName: string;
+  loserId?: string | null;
+  loserName?: string | null;
   finishMs: number;
   laps: number;
   ts: number;
@@ -474,7 +482,7 @@ export interface RaceoffRacerHudInfo {
 
 export interface RaceoffHudSnapshot {
   raceoffId: number;
-  phase: 'LOADING' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
+  phase: 'LOADING' | 'INTRO' | 'COUNTDOWN' | 'RACING' | 'OUTRO';
   isParticipant: boolean;
   myPlayerId: string | null;
   myRank: number;
@@ -1108,6 +1116,8 @@ export interface RoomState {
   activeTurnSmokeScreen?: boolean;
   activeTurnZoneCall?: ZoneCallTarget | null;
   activeTurnRowCall?: number | null;
+  /** Raceoff winner's 2-row lock: losing player may only pull from these row indices. */
+  activeTurnRowCalls?: number[] | null;
   activeTurnNoPowerUpPickup?: boolean;
   pieceOnHandBlockId?: number | null;
   superglueArmed?: boolean;
@@ -1222,6 +1232,7 @@ export const GUN_JENGA_STANDOFF_INTERVAL = 5;
 export const GUN_JENGA_WHEEL_DURATION_MS = 3_800;
 export const RACEOFF_TOTAL_LAPS = 3;
 export const RACEOFF_MAX_DURATION_MS = 240_000; // 4 minutes max
+export const RACEOFF_INTRO_MS = 5_400;
 export const RACEOFF_COUNTDOWN_MS = 3_400;
 export const RACEOFF_OUTRO_MS = 4_200;
 export const RACEOFF_LOAD_TIMEOUT_MS = 7_500;
@@ -2092,11 +2103,20 @@ export function getSelectableRowCallLayers(blocks: BlockState[]): number[] {
   return layers;
 }
 
+export function getEffectiveRowCallConstraint(
+  rowCall: number | null | undefined,
+  rowCalls: number[] | null | undefined
+): number | number[] | null {
+  if (Array.isArray(rowCalls) && rowCalls.length > 0) return rowCalls;
+  if (typeof rowCall === 'number') return rowCall;
+  return null;
+}
+
 export function isBlockSelectable(
   blocks: BlockState[],
   blockId: number,
   zoneCall: ZoneCallTarget | null = null,
-  rowCall: number | null = null
+  rowCall: number | number[] | null = null
 ): boolean {
   const target = blocks.find((b) => b.id === blockId);
   if (
@@ -2113,17 +2133,23 @@ export function isBlockSelectable(
   const maxLegalLayer =
     countInHighest < BLOCKS_PER_LAYER ? highestLayer - 2 : highestLayer - 1;
 
-  if (typeof rowCall === 'number' && rowCall >= 1 && rowCall < highestLayer) {
-    const hasSelectableInRow = blocks.some(
+  const allowedRows = Array.isArray(rowCall)
+    ? rowCall.filter((r) => typeof r === 'number' && r >= 1 && r < highestLayer)
+    : typeof rowCall === 'number' && rowCall >= 1 && rowCall < highestLayer
+      ? [rowCall]
+      : [];
+
+  if (allowedRows.length > 0) {
+    const hasSelectableInRows = blocks.some(
       (b) =>
         !b.isRemoved &&
         !b.isGlued &&
         (b.heavenlyTurnsRemaining ?? 0) <= 0 &&
         (b.infernoTurnsRemaining ?? 0) <= 0 &&
-        b.layer === rowCall
+        allowedRows.includes(b.layer)
     );
-    if (hasSelectableInRow) {
-      return target.layer === rowCall;
+    if (hasSelectableInRows) {
+      return allowedRows.includes(target.layer);
     }
   }
 
@@ -2155,7 +2181,7 @@ export function findLoosestSafestBlock(
   blocks: BlockState[],
   zoneCall: ZoneCallTarget | null = null,
   excludeIds?: ReadonlySet<number>,
-  rowCall: number | null = null
+  rowCall: number | number[] | null = null
 ): BlockState | null {
   const activeBlocks = blocks.filter((b) => !b.isRemoved);
   if (activeBlocks.length === 0) return null;

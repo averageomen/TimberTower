@@ -178,7 +178,7 @@ export function scoreBlockSafety(
 export function rankBotPullCandidates(
   blocks: readonly BlockState[],
   zoneCall: ZoneCallTarget | null,
-  rowCall: number | null,
+  rowCall: number | number[] | null,
   difficulty: BotDifficulty,
   exclude?: ReadonlySet<number>,
   pingedBlockId?: number | null,
@@ -670,7 +670,9 @@ export function decideBotPrePullAbility(
       const ranked = rankBotPullCandidates(
         state.blocks,
         state.activeTurnZoneCall ?? null,
-        state.activeTurnRowCall ?? null,
+        (state.activeTurnRowCalls && state.activeTurnRowCalls.length > 0
+          ? state.activeTurnRowCalls
+          : state.activeTurnRowCall) ?? null,
         'HARD',
         undefined,
         null,

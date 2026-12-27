@@ -41,6 +41,7 @@ import {
   GameRulesMode,
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
+  getEffectiveRowCallConstraint,
   getEffectiveSuperUpgradeChance,
   getHighestOccupiedLayer,
   getInheritedBabyOilTurns,
@@ -80,6 +81,7 @@ import {
   SHOT_CLOCK_TURN_DURATION_MS,
   SMITE_PROTECTION_DURATION_MS,
   RACEOFF_COUNTDOWN_MS,
+  RACEOFF_INTRO_MS,
   RACEOFF_LOAD_TIMEOUT_MS,
   RACEOFF_OUTRO_MS,
   RaceoffFinishPayload,
@@ -112,6 +114,7 @@ const CLEAR_TURN_ABILITIES = {
   activeTurnSmokeScreen: false,
   activeTurnZoneCall: null,
   activeTurnRowCall: null,
+  activeTurnRowCalls: null,
   activeTurnNoPowerUpPickup: false,
   pieceOnHandBlockId: null,
   superglueArmed: false,
@@ -1168,6 +1171,7 @@ class SupabaseRoomController {
       activeTurnSmokeScreen: applySmokeNext,
       activeTurnZoneCall: applyZoneCallNext,
       activeTurnRowCall: applyRowCallNext,
+      activeTurnRowCalls: null,
       pieceOnHandBlockId: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
@@ -3351,7 +3355,10 @@ class SupabaseRoomController {
         this.roomState.blocks,
         blockId,
         this.roomState.activeTurnZoneCall ?? null,
-        this.roomState.activeTurnRowCall ?? null
+        getEffectiveRowCallConstraint(
+          this.roomState.activeTurnRowCall,
+          this.roomState.activeTurnRowCalls
+        )
       )
     ) {
       const clicked = this.roomState.blocks.find((b) => b.id === blockId);
@@ -3359,12 +3366,15 @@ class SupabaseRoomController {
         soundEngine.playInfernoBurn(true);
         return;
       }
+      const multiRows = this.roomState.activeTurnRowCalls;
       this.callbacks?.onError(
-        typeof this.roomState.activeTurnRowCall === 'number'
-          ? `Row Call: You must pull from Row #${this.roomState.activeTurnRowCall + 1}!`
-          : this.roomState.activeTurnZoneCall
-            ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
-            : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
+        Array.isArray(multiRows) && multiRows.length > 0
+          ? `Raceoff Lock: You must pull from Rows ${multiRows.map((r) => `#${r + 1}`).join(' or ')}!`
+          : typeof this.roomState.activeTurnRowCall === 'number'
+            ? `Row Call: You must pull from Row #${this.roomState.activeTurnRowCall + 1}!`
+            : this.roomState.activeTurnZoneCall
+              ? `Zone Call: You must pull from the ${this.roomState.activeTurnZoneCall.toLowerCase()} third of the tower!`
+              : 'Illegal move: cannot pull from the top layer or incomplete top layer.'
       );
       return;
     }
@@ -5209,8 +5219,26 @@ class SupabaseRoomController {
       ...this.roomState,
       raceoff: {
         ...ro,
-        phase: 'COUNTDOWN',
+        phase: 'INTRO',
         readyPlayerIds: readyList,
+        introStartedAt: serverNow,
+      },
+    });
+    window.setTimeout(() => {
+      void this.startRaceoffCountdownAfterIntro(raceoffId);
+    }, RACEOFF_INTRO_MS);
+  }
+
+  private async startRaceoffCountdownAfterIntro(raceoffId: number): Promise<void> {
+    if (!this.isCoordinator() || !this.roomState?.raceoff) return;
+    const ro = this.roomState.raceoff;
+    if (ro.id !== raceoffId || ro.phase !== 'INTRO') return;
+    const serverNow = this.getServerNow();
+    await this.commitAndBroadcastState({
+      ...this.roomState,
+      raceoff: {
+        ...ro,
+        phase: 'COUNTDOWN',
         countdownStartedAt: serverNow,
       },
     });
@@ -5259,6 +5287,8 @@ class SupabaseRoomController {
         outroStartedAt: serverNow,
         winnerId: payload.playerId,
         winnerName: payload.playerName,
+        loserId: payload.loserId ?? ro.racers.find((r) => r.playerId !== payload.playerId)?.playerId ?? null,
+        loserName: payload.loserName ?? ro.racers.find((r) => r.playerId !== payload.playerId)?.playerName ?? null,
         reason: 'FINISHED',
         finishOrder: [
           ...(ro.finishOrder ?? []),
@@ -5302,31 +5332,151 @@ class SupabaseRoomController {
     const ro = this.roomState.raceoff;
     if (ro.id !== raceoffId) return;
     const serverNow = this.getServerNow();
-    const restoredBlocks = ro.savedBlocks.map((b) => ({
-      ...b,
-      position: [...b.position] as [number, number, number],
-      quaternion: [...b.quaternion] as [number, number, number, number],
-    }));
+    const restoredBlocks = cloneBlocks(ro.savedBlocks);
+
+    // 4-Minute Timeout Draw -> restore exact tower with NO punishment
+    if (ro.reason === 'TIMEOUT' || !ro.winnerId) {
+      await this.commitAndBroadcastState({
+        ...this.roomState,
+        blocks: restoredBlocks,
+        lastStableBlocks: cloneBlocks(restoredBlocks),
+        towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 0) + 1,
+        raceoff: null,
+        turnStartedAt: serverNow,
+        standoffEndedAt: serverNow,
+        turnDurationMs: TURN_DURATION_MS,
+        abilityNotice: {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          powerUp: 'RACEOFF',
+          actorName: 'Raceoff',
+          summary: '⏱️ 4:00 Time Limit! Everyone rifted back cleanly — Draw, no punishment!',
+          isSuper: true,
+          createdAt: serverNow,
+        },
+      });
+      return;
+    }
+
+    // Winner finished 3 laps -> Same punishment as Standoff (strip loser's held ability + spin Punishment Wheel)
+    // PLUS Winner chooses the 2 rows the loser can pull from!
+    const winnerId = ro.winnerId;
+    const winnerPlayer = this.roomState.players.find((p) => p.id === winnerId);
+    const winnerName = ro.winnerName ?? winnerPlayer?.name ?? 'Winner';
+    const loserId =
+      ro.loserId ??
+      ro.racers.find((r) => r.playerId !== winnerId)?.playerId ??
+      this.roomState.players.find((p) => p.id !== winnerId && !p.eliminated)?.id ??
+      winnerId;
+    const loserPlayer = this.roomState.players.find((p) => p.id === loserId);
+    const loserName = ro.loserName ?? loserPlayer?.name ?? 'Loser';
+    const lostPowerUp = loserPlayer?.powerUp ?? null;
+    const foundLoserIdx = this.roomState.players.findIndex((p) => p.id === loserId);
+    const targetTurnIndex = foundLoserIdx >= 0 ? foundLoserIdx : this.roomState.currentTurnIndex;
+    const skippedActivatorTurn = targetTurnIndex !== this.roomState.currentTurnIndex;
+
+    const loserPunishments = rollGunJengaPunishments(
+      [{ playerId: loserId }],
+      winnerId,
+      restoredBlocks,
+      getActiveMirageBlocks(this.roomState)
+    );
+    const rolledPunishment = loserPunishments[loserId] ?? 'BURNING_HAND';
+    const selectableRows = getSelectableRowCallLayers(restoredBlocks);
+
     await this.commitAndBroadcastState({
       ...this.roomState,
+      players: this.roomState.players.map((p) =>
+        p.id === loserId
+          ? {
+              ...p,
+              powerUp: null,
+              standoffPenaltyPulls: 0,
+              pendingGunJengaPunishment: rolledPunishment,
+            }
+          : p
+      ),
+      currentTurnIndex: targetTurnIndex,
+      activeBlockId: null,
+      pieceOnHandBlockId: null,
+      burningBlock: null,
       blocks: restoredBlocks,
-      lastStableBlocks: restoredBlocks,
+      lastStableBlocks: cloneBlocks(restoredBlocks),
       towerRestoreVersion: (this.roomState.towerRestoreVersion ?? 0) + 1,
       raceoff: null,
       turnStartedAt: serverNow,
       standoffEndedAt: serverNow,
       turnDurationMs: TURN_DURATION_MS,
-      abilityNotice: ro.winnerName
+      pullsRemainingThisTurn: 1,
+      activeTurnNoPowerUpPickup: false,
+      activeTurnShotClock: false,
+      ...(skippedActivatorTurn
         ? {
-            id: Date.now() + Math.floor(Math.random() * 1000),
-            powerUp: 'RACEOFF',
-            actorName: ro.winnerName,
-            summary: `Won the 3-Lap Raceoff Grand Prix! Tower restored cleanly.`,
-            isSuper: true,
-            createdAt: serverNow,
+            activeTurnLeadBlock: false,
+            activeTurnTungstenBlock: false,
+            activeTurnBurningHand: false,
+            activeTurnInferno: false,
+            activeTurnSpeedrunWager: false,
+            activeTurnSmokeScreen: false,
+            activeTurnZoneCall: null,
+            activeTurnRowCall: null,
+            activeTurnRowCalls: null,
+            superglueArmed: false,
+            bouncyCastleArmed: false,
+            easyExtractActive: false,
+            blinkPlaceArmed: false,
+            divineIntervention: null,
+            divineAscension: null,
           }
-        : this.roomState.abilityNotice,
+        : {}),
+      gunJengaReward: {
+        id: serverNow + Math.floor(Math.random() * 10000),
+        mode: 'RACEOFF_PUNISHMENT',
+        winnerId,
+        winnerName,
+        loserId,
+        loserName,
+        lostPowerUp,
+        winnerCurrentPowerUp: winnerPlayer?.powerUp ?? null,
+        winnerChosenPowerUp: null,
+        selectableRows,
+        winnerChosenRows: null,
+        loserPunishments,
+        startedAt: serverNow,
+        wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS,
+        wheelSpinNonce: serverNow,
+      },
     });
+  }
+
+  public async selectRaceoffRows(rows: number[], allowBotCoordinator = false): Promise<void> {
+    if (!this.roomState || this.roomState.status !== 'PLAYING' || !this.roomState.gunJengaReward) {
+      return;
+    }
+    const rw = this.roomState.gunJengaReward;
+    if (rw.mode !== 'RACEOFF_PUNISHMENT') return;
+    if (rw.winnerChosenRows && rw.winnerChosenRows.length > 0) return;
+    const isWinnerBot = Boolean(
+      this.roomState.players.find((p) => p.id === rw.winnerId)?.isBot
+    );
+    if (rw.winnerId !== this.clientId && !(allowBotCoordinator && isWinnerBot && this.isCoordinator())) {
+      return;
+    }
+    const cleanRows = Array.from(new Set(rows)).slice(0, 2).sort((a, b) => a - b);
+    const serverNow = this.getServerNow();
+    const wheelAlreadyDone = serverNow >= rw.startedAt + rw.wheelDurationMs;
+    const updatedReward = { ...rw, winnerChosenRows: cleanRows };
+    if (wheelAlreadyDone) {
+      await this.commitFinalizedGunJengaReward(
+        { ...this.roomState, gunJengaReward: updatedReward },
+        serverNow
+      );
+      return;
+    }
+    await this.commitAndBroadcastState(
+      { ...this.roomState, gunJengaReward: updatedReward },
+      false,
+      'PLAYING'
+    );
   }
 
   public async resolveStandoff(
@@ -5536,6 +5686,7 @@ class SupabaseRoomController {
             activeTurnSmokeScreen: false,
             activeTurnZoneCall: null,
             activeTurnRowCall: null,
+  activeTurnRowCalls: null,
             superglueArmed: false,
             bouncyCastleArmed: false,
             easyExtractActive: false,
@@ -5615,7 +5766,11 @@ class SupabaseRoomController {
       this.isCoordinator() ||
       (allowActiveFallback && rw.mode === 'DUEL_PUNISHMENT' && active?.id === this.clientId);
     if (!canFinalize) return;
-    if (rw.mode !== 'DUEL_PUNISHMENT' && !rw.winnerChosenPowerUp) return;
+    if (rw.mode === 'RACEOFF_PUNISHMENT') {
+      if (!rw.winnerChosenRows || rw.winnerChosenRows.length === 0) return;
+    } else if (rw.mode !== 'DUEL_PUNISHMENT' && !rw.winnerChosenPowerUp) {
+      return;
+    }
     await this.commitFinalizedGunJengaReward(this.roomState, this.getServerNow());
   }
 
@@ -5649,6 +5804,10 @@ class SupabaseRoomController {
       nextMirages = applied.mirageBlocks;
     }
 
+    const chosenRows =
+      rw?.mode === 'RACEOFF_PUNISHMENT' && rw.winnerChosenRows && rw.winnerChosenRows.length > 0
+        ? [...rw.winnerChosenRows]
+        : null;
     const chosenMeta = rw?.winnerChosenPowerUp ? POWER_UP_META[rw.winnerChosenPowerUp] : null;
     const nextState: RoomState = {
       ...baseState,
@@ -5663,7 +5822,9 @@ class SupabaseRoomController {
       activeTurnShotClock: Boolean(applied?.activeTurnShotClock),
       activeTurnSpeedrunWager: Boolean(applied?.activeTurnSpeedrunWager),
       activeTurnSmokeScreen: Boolean(applied?.activeTurnSmokeScreen),
-      activeTurnZoneCall: applied?.activeTurnZoneCall ?? null,
+      activeTurnZoneCall: chosenRows ? null : applied?.activeTurnZoneCall ?? null,
+      activeTurnRowCall: chosenRows ? null : baseState.activeTurnRowCall ?? null,
+      activeTurnRowCalls: chosenRows,
       pigeonLanding: applied?.pigeonLanding ?? baseState.pigeonLanding ?? null,
       discoFever: applied?.discoFever ?? baseState.discoFever ?? null,
       babyOilPuddle: applied?.babyOilPuddle ?? baseState.babyOilPuddle ?? null,
@@ -5674,10 +5835,12 @@ class SupabaseRoomController {
       abilityNotice: applied && pendingPunishment && activePlayer
         ? {
             id: Date.now() + Math.floor(Math.random() * 10000),
-            powerUp: pendingPunishment,
+            powerUp: chosenRows ? 'RACEOFF' : pendingPunishment,
             actorName: activePlayer.name,
-            summary: applied.summary,
-            isSuper: false,
+            summary: chosenRows
+              ? `${applied.summary} • Locked to Rows ${chosenRows.map((r) => `#${r + 1}`).join(' & ')}!`
+              : applied.summary,
+            isSuper: Boolean(chosenRows),
             createdAt: serverNow,
           }
         : rw && chosenMeta
@@ -5766,6 +5929,7 @@ class SupabaseRoomController {
       activeTurnSmokeScreen: applySmokeNext,
       activeTurnZoneCall: applyZoneCallNext,
       activeTurnRowCall: applyRowCallNext,
+      activeTurnRowCalls: null,
       superglueArmed: false,
       bouncyCastleArmed: false,
       easyExtractActive: false,

@@ -6,9 +6,11 @@ import { soundEngine } from '../audio/soundEngine';
 import {
   BiomeBuildingProp,
   BiomeTreeProp,
+  CornerChevronProp,
   GeneratedRaceWorld,
   generateRaceWorld,
   getRaceoffTextures,
+  JengaTrackBlockTransform,
   projectOntoTrack,
 } from '../raceoff/raceTrackGen';
 import {
@@ -17,6 +19,7 @@ import {
   BLOCK_WIDTH,
   BlockState,
   RACEOFF_COUNTDOWN_MS,
+  RACEOFF_INTRO_MS,
   RACEOFF_MAX_DURATION_MS,
   RACEOFF_OUTRO_MS,
   RACEOFF_TOTAL_LAPS,
@@ -195,45 +198,177 @@ function CosmicPortalRift3D({
 }
 
 /**
- * Animates all saved Jenga tower blocks smoothly morphing out of the tower into the
- * Start/Finish Grandstand & Track Curbs on race start, and back into the exact tower on Outro!
+ * Full 3D Daylight Sky Dome with sunlit gradient, glowing solar disc, drifting clouds,
+ * and smooth uSkyReveal transition as the Giant Background Rift rips open the studio sky!
+ */
+function RaceSkyDome3D({
+  skyRevealRef,
+}: {
+  skyRevealRef: React.MutableRefObject<number>;
+}) {
+  const { camera } = useThree();
+  const meshRef = useRef<THREE.Mesh>(null);
+  const matRef = useRef<THREE.ShaderMaterial>(null);
+
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uSkyReveal: { value: 0 },
+    }),
+    []
+  );
+
+  useFrame(({ clock }) => {
+    if (meshRef.current) {
+      meshRef.current.position.copy(camera.position);
+    }
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.elapsedTime;
+      matRef.current.uniforms.uSkyReveal.value = skyRevealRef.current;
+    }
+  });
+
+  return (
+    <mesh ref={meshRef} frustumCulled={false} renderOrder={-10} raycast={() => null}>
+      <sphereGeometry args={[920, 32, 20]} />
+      <shaderMaterial
+        ref={matRef}
+        uniforms={uniforms}
+        side={THREE.BackSide}
+        depthWrite={false}
+        fog={false}
+        vertexShader={`
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `}
+        fragmentShader={`
+          uniform float uTime;
+          uniform float uSkyReveal;
+          varying vec3 vDir;
+
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+          float noise(vec2 p) {
+            vec2 i = floor(p); vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+              mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          float fbm(vec2 p) {
+            float v = 0.0; float a = 0.5;
+            for (int i = 0; i < 4; i++) {
+              v += a * noise(p);
+              p = p * 2.03 + vec2(17.1, 31.7);
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, -0.25, 1.0);
+
+            // Vibrant Mario Kart sunlit sky gradient
+            vec3 horizonCol = vec3(0.82, 0.94, 1.0);
+            vec3 midSkyCol  = vec3(0.32, 0.68, 0.96);
+            vec3 zenithCol  = vec3(0.11, 0.36, 0.78);
+            vec3 groundFade = vec3(0.42, 0.66, 0.58);
+
+            vec3 sky = h >= 0.0
+              ? mix(horizonCol, mix(midSkyCol, zenithCol, pow(h, 0.62)), smoothstep(0.0, 0.65, h))
+              : mix(horizonCol, groundFade, smoothstep(0.0, -0.22, h));
+
+            // Glowing warm sun disc & atmospheric halo
+            vec3 sunDir = normalize(vec3(0.55, 0.58, 0.42));
+            float sunDot = max(dot(d, sunDir), 0.0);
+            sky += vec3(1.0, 0.92, 0.72) * pow(sunDot, 12.0) * 0.42;
+            sky += vec3(1.5, 1.42, 1.18) * smoothstep(0.9965, 0.9992, sunDot);
+
+            // Soft drifting cumulus clouds above the horizon
+            if (d.y > 0.04) {
+              vec2 cloudUv = d.xz / (d.y + 0.24) * 1.45 + vec2(uTime * 0.012, uTime * 0.006);
+              float c = fbm(cloudUv);
+              float cloudMask = smoothstep(0.49, 0.74, c) * smoothstep(0.04, 0.24, d.y) * smoothstep(0.95, 0.45, d.y);
+              vec3 cloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), pow(sunDot, 3.0));
+              sky = mix(sky, cloudCol, cloudMask * 0.82);
+            }
+
+            // Dark Jenga studio backdrop before the Giant Background Rift rips open the sky
+            vec3 studioDark = mix(vec3(0.09, 0.06, 0.05), vec3(0.16, 0.11, 0.08), clamp(d.y * 0.6 + 0.4, 0.0, 1.0));
+            vec3 finalCol = mix(studioDark, sky, clamp(uSkyReveal, 0.0, 1.0));
+            gl_FragColor = vec4(finalCol, 1.0);
+          }
+        `}
+      />
+    </mesh>
+  );
+}
+
+/**
+ * Animates all saved Jenga tower blocks smoothly morphing DIRECTLY out of the Jenga tower
+ * into the Start/Finish section of the Jenga Block Track Deck during INTRO, and back into the exact tower on Outro!
  */
 function TransformingTowerBlocks({
   savedBlocks,
+  deckTargets,
   phase,
+  introFracRef,
   outroFracRef,
 }: {
   savedBlocks: BlockState[];
+  deckTargets: JengaTrackBlockTransform[];
   phase: RaceoffState['phase'];
+  introFracRef: React.MutableRefObject<number>;
   outroFracRef: React.MutableRefObject<number>;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const woodMaps = useMemo(() => getBlockWoodMaps(1), []);
-  const morphRef = useRef(0); // 0 = tower formation, 1 = assembled grandstand & track curbs
+  const morphRef = useRef(0); // 0 = exact Jenga tower, 1 = locked into the Jenga Block Track Deck!
 
-  // Deterministic grandstand/curb target position along the Start/Finish straight for each Jenga block
   const targets = useMemo(() => {
     return savedBlocks.map((b, i) => {
-      const side = i % 2 === 0 ? 1 : -1;
-      const row = Math.floor(i / 2) % 9;
-      const tier = Math.floor(i / 18);
+      const slot = deckTargets[i % Math.max(1, deckTargets.length)];
+      const destPos = slot
+        ? new THREE.Vector3(...slot.position)
+        : new THREE.Vector3(0, 0.26, i * 2);
+      const destQuat = slot
+        ? new THREE.Quaternion(...slot.quaternion)
+        : new THREE.Quaternion();
+      const destScale = slot
+        ? new THREE.Vector3(
+            slot.scale[0] / BLOCK_WIDTH,
+            slot.scale[1] / BLOCK_HEIGHT,
+            slot.scale[2] / BLOCK_LENGTH
+          )
+        : new THREE.Vector3(1, 1, 1);
       return {
         origPos: new THREE.Vector3(...b.position),
         origQuat: new THREE.Quaternion(...b.quaternion),
-        destPos: new THREE.Vector3(
-          side * (11.5 + tier * 2.1),
-          0.4 + tier * 1.25,
-          -18 + row * 4.8
-        ),
-        destQuat: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0)),
+        origScale: new THREE.Vector3(1, 1, 1),
+        destPos,
+        destQuat,
+        destScale,
       };
     });
-  }, [savedBlocks]);
+  }, [savedBlocks, deckTargets]);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
-    const wantTrack = phase === 'OUTRO' ? Math.max(0, 1 - outroFracRef.current * 1.35) : 1;
-    morphRef.current = THREE.MathUtils.lerp(morphRef.current, wantTrack, Math.min(1, dt * 2.6));
+    let wantTrack = 1;
+    if (phase === 'LOADING') {
+      wantTrack = 0; // Hold exact saved Jenga tower until everyone finishes loading!
+    } else if (phase === 'INTRO') {
+      // Morph all Jenga tower blocks directly into the Start/Finish Jenga Track Deck (0.04 -> 0.44)
+      wantTrack = THREE.MathUtils.smoothstep(introFracRef.current, 0.04, 0.44);
+    } else if (phase === 'OUTRO') {
+      wantTrack = Math.max(0, 1 - outroFracRef.current * 1.35);
+    }
+    morphRef.current = THREE.MathUtils.lerp(morphRef.current, wantTrack, Math.min(1, dt * 6.8));
     const u = THREE.MathUtils.smoothstep(morphRef.current, 0, 1);
 
     const g = groupRef.current;
@@ -242,11 +377,11 @@ function TransformingTowerBlocks({
       const child = g.children[i];
       const t = targets[i];
       if (!child || !t) continue;
-      // Arc upward gracefully during transformation
-      const arcY = Math.sin(u * Math.PI) * (4.5 + (i % 7) * 0.8);
+      const arcY = Math.sin(u * Math.PI) * (5.8 + (i % 7) * 0.9);
       child.position.lerpVectors(t.origPos, t.destPos, u);
       child.position.y += arcY;
       child.quaternion.slerpQuaternions(t.origQuat, t.destQuat, u);
+      child.scale.lerpVectors(t.origScale, t.destScale, u);
     }
   });
 
@@ -265,14 +400,284 @@ function TransformingTowerBlocks({
           <meshPhysicalMaterial
             map={woodMaps.map}
             normalMap={woodMaps.normalMap}
+            normalScale={new THREE.Vector2(0.75, 0.75)}
             roughnessMap={woodMaps.roughnessMap}
             color="#e9c89b"
             roughness={0.5}
-            clearcoat={0.35}
+            clearcoat={0.38}
+            clearcoatRoughness={0.28}
           />
         </RoundedBox>
       ))}
     </group>
+  );
+}
+
+/**
+ * Ultra-fast PBR + Wood-Grain Normal-Mapped + Clearcoat InstancedMesh rendering:
+ * - All extra spawned Jenga Deck blocks covering the ENTIRE ~1,620u circuit
+ * - All 2-tier stacked Jenga Track Walls lining both sides of the circuit!
+ */
+function JengaTrackInstances({
+  deckBlocks,
+  wallBlocks,
+}: {
+  deckBlocks: JengaTrackBlockTransform[];
+  wallBlocks: JengaTrackBlockTransform[];
+}) {
+  const deckRef = useRef<THREE.InstancedMesh>(null);
+  const wallRef = useRef<THREE.InstancedMesh>(null);
+  const woodMaps = useMemo(() => getBlockWoodMaps(2), []);
+
+  useEffect(() => {
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    if (deckRef.current) {
+      deckBlocks.forEach((b, i) => {
+        dummy.position.set(b.position[0], b.position[1], b.position[2]);
+        dummy.quaternion.set(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]);
+        dummy.scale.set(b.scale[0], b.scale[1], b.scale[2]);
+        dummy.updateMatrix();
+        deckRef.current!.setMatrixAt(i, dummy.matrix);
+        col.set(b.color);
+        deckRef.current!.setColorAt(i, col);
+      });
+      deckRef.current.instanceMatrix.needsUpdate = true;
+      if (deckRef.current.instanceColor) deckRef.current.instanceColor.needsUpdate = true;
+      deckRef.current.computeBoundingSphere();
+    }
+
+    if (wallRef.current) {
+      wallBlocks.forEach((b, i) => {
+        dummy.position.set(b.position[0], b.position[1], b.position[2]);
+        dummy.quaternion.set(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]);
+        dummy.scale.set(b.scale[0], b.scale[1], b.scale[2]);
+        dummy.updateMatrix();
+        wallRef.current!.setMatrixAt(i, dummy.matrix);
+        col.set(b.color);
+        wallRef.current!.setColorAt(i, col);
+      });
+      wallRef.current.instanceMatrix.needsUpdate = true;
+      if (wallRef.current.instanceColor) wallRef.current.instanceColor.needsUpdate = true;
+      wallRef.current.computeBoundingSphere();
+    }
+  }, [deckBlocks, wallBlocks]);
+
+  return (
+    <group>
+      {/* Interlocking 3D Jenga Block Road Surface covering the entire circuit */}
+      {deckBlocks.length > 0 && (
+        <instancedMesh
+          ref={deckRef}
+          args={[undefined, undefined, deckBlocks.length]}
+          receiveShadow
+          castShadow
+          frustumCulled={false}
+          raycast={() => null}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshPhysicalMaterial
+            map={woodMaps.map}
+            normalMap={woodMaps.normalMap}
+            normalScale={new THREE.Vector2(0.8, 0.8)}
+            roughnessMap={woodMaps.roughnessMap}
+            roughness={0.5}
+            metalness={0.04}
+            clearcoat={0.42}
+            clearcoatRoughness={0.26}
+            envMapIntensity={1.15}
+          />
+        </instancedMesh>
+      )}
+
+      {/* 2-Tier Stacked Wooden Jenga Track Walls lining left & right edges */}
+      {wallBlocks.length > 0 && (
+        <instancedMesh
+          ref={wallRef}
+          args={[undefined, undefined, wallBlocks.length]}
+          castShadow
+          receiveShadow
+          frustumCulled={false}
+          raycast={() => null}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshPhysicalMaterial
+            map={woodMaps.map}
+            normalMap={woodMaps.normalMap}
+            normalScale={new THREE.Vector2(0.9, 0.9)}
+            roughnessMap={woodMaps.roughnessMap}
+            roughness={0.54}
+            metalness={0.06}
+            clearcoat={0.34}
+            clearcoatRoughness={0.3}
+            envMapIntensity={1.1}
+          />
+        </instancedMesh>
+      )}
+    </group>
+  );
+}
+
+/**
+ * Volumetric Golden Sun God-Ray Shafts pouring diagonally across the Jenga circuit & biomes!
+ */
+function VolumetricSunShafts3D({ world }: { world: GeneratedRaceWorld }) {
+  const shafts = useMemo(() => {
+    const out: Array<{ pos: [number, number, number]; radius: number; height: number; tint: string }> = [];
+    const n = world.samples.length;
+    for (let k = 0; k < 7; k++) {
+      const s = world.samples[Math.floor((k / 7) * n) % n];
+      const tint =
+        s.biome === 'CITY'
+          ? '#67e8f9'
+          : s.biome === 'TAIGA'
+            ? '#bae6fd'
+            : '#fde68a';
+      out.push({
+        pos: [s.pos.x + 12, s.pos.y + 38, s.pos.z + 10],
+        radius: 14 + (k % 3) * 4,
+        height: 92,
+        tint,
+      });
+    }
+    return out;
+  }, [world]);
+
+  return (
+    <group>
+      {shafts.map((sh, i) => (
+        <mesh
+          key={i}
+          position={sh.pos}
+          rotation={[0.22, 0, -0.34]}
+          raycast={() => null}
+        >
+          <cylinderGeometry args={[sh.radius * 0.28, sh.radius, sh.height, 18, 1, true]} />
+          <shaderMaterial
+            transparent
+            depthWrite={false}
+            blending={THREE.AdditiveBlending}
+            side={THREE.DoubleSide}
+            uniforms={{
+              uColor: { value: new THREE.Color(sh.tint) },
+            }}
+            vertexShader={`
+              varying vec2 vUv;
+              varying vec3 vNormal;
+              varying vec3 vViewDir;
+              void main() {
+                vUv = uv;
+                vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+                vNormal = normalize(normalMatrix * normal);
+                vViewDir = normalize(-mvPos.xyz);
+                gl_Position = projectionMatrix * mvPos;
+              }
+            `}
+            fragmentShader={`
+              uniform vec3 uColor;
+              varying vec2 vUv;
+              varying vec3 vNormal;
+              varying vec3 vViewDir;
+              void main() {
+                float edgeSoft = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 1.6);
+                float verticalFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+                float alpha = edgeSoft * verticalFade * 0.14;
+                gl_FragColor = vec4(uColor * 1.45, alpha);
+              }
+            `}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Ambient Biome GPU Particles (falling Taiga snow, golden Forest/Savannah sun-motes, City neon rain, Beach mist).
+ */
+function RaceAmbientGpuParticles({ world }: { world: GeneratedRaceWorld }) {
+  const matRef = useRef<THREE.ShaderMaterial>(null);
+
+  const geo = useMemo(() => {
+    const count = 420;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+    const biomeCol: Record<string, THREE.Color> = {
+      FOREST: new THREE.Color('#bef264'),
+      TAIGA: new THREE.Color('#e0f2fe'),
+      SAVANNAH: new THREE.Color('#fde68a'),
+      CITY: new THREE.Color('#f472b6'),
+      BEACH: new THREE.Color('#7dd3fc'),
+    };
+    const n = world.samples.length;
+    for (let i = 0; i < count; i++) {
+      const s = world.samples[(i * 7) % n];
+      const angle = (i * 2.39996) % (Math.PI * 2);
+      const rad = 4 + (i % 19) * 3.1;
+      positions[i * 3] = s.pos.x + Math.cos(angle) * rad;
+      positions[i * 3 + 1] = s.pos.y + 1.5 + (i % 14) * 1.6;
+      positions[i * 3 + 2] = s.pos.z + Math.sin(angle) * rad;
+      const c = biomeCol[s.biome] ?? biomeCol.FOREST;
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+      seeds[i] = (i * 0.137) % 1.0;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    g.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    return g;
+  }, [world]);
+
+  useEffect(() => () => geo.dispose(), [geo]);
+
+  useFrame(({ clock }) => {
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.elapsedTime;
+    }
+  });
+
+  return (
+    <points geometry={geo} frustumCulled={false} raycast={() => null}>
+      <shaderMaterial
+        ref={matRef}
+        transparent
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+        uniforms={{ uTime: { value: 0 } }}
+        vertexShader={`
+          attribute vec3 aColor;
+          attribute float aSeed;
+          uniform float uTime;
+          varying vec3 vColor;
+          varying float vAlpha;
+          void main() {
+            vColor = aColor;
+            vec3 p = position;
+            p.y += sin(uTime * 0.8 + aSeed * 18.0) * 1.4 - mod(uTime * 1.1 + aSeed * 12.0, 10.0) * 0.35;
+            p.x += cos(uTime * 0.6 + aSeed * 14.0) * 1.2;
+            vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+            gl_PointSize = clamp(160.0 / max(1.0, -mvPos.z), 2.5, 11.0);
+            vAlpha = 0.45 + 0.4 * sin(uTime * 2.5 + aSeed * 25.0);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `}
+        fragmentShader={`
+          varying vec3 vColor;
+          varying float vAlpha;
+          void main() {
+            float d = length(gl_PointCoord - 0.5);
+            if (d > 0.5) discard;
+            float glow = pow(1.0 - d * 2.0, 2.0);
+            gl_FragColor = vec4(vColor * 1.65, glow * vAlpha);
+          }
+        `}
+      />
+    </points>
   );
 }
 
@@ -379,7 +784,7 @@ function RaceCarMesh({
         <meshPhysicalMaterial color="#111827" roughness={0.22} metalness={0.65} clearcoat={0.9} />
       </mesh>
 
-      {/* HDR Emissive Headlights (bloom cleanly in HDR) */}
+      {/* HDR Emissive Headlights + Volumetric Light Beams */}
       <mesh position={[-0.68, 0.16, 2.16]}>
         <boxGeometry args={[0.42, 0.16, 0.08]} />
         <meshBasicMaterial color={[2.8, 2.75, 2.2]} toneMapped={false} />
@@ -387,6 +792,32 @@ function RaceCarMesh({
       <mesh position={[0.68, 0.16, 2.16]}>
         <boxGeometry args={[0.42, 0.16, 0.08]} />
         <meshBasicMaterial color={[2.8, 2.75, 2.2]} toneMapped={false} />
+      </mesh>
+      {[-0.68, 0.68].map((hx, idx) => (
+        <mesh key={`beam-${idx}`} position={[hx, 0.08, 4.9]} rotation={[Math.PI * 0.52, 0, 0]} raycast={() => null}>
+          <coneGeometry args={[1.05, 5.4, 12, 1, true]} />
+          <meshBasicMaterial
+            color="#fef9c3"
+            transparent
+            opacity={0.09}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      ))}
+
+      {/* Subtle HDR Emissive Chassis Underglow */}
+      <mesh position={[0, -0.22, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+        <planeGeometry args={[1.9, 3.8]} />
+        <meshBasicMaterial
+          color={racer.color}
+          transparent
+          opacity={0.22}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+          toneMapped={false}
+        />
       </mesh>
 
       {/* HDR Brake / Taillight Bar */}
@@ -475,32 +906,32 @@ function BiomeTreeMesh({
 
   if (tree.kind === 'SAVANNAH') {
     return (
-      <group position={tree.position} rotation={[0, tree.rotationY, tree.lean * 0.5]} scale={tree.scale}>
-        {/* Iconic branching Acacia trunk */}
-        <mesh position={[0, 2.6, 0]} castShadow>
-          <cylinderGeometry args={[0.25, 0.46, 5.2, 8]} />
+      <group position={tree.position} rotation={[0, tree.rotationY, tree.lean * 0.45]} scale={tree.scale}>
+        {/* Iconic branching Acacia trunk + twin upper limbs */}
+        <mesh position={[0, 2.5, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.24, 0.46, 5.0, 8]} />
           <meshPhysicalMaterial color="#5c422a" normalMap={textures.barkNormalMap} roughness={0.9} />
         </mesh>
-        {/* Wide flat-topped alpha-mapped Acacia canopy */}
-        <mesh position={[0, 5.3, 0]} rotation={[-Math.PI / 2, 0, 0]} castShadow>
-          <planeGeometry args={[8.4, 8.4]} />
-          <meshPhysicalMaterial
-            color={tree.tint}
-            alphaMap={textures.foliageAlphaMap}
-            alphaTest={0.35}
-            side={THREE.DoubleSide}
-            roughness={0.82}
-          />
+        <mesh position={[-1.0, 4.3, 0.25]} rotation={[0.1, 0, 0.55]} castShadow>
+          <cylinderGeometry args={[0.12, 0.22, 2.8, 6]} />
+          <meshPhysicalMaterial color="#5c422a" normalMap={textures.barkNormalMap} roughness={0.9} />
         </mesh>
-        <mesh position={[0, 5.85, 0]} rotation={[-Math.PI / 2, 0, 0.8]} castShadow>
-          <planeGeometry args={[6.4, 6.4]} />
-          <meshPhysicalMaterial
-            color="#9ba842"
-            alphaMap={textures.foliageAlphaMap}
-            alphaTest={0.35}
-            side={THREE.DoubleSide}
-            roughness={0.82}
-          />
+        <mesh position={[1.1, 4.4, -0.25]} rotation={[-0.1, 0, -0.58]} castShadow>
+          <cylinderGeometry args={[0.12, 0.22, 2.9, 6]} />
+          <meshPhysicalMaterial color="#5c422a" normalMap={textures.barkNormalMap} roughness={0.9} />
+        </mesh>
+        {/* Lush 3D volumetric umbrella Acacia crown (visible from EVERY angle!) */}
+        <mesh position={[0, 5.45, 0]} scale={[4.4, 0.72, 4.0]} castShadow receiveShadow>
+          <dodecahedronGeometry args={[1, 1]} />
+          <meshPhysicalMaterial color={tree.tint} roughness={0.84} />
+        </mesh>
+        <mesh position={[-1.9, 5.15, 0.5]} scale={[2.7, 0.58, 2.5]} castShadow>
+          <dodecahedronGeometry args={[1, 0]} />
+          <meshPhysicalMaterial color="#9ba842" roughness={0.82} />
+        </mesh>
+        <mesh position={[2.0, 5.25, -0.45]} scale={[2.6, 0.55, 2.4]} castShadow>
+          <dodecahedronGeometry args={[1, 0]} />
+          <meshPhysicalMaterial color={tree.tint} roughness={0.84} />
         </mesh>
       </group>
     );
@@ -633,12 +1064,24 @@ export function RaceoffArena3D({
   const textures = useMemo(() => getRaceoffTextures(), []);
 
   useEffect(() => {
+    const pCam = camera as THREE.PerspectiveCamera;
+    const prevFar = pCam.far;
+    if (pCam.isPerspectiveCamera) {
+      pCam.far = 1400;
+      pCam.updateProjectionMatrix();
+    }
     return () => {
+      if (pCam.isPerspectiveCamera) {
+        pCam.far = prevFar || 320;
+        pCam.updateProjectionMatrix();
+      }
       world.roadGeometry.dispose();
+      world.roadBedGeometry.dispose();
+      world.terrainGeometry.dispose();
       world.curbLeftGeometry.dispose();
       world.curbRightGeometry.dispose();
     };
-  }, [world]);
+  }, [world, camera]);
 
   // Signal local client map & PBR textures loaded so synchronized start waits for every player
   const sentReadyRef = useRef(false);
@@ -687,7 +1130,7 @@ export function RaceoffArena3D({
         color: r.color,
         isBot: r.isBot,
         x: s.pos.x + s.right.x * gridSide,
-        y: s.pos.y + 0.08,
+        y: s.pos.y + 0.48,
         z: s.pos.z + s.right.z * gridSide,
         yaw: s.yaw,
         pitch: s.pitch,
@@ -752,7 +1195,15 @@ export function RaceoffArena3D({
   const timeoutTriggeredRef = useRef<boolean>(false);
   const finishedReportedSetRef = useRef<Set<string>>(new Set());
 
-  // Outro soft camera pull into exit rift
+  // Intro & Outro cinematic refs
+  const introFracRef = useRef<number>(0);
+  const introSkyRiftSoundRef = useRef<boolean>(false);
+  const introCamRiftSoundRef = useRef<boolean>(false);
+  const introCamRiftPosRef = useRef<[number, number, number]>([0, 10, 0]);
+  const introCamRiftOpenRef = useRef<number>(0);
+  const introCamWarpOriginRef = useRef<THREE.Vector3 | null>(null);
+  const skyRevealRef = useRef<number>(0);
+
   const outroFracRef = useRef<number>(0);
   const outroCamStartRef = useRef<THREE.Vector3 | null>(null);
   const outroRiftPosRef = useRef<[number, number, number]>([0, 6, 0]);
@@ -770,11 +1221,47 @@ export function RaceoffArena3D({
     const now = Date.now();
     const simMap = simMapRef.current;
 
-    // 1. Sky Rift Intro Animation & Countdown Beeps
+    // 1. Phase-driven Sky Rift, World Reveal & Countdown Beeps
     if (raceoff.phase === 'LOADING') {
-      skyRiftOpenRef.current = Math.min(1, skyRiftOpenRef.current + dt * 1.6);
+      introFracRef.current = 0;
+      skyRevealRef.current = 0;
+      skyRiftOpenRef.current = 0.04 + Math.sin(clock.elapsedTime * 3) * 0.02;
+      introCamRiftOpenRef.current = 0;
+      if (raceWorldGroupRef.current) {
+        raceWorldGroupRef.current.scale.setScalar(0.001);
+        raceWorldGroupRef.current.visible = false;
+      }
+    } else if (raceoff.phase === 'INTRO') {
+      const iStart = raceoff.introStartedAt ?? now;
+      const iFrac = THREE.MathUtils.clamp((now - iStart) / RACEOFF_INTRO_MS, 0, 1);
+      introFracRef.current = iFrac;
+
+      // Stage 1 (0.00 -> 0.48): Giant Background Rift rips wide open -> floods sky blue -> world rises into view!
+      if (!introSkyRiftSoundRef.current && iFrac > 0.02) {
+        introSkyRiftSoundRef.current = true;
+        soundEngine.playStandoffRift(false);
+      }
+      skyRiftOpenRef.current =
+        iFrac < 0.36
+          ? THREE.MathUtils.smoothstep(iFrac, 0.0, 0.24)
+          : Math.max(0, 1 - THREE.MathUtils.smoothstep(iFrac, 0.36, 0.56));
+      skyRevealRef.current = THREE.MathUtils.smoothstep(iFrac, 0.06, 0.36);
+
+      if (raceWorldGroupRef.current) {
+        raceWorldGroupRef.current.visible = true;
+        const worldReveal = THREE.MathUtils.smoothstep(iFrac, 0.08, 0.44);
+        raceWorldGroupRef.current.scale.setScalar(Math.max(0.001, worldReveal));
+        raceWorldGroupRef.current.position.y = (1 - worldReveal) * -14;
+      }
     } else if (raceoff.phase === 'COUNTDOWN') {
-      skyRiftOpenRef.current = Math.max(0, skyRiftOpenRef.current - dt * 0.9);
+      skyRevealRef.current = 1;
+      skyRiftOpenRef.current = Math.max(0, skyRiftOpenRef.current - dt * 2.2);
+      introCamRiftOpenRef.current = Math.max(0, introCamRiftOpenRef.current - dt * 2.8);
+      if (raceWorldGroupRef.current) {
+        raceWorldGroupRef.current.visible = true;
+        raceWorldGroupRef.current.scale.setScalar(1);
+        raceWorldGroupRef.current.position.y = 0;
+      }
       const cdStart = raceoff.countdownStartedAt ?? now;
       const leftMs = Math.max(0, cdStart + RACEOFF_COUNTDOWN_MS - now);
       const sec = Math.ceil(leftMs / 1000);
@@ -783,7 +1270,14 @@ export function RaceoffArena3D({
         soundEngine.playRaceCountdownBeep(sec === 0);
       }
     } else if (raceoff.phase === 'RACING') {
-      skyRiftOpenRef.current = Math.max(0, skyRiftOpenRef.current - dt * 1.4);
+      skyRevealRef.current = 1;
+      skyRiftOpenRef.current = 0;
+      introCamRiftOpenRef.current = 0;
+      if (raceWorldGroupRef.current) {
+        raceWorldGroupRef.current.visible = true;
+        raceWorldGroupRef.current.scale.setScalar(1);
+        raceWorldGroupRef.current.position.y = 0;
+      }
       if (lastCountdownBeepRef.current !== 0) {
         lastCountdownBeepRef.current = 0;
         soundEngine.playRaceCountdownBeep(true);
@@ -920,7 +1414,7 @@ export function RaceoffArena3D({
           car.z = s.pos.z + s.right.z * clampedLat;
           car.speed *= 0.92; // Gentle guardrail scrub
         }
-        car.y = THREE.MathUtils.lerp(car.y, s.pos.y + 0.08, Math.min(1, dt * 18));
+        car.y = THREE.MathUtils.lerp(car.y, s.pos.y + 0.48, Math.min(1, dt * 18));
         car.pitch = THREE.MathUtils.lerp(car.pitch, s.pitch, Math.min(1, dt * 10));
         car.roll = THREE.MathUtils.lerp(
           car.roll,
@@ -952,10 +1446,15 @@ export function RaceoffArena3D({
             car.finishMs = raceElapsedMs;
             if (!finishedReportedSetRef.current.has(car.playerId)) {
               finishedReportedSetRef.current.add(car.playerId);
+              const standings = Array.from(simMap.values()).sort((a, b) => b.progress - a.progress);
+              const lastPlace =
+                standings.filter((r) => r.playerId !== car.playerId).slice(-1)[0] ?? null;
               onReportFinish({
                 raceoffId: raceoff.id,
                 playerId: car.playerId,
                 playerName: car.name,
+                loserId: lastPlace?.playerId ?? null,
+                loserName: lastPlace?.name ?? null,
                 finishMs: raceElapsedMs,
                 laps: RACEOFF_TOTAL_LAPS,
                 ts: now,
@@ -1083,16 +1582,86 @@ export function RaceoffArena3D({
       }
 
       // Smoothly shrink/dissolve race world assets as we return to the Jenga tower!
+      skyRevealRef.current = Math.max(0, 1 - THREE.MathUtils.smoothstep(outroFrac, 0.52, 0.95));
       if (raceWorldGroupRef.current) {
         const dissolve = Math.max(0.001, 1 - THREE.MathUtils.smoothstep(outroFrac, 0.45, 0.92));
         raceWorldGroupRef.current.scale.setScalar(dissolve);
       }
     } else if (raceoff.phase === 'LOADING') {
-      // Dramatic sweeping orbit around the transforming Jenga blocks & giant background sky rift
-      const a = clock.elapsedTime * 0.45;
-      camera.position.set(Math.cos(a) * 26, 13.5, Math.sin(a) * 26);
+      // Hold near Jenga tower view while waiting for every connected player to finish loading
+      camera.position.set(12.5, 11.2, 12.5);
       camera.lookAt(0, 4.5, 0);
-      riftFlashOpacity = Math.max(0, 0.42 - (clock.elapsedTime % 4) * 0.12);
+      riftFlashOpacity = 0;
+    } else if (raceoff.phase === 'INTRO') {
+      const iFrac = introFracRef.current;
+      // Target chase pose behind the player's car on the starting grid
+      const targetCar = focusCar;
+      const chasePos = targetCar
+        ? new THREE.Vector3(
+            targetCar.x - Math.sin(targetCar.yaw) * 9.2,
+            targetCar.y + 4.1,
+            targetCar.z - Math.cos(targetCar.yaw) * 9.2
+          )
+        : new THREE.Vector3(0, 6, -12);
+      const chaseLook = targetCar
+        ? new THREE.Vector3(
+            targetCar.x + Math.sin(targetCar.yaw) * 10,
+            targetCar.y + 1.45,
+            targetCar.z + Math.cos(targetCar.yaw) * 10
+          )
+        : new THREE.Vector3(0, 2, 10);
+
+      if (iFrac < 0.48) {
+        // STAGE 1: Sweeping panorama watching the Giant Sky Rift rip open & the 5-biome world appear!
+        const u = THREE.MathUtils.smoothstep(iFrac, 0, 0.48);
+        const radius = THREE.MathUtils.lerp(16, 46, u);
+        const height = THREE.MathUtils.lerp(11.5, 24, u);
+        const ang = THREE.MathUtils.lerp(0.75, 1.45, u);
+        camera.position.set(Math.cos(ang) * radius, height, Math.sin(ang) * radius);
+        camera.lookAt(0, THREE.MathUtils.lerp(4.5, 6.0, u), 0);
+        introCamWarpOriginRef.current = camera.position.clone();
+        introCamRiftOpenRef.current = 0;
+      } else if (iFrac < 0.80) {
+        // STAGE 2: Personal Rift rips open right in front of the camera -> Camera flies INTO the rift!
+        if (!introCamRiftSoundRef.current) {
+          introCamRiftSoundRef.current = true;
+          soundEngine.playStandoffRift(true);
+          const origin = introCamWarpOriginRef.current ?? camera.position.clone();
+          const fwd = new THREE.Vector3(0, 5.5, 0).sub(origin).normalize();
+          const rp = origin.clone().addScaledVector(fwd, 13.5);
+          introCamRiftPosRef.current = [rp.x, rp.y, rp.z];
+        }
+        const stageU = (iFrac - 0.48) / 0.32;
+        introCamRiftOpenRef.current = THREE.MathUtils.smoothstep(stageU, 0, 0.38);
+        const flyU = THREE.MathUtils.smoothstep(stageU, 0.24, 1.0);
+        const origin = introCamWarpOriginRef.current ?? new THREE.Vector3(10, 24, 44);
+        const riftP = new THREE.Vector3(...introCamRiftPosRef.current);
+        camera.position.lerpVectors(origin, riftP, flyU * 0.96);
+        camera.lookAt(riftP);
+        // Bright purple-white warp flash right as the camera plunges through the rift!
+        if (stageU > 0.72) {
+          riftFlashOpacity = THREE.MathUtils.smoothstep(stageU, 0.72, 1.0) * 0.95;
+        }
+      } else {
+        // STAGE 3: Camera bursts out of a rift right behind the player's car & settles into 3rd-person!
+        const stageU = (iFrac - 0.80) / 0.20;
+        const emergeStart = chasePos.clone().add(
+          new THREE.Vector3(
+            targetCar ? -Math.sin(targetCar.yaw) * 14 : 0,
+            6.5,
+            targetCar ? -Math.cos(targetCar.yaw) * 14 : -14
+          )
+        );
+        const settleU = THREE.MathUtils.smoothstep(stageU, 0, 1);
+        camera.position.lerpVectors(emergeStart, chasePos, settleU);
+        camera.lookAt(chaseLook);
+        smoothCamPosRef.current.copy(camera.position);
+        smoothCamLookRef.current.copy(chaseLook);
+        // Show closing exit rift behind the camera + smooth warp flash fade-out
+        introCamRiftPosRef.current = [emergeStart.x, emergeStart.y, emergeStart.z];
+        introCamRiftOpenRef.current = Math.max(0, 1 - stageU * 1.4);
+        riftFlashOpacity = Math.max(0, (1 - stageU * 2.2) * 0.95);
+      }
     } else if (!isDriving && spectatorMode === 'BIRDS_EYE' && focusCar) {
       // High sweeping Bird's-Eye Aerial Overview following the race leaders!
       const targetPos = new THREE.Vector3(focusCar.x - 18, focusCar.y + 68, focusCar.z - 28);
@@ -1197,90 +1766,151 @@ export function RaceoffArena3D({
         : 3;
 
   return (
-    <group>
-      {/* Daylight Sunlit Sky Dome revealed by the Giant Background Rift */}
-      <color attach="background" args={['#5ba8e8']} />
-      <fog attach="fog" args={['#8cc8f5', 140, 560]} />
+    <>
+      {/* Scene Background & Atmospheric Fog (must be direct children of Scene, NOT inside a Group!) */}
+      <color attach="background" args={['#56b2f5']} />
+      <fog attach="fog" args={['#9fd5fa', 190, 720]} />
+
+      {/* Full 3D Sunlit Sky Dome with Sun Disc, Drifting Clouds & Rift Reveal */}
+      <RaceSkyDome3D skyRevealRef={skyRevealRef} />
 
       {/* Bright Sun Directional Light with Shadow Mapping */}
-      <ambientLight intensity={0.62} color="#fff7ed" />
-      <hemisphereLight args={['#93c5fd', '#44403c', 0.65]} />
+      <ambientLight intensity={0.7} color="#fff7ed" />
+      <hemisphereLight args={['#a5d8ff', '#44553c', 0.72]} />
       <directionalLight
         position={[110, 145, 85]}
-        intensity={2.15}
+        intensity={2.2}
         color="#fff6e0"
         castShadow
         shadow-mapSize={[gfx.shadowMapSize, gfx.shadowMapSize]}
         shadow-camera-near={10}
-        shadow-camera-far={480}
-        shadow-camera-left={-180}
-        shadow-camera-right={180}
-        shadow-camera-top={180}
-        shadow-camera-bottom={-180}
+        shadow-camera-far={520}
+        shadow-camera-left={-190}
+        shadow-camera-right={190}
+        shadow-camera-top={190}
+        shadow-camera-bottom={-190}
         shadow-bias={-0.0005}
       />
 
-      {/* Giant Sky Rift ripping open the background at start! */}
+      {/* Giant Sky Rift ripping open the background behind the Jenga tower during Intro! */}
       <CosmicPortalRift3D
-        position={[0, 38, 65]}
-        scale={11.5}
+        position={[-18, 28, -55]}
+        scale={13.5}
         openProgressRef={skyRiftOpenRef}
         lookAtCamera={true}
       />
+
+      {/* Personal Camera Portal Rift during Intro (fly into rift -> emerge behind car!) */}
+      {(raceoff.phase === 'INTRO' || raceoff.phase === 'COUNTDOWN') && (
+        <CosmicPortalRift3D
+          positionRef={introCamRiftPosRef}
+          scale={2.1}
+          openProgressRef={introCamRiftOpenRef}
+          lookAtCamera={true}
+        />
+      )}
 
       {/* Personal Exit Rift that opens right in front of the camera during Outro! */}
       {raceoff.phase === 'OUTRO' && (
         <CosmicPortalRift3D
           positionRef={outroRiftPosRef}
-          scale={1.85}
+          scale={1.9}
           openProgressRef={outroRiftOpenRef}
           lookAtCamera={true}
         />
       )}
 
-      {/* Jenga Tower Blocks Transforming into Grandstand / Track Curbs & Back */}
+      {/* Saved Jenga Tower Blocks Morphing Directly Into the Start/Finish Jenga Track Deck & Back! */}
       <TransformingTowerBlocks
         savedBlocks={raceoff.savedBlocks}
+        deckTargets={world.jengaDeckBlocks}
         phase={raceoff.phase}
+        introFracRef={introFracRef}
         outroFracRef={outroFracRef}
       />
 
-      {/* Entire Procedural Track + 5 Biomes + Cars (dissolves cleanly on Outro) */}
+      {/* Entire Procedural Jenga Block Track + Walls + Dynamic Raised Terrain + 5 Biomes + Cars */}
       <group ref={raceWorldGroupRef}>
-        {/* Ground Base World Floor */}
-        <mesh position={[0, -3.4, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-          <circleGeometry args={[620, 48]} />
-          <meshStandardMaterial color="#3c6e3b" roughness={0.95} />
+        {/* Distant Horizon Base Skirt */}
+        <mesh position={[0, -6.5, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <circleGeometry args={[920, 48]} />
+          <meshStandardMaterial color="#2f5d32" roughness={0.96} />
         </mesh>
 
-        {/* Procedural PBR Asphalt Road + Red/White Curbs */}
-        <mesh geometry={world.roadGeometry} receiveShadow>
+        {/* Dynamic Continuous Raised Terrain Heightfield (hugs every track hill so ZERO decorations float!) */}
+        <mesh geometry={world.terrainGeometry} receiveShadow>
           <meshPhysicalMaterial
-            map={textures.asphaltMap}
+            vertexColors
             normalMap={textures.asphaltNormalMap}
-            roughnessMap={textures.asphaltRoughnessMap}
-            roughness={0.62}
-            metalness={0.08}
-            clearcoat={0.22}
-            clearcoatRoughness={0.35}
+            normalScale={new THREE.Vector2(0.45, 0.45)}
+            roughness={0.86}
+            metalness={0.02}
           />
         </mesh>
-        <mesh geometry={world.curbLeftGeometry} receiveShadow>
-          <meshStandardMaterial map={textures.curbMap} roughness={0.68} />
+
+        {/* Solid Timber Roadbed Backing & Embankment Deck Under the Jenga Blocks */}
+        <mesh geometry={world.roadGeometry} position={[0, -0.14, 0]} receiveShadow>
+          <meshStandardMaterial color="#573922" roughness={0.85} side={THREE.DoubleSide} />
         </mesh>
-        <mesh geometry={world.curbRightGeometry} receiveShadow>
-          <meshStandardMaterial map={textures.curbMap} roughness={0.68} />
+        <mesh geometry={world.roadBedGeometry} castShadow receiveShadow>
+          <meshStandardMaterial color="#4a311e" roughness={0.88} side={THREE.DoubleSide} />
         </mesh>
 
-        {/* Checkered Start / Finish Line & HDR Gantry Arch */}
+        {/* Spawned Extra 3D Jenga Block Deck (Covering the Whole Track) + 2-Tier Jenga Track Walls! */}
+        <JengaTrackInstances
+          deckBlocks={world.jengaDeckBlocks.slice(raceoff.savedBlocks.length)}
+          wallBlocks={world.jengaWallBlocks}
+        />
+
+        {/* Emissive HDR Corner Guide Chevrons mounted atop outer Jenga Track Walls */}
+        {world.cornerChevrons.map((ch: CornerChevronProp, idx: number) => (
+          <group key={`chev-${idx}`} position={ch.position} quaternion={ch.quaternion}>
+            <mesh castShadow>
+              <boxGeometry args={[0.35, 1.35, 2.4]} />
+              <meshPhysicalMaterial color="#18181b" roughness={0.28} metalness={0.65} clearcoat={0.8} />
+            </mesh>
+            <mesh position={[0, 0, 0]}>
+              <boxGeometry args={[0.42, 0.55, 1.75]} />
+              <meshBasicMaterial color={ch.color} toneMapped={false} />
+            </mesh>
+          </group>
+        ))}
+
+        {/* Volumetric Golden Sun God-Rays & Ambient Biome GPU Particles */}
+        <VolumetricSunShafts3D world={world} />
+        <RaceAmbientGpuParticles world={world} />
+
+        {/* Checkered Start / Finish Line, Mirror-Lacquer Podium Strip & HDR Gantry Arch */}
         <group
-          position={[startSample.pos.x, startSample.pos.y + 0.14, startSample.pos.z]}
+          position={[startSample.pos.x, startSample.pos.y + 0.51, startSample.pos.z]}
           rotation={[0, startSample.yaw, 0]}
         >
           <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-            <planeGeometry args={[world.roadWidth, 4.4]} />
-            <meshStandardMaterial map={textures.checkeredMap} roughness={0.5} />
+            <planeGeometry args={[world.roadWidth - 0.2, 4.6]} />
+            <meshPhysicalMaterial
+              map={textures.checkeredMap}
+              roughness={0.24}
+              clearcoat={0.92}
+              clearcoatRoughness={0.12}
+            />
           </mesh>
+          {/* Planar-Reflective Championship Start Grid Lacquer Strip */}
+          {gfx.planarReflections && (
+            <mesh position={[0, -0.01, -9.5]} rotation={[-Math.PI / 2, 0, 0]}>
+              <planeGeometry args={[world.roadWidth - 1.2, 13.5]} />
+              <MeshReflectorMaterial
+                mirror={0.34}
+                blur={[0, 0]}
+                resolution={256}
+                mixBlur={0}
+                mixStrength={0.42}
+                depthScale={0}
+                color="#b88954"
+                roughness={0.16}
+                metalness={0.18}
+              />
+            </mesh>
+          )}
           {/* Left & Right Gantry Towers */}
           <mesh position={[-world.roadWidth * 0.5 - 1.1, 4.8, 0]} castShadow>
             <boxGeometry args={[1.1, 9.6, 1.4]} />
@@ -1409,6 +2039,6 @@ export function RaceoffArena3D({
           />
         ))}
       </group>
-    </group>
+    </>
   );
 }

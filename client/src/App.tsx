@@ -103,6 +103,7 @@ import {
   GameRulesMode,
   getActiveBlockingAbilityLabel,
   getActiveMirageBlocks,
+  getEffectiveRowCallConstraint,
   getEffectiveSuperUpgradeChance,
   getHighestOccupiedLayer,
   getInheritedBabyOilTurns,
@@ -132,6 +133,7 @@ import {
   PowerUpType,
   Quat,
   RACEOFF_COUNTDOWN_MS,
+  RACEOFF_INTRO_MS,
   RACEOFF_OUTRO_MS,
   RaceoffFinishPayload,
   RaceoffHudSnapshot,
@@ -174,6 +176,7 @@ const CLEAR_LOCAL_ABILITIES = {
   activeTurnSmokeScreen: false,
   activeTurnZoneCall: null,
   activeTurnRowCall: null,
+  activeTurnRowCalls: null,
   activeTurnNoPowerUpPickup: false,
   pieceOnHandBlockId: null,
   superglueArmed: false,
@@ -2578,6 +2581,7 @@ export default function App() {
               divineIntervention: null,
               activeTurnZoneCall: null,
               activeTurnRowCall: null,
+  activeTurnRowCalls: null,
               activeTurnSpeedrunWager: false,
               activeTurnShotClock: false,
               blocks: nextBlocks,
@@ -3368,6 +3372,7 @@ export default function App() {
           activeTurnRowCall: continueSamePlayer
             ? prev.activeTurnRowCall ?? null
             : prev.nextTurnRowCall ?? null,
+          activeTurnRowCalls: continueSamePlayer ? prev.activeTurnRowCalls ?? null : null,
           pieceOnHandBlockId: null,
           nextTurnDoublePull: continueSamePlayer ? Boolean(prev.nextTurnDoublePull) : false,
           nextTurnLeadBlock: continueSamePlayer ? Boolean(prev.nextTurnLeadBlock) : false,
@@ -3804,6 +3809,7 @@ export default function App() {
             activeTurnSmokeScreen: Boolean(prev.nextTurnSmokeScreen),
             activeTurnZoneCall: prev.nextTurnZoneCall ?? null,
             activeTurnRowCall: prev.nextTurnRowCall ?? null,
+            activeTurnRowCalls: null,
             nextTurnDoublePull: false,
             nextTurnLeadBlock: false,
             nextTurnTungstenBlock: false,
@@ -4490,17 +4496,118 @@ export default function App() {
       latestLocalSimTransformsRef.current.clear();
       setLocalRoomState((prev) => {
         if (!prev || prev.raceoff?.id !== raceId) return prev;
-        const restored = cloneBlocks(prev.raceoff.savedBlocks);
+        const ro = prev.raceoff;
+        const restored = cloneBlocks(ro.savedBlocks);
         const now = Date.now();
+
+        if (ro.reason === 'TIMEOUT' || !ro.winnerId) {
+          return {
+            ...prev,
+            raceoff: null,
+            blocks: restored,
+            lastStableBlocks: cloneBlocks(restored),
+            activeBlockId: null,
+            towerRestoreVersion: (prev.towerRestoreVersion ?? 1) + 1,
+            turnStartedAt: now,
+            standoffEndedAt: now,
+            abilityNotice: {
+              id: now + Math.floor(Math.random() * 10000),
+              powerUp: 'RACEOFF',
+              actorName: 'Raceoff',
+              summary: '⏱️ 4:00 Time Limit! Everyone rifted back cleanly — Draw, no punishment!',
+              isSuper: true,
+              createdAt: now,
+            },
+          };
+        }
+
+        // Same punishment as Standoff + Winner chooses the 2 rows loser can pull from!
+        const winnerId = ro.winnerId;
+        const winnerPlayer = prev.players.find((p) => p.id === winnerId);
+        const winnerName = ro.winnerName ?? winnerPlayer?.name ?? 'Winner';
+        const loserId =
+          ro.loserId ??
+          ro.racers.find((r) => r.playerId !== winnerId)?.playerId ??
+          prev.players.find((p) => p.id !== winnerId && !p.eliminated)?.id ??
+          winnerId;
+        const loserPlayer = prev.players.find((p) => p.id === loserId);
+        const loserName = ro.loserName ?? loserPlayer?.name ?? 'Loser';
+        const lostPowerUp = loserPlayer?.powerUp ?? null;
+        const foundLoserIdx = prev.players.findIndex((p) => p.id === loserId);
+        const targetTurnIndex = foundLoserIdx >= 0 ? foundLoserIdx : prev.currentTurnIndex;
+        const skippedActivatorTurn = targetTurnIndex !== prev.currentTurnIndex;
+
+        const loserPunishments = rollGunJengaPunishments(
+          [{ playerId: loserId }],
+          winnerId,
+          restored,
+          getActiveMirageBlocks(prev)
+        );
+        const rolledPunishment = loserPunishments[loserId] ?? 'BURNING_HAND';
+        const selectableRows = getSelectableRowCallLayers(restored);
+
         return {
           ...prev,
+          players: prev.players.map((p) =>
+            p.id === loserId
+              ? {
+                  ...p,
+                  powerUp: null,
+                  standoffPenaltyPulls: 0,
+                  pendingGunJengaPunishment: rolledPunishment,
+                }
+              : p
+          ),
+          currentTurnIndex: targetTurnIndex,
           raceoff: null,
           blocks: restored,
           lastStableBlocks: cloneBlocks(restored),
           activeBlockId: null,
+          pieceOnHandBlockId: null,
+          burningBlock: null,
           towerRestoreVersion: (prev.towerRestoreVersion ?? 1) + 1,
+          turnDurationMs: TURN_DURATION_MS,
           turnStartedAt: now,
           standoffEndedAt: now,
+          pullsRemainingThisTurn: 1,
+          activeTurnNoPowerUpPickup: false,
+          activeTurnShotClock: false,
+          ...(skippedActivatorTurn
+            ? {
+                activeTurnLeadBlock: false,
+                activeTurnTungstenBlock: false,
+                activeTurnBurningHand: false,
+                activeTurnInferno: false,
+                activeTurnSpeedrunWager: false,
+                activeTurnSmokeScreen: false,
+                activeTurnZoneCall: null,
+                activeTurnRowCall: null,
+                activeTurnRowCalls: null,
+                superglueArmed: false,
+                bouncyCastleArmed: false,
+                easyExtractActive: false,
+                blinkPlaceArmed: false,
+                divineIntervention: null,
+                divineAscension: null,
+              }
+            : {}),
+          gunJengaReward: {
+            id: now + Math.floor(Math.random() * 10000),
+            mode: 'RACEOFF_PUNISHMENT',
+            winnerId,
+            winnerName,
+            loserId,
+            loserName,
+            lostPowerUp,
+            winnerCurrentPowerUp: winnerPlayer?.powerUp ?? null,
+            winnerChosenPowerUp: null,
+            selectableRows,
+            winnerChosenRows: null,
+            loserPunishments,
+            startedAt: now,
+            wheelDurationMs: GUN_JENGA_WHEEL_DURATION_MS,
+            wheelSpinNonce: now,
+          },
         };
       });
       setMatchResetVersion((v) => v + 1);
@@ -4527,8 +4634,8 @@ export default function App() {
         raceoff: {
           ...prev.raceoff,
           readyPlayerIds: allIds,
-          phase: 'COUNTDOWN',
-          countdownStartedAt: now,
+          phase: 'INTRO',
+          introStartedAt: now,
         },
       };
     });
@@ -4536,21 +4643,36 @@ export default function App() {
       window.clearTimeout(localRaceoffCountdownRef.current);
     }
     localRaceoffCountdownRef.current = window.setTimeout(() => {
-      localRaceoffCountdownRef.current = null;
       setLocalRoomState((prev) => {
-        if (!prev || prev.raceoff?.id !== raceId || prev.raceoff.phase !== 'COUNTDOWN') {
+        if (!prev || prev.raceoff?.id !== raceId || prev.raceoff.phase !== 'INTRO') {
           return prev;
         }
         return {
           ...prev,
           raceoff: {
             ...prev.raceoff,
-            phase: 'RACING',
-            raceStartedAt: Date.now(),
+            phase: 'COUNTDOWN',
+            countdownStartedAt: Date.now(),
           },
         };
       });
-    }, RACEOFF_COUNTDOWN_MS);
+      localRaceoffCountdownRef.current = window.setTimeout(() => {
+        localRaceoffCountdownRef.current = null;
+        setLocalRoomState((prev) => {
+          if (!prev || prev.raceoff?.id !== raceId || prev.raceoff.phase !== 'COUNTDOWN') {
+            return prev;
+          }
+          return {
+            ...prev,
+            raceoff: {
+              ...prev.raceoff,
+              phase: 'RACING',
+              raceStartedAt: Date.now(),
+            },
+          };
+        });
+      }, RACEOFF_COUNTDOWN_MS);
+    }, RACEOFF_INTRO_MS);
   }, [activeRoomState?.raceoff, mode]);
 
   const handleRaceoffReportFinish = useCallback(
@@ -4565,6 +4687,7 @@ export default function App() {
           return prev;
         }
         const winner = prev.raceoff.racers.find((r) => r.playerId === payload.playerId);
+        const fallbackLoser = prev.raceoff.racers.find((r) => r.playerId !== payload.playerId);
         return {
           ...prev,
           raceoff: {
@@ -4573,6 +4696,8 @@ export default function App() {
             outroStartedAt: Date.now(),
             winnerId: payload.playerId,
             winnerName: winner?.playerName ?? payload.playerName ?? 'Winner',
+            loserId: payload.loserId ?? fallbackLoser?.playerId ?? null,
+            loserName: payload.loserName ?? fallbackLoser?.playerName ?? null,
             reason: 'FINISHED',
           },
         };
@@ -4607,7 +4732,11 @@ export default function App() {
   }, [activeRoomState?.raceoff, mode, scheduleLocalRaceoffFinishRestore]);
 
   const finalizeLocalGunJengaReward = useCallback(
-    (prev: RoomState, chosenPowerUp: PowerUpType | null): RoomState => {
+    (
+      prev: RoomState,
+      chosenPowerUp: PowerUpType | null,
+      chosenRowsOverride?: number[] | null
+    ): RoomState => {
       const rw = prev.gunJengaReward;
       if (!rw) return prev;
       const now = Date.now();
@@ -4638,6 +4767,10 @@ export default function App() {
         nextMirages = applied.mirageBlocks;
       }
 
+      const chosenRows =
+        rw.mode === 'RACEOFF_PUNISHMENT'
+          ? (chosenRowsOverride ?? rw.winnerChosenRows ?? null)
+          : null;
       const chosenMeta = chosenPowerUp ? POWER_UP_META[chosenPowerUp] : null;
       return {
         ...prev,
@@ -4652,7 +4785,11 @@ export default function App() {
         activeTurnShotClock: Boolean(applied?.activeTurnShotClock),
         activeTurnSpeedrunWager: Boolean(applied?.activeTurnSpeedrunWager),
         activeTurnSmokeScreen: Boolean(applied?.activeTurnSmokeScreen),
-        activeTurnZoneCall: applied?.activeTurnZoneCall ?? null,
+        activeTurnZoneCall:
+          chosenRows && chosenRows.length > 0 ? null : applied?.activeTurnZoneCall ?? null,
+        activeTurnRowCall:
+          chosenRows && chosenRows.length > 0 ? null : prev.activeTurnRowCall ?? null,
+        activeTurnRowCalls: chosenRows && chosenRows.length > 0 ? [...chosenRows] : null,
         pigeonLanding: applied?.pigeonLanding ?? prev.pigeonLanding ?? null,
         discoFever: applied?.discoFever ?? prev.discoFever ?? null,
         babyOilPuddle: applied?.babyOilPuddle ?? prev.babyOilPuddle ?? null,
@@ -4664,10 +4801,13 @@ export default function App() {
           applied && pendingPunishment && activePlayer
             ? {
                 id: now + Math.floor(Math.random() * 10000),
-                powerUp: pendingPunishment,
+                powerUp: chosenRows && chosenRows.length > 0 ? 'RACEOFF' : pendingPunishment,
                 actorName: activePlayer.name,
-                summary: applied.summary,
-                isSuper: false,
+                summary:
+                  chosenRows && chosenRows.length > 0
+                    ? `${applied.summary} • Locked to Rows ${chosenRows.map((r) => `#${r + 1}`).join(' & ')}!`
+                    : applied.summary,
+                isSuper: Boolean(chosenRows && chosenRows.length > 0),
                 createdAt: now,
               }
             : chosenPowerUp && chosenMeta
@@ -4699,7 +4839,31 @@ export default function App() {
     [mode, finalizeLocalGunJengaReward]
   );
 
-  // In Local Mode, auto-finalize the 1v1 Duel Punishment Wheel (or bot GunJenga FFA reward) once the wheel finishes spinning
+  const handleSelectRaceoffRows = useCallback(
+    (rows: number[]) => {
+      const cleanRows = Array.from(new Set(rows)).slice(0, 2).sort((a, b) => a - b);
+      if (mode === 'LOCAL') {
+        setLocalRoomState((prev) => {
+          if (!prev || prev.status !== 'PLAYING' || !prev.gunJengaReward) return prev;
+          const rw = prev.gunJengaReward;
+          if (rw.mode !== 'RACEOFF_PUNISHMENT') return prev;
+          const wheelDone = Date.now() >= rw.startedAt + rw.wheelDurationMs;
+          if (wheelDone) {
+            return finalizeLocalGunJengaReward(prev, null, cleanRows);
+          }
+          return {
+            ...prev,
+            gunJengaReward: { ...rw, winnerChosenRows: cleanRows },
+          };
+        });
+        return;
+      }
+      void supabaseMultiplayer.selectRaceoffRows(cleanRows);
+    },
+    [mode, finalizeLocalGunJengaReward]
+  );
+
+  // In Local Mode, auto-finalize the 1v1 Duel Punishment Wheel, Raceoff Punishment (once winner picks 2 rows or bot auto-picks), or bot GunJenga FFA reward
   useEffect(() => {
     if (
       mode !== 'LOCAL' ||
@@ -4721,6 +4885,38 @@ export default function App() {
       return () => window.clearTimeout(tId);
     }
 
+    if (rw.mode === 'RACEOFF_PUNISHMENT') {
+      const winnerObj = localRoomState.players.find((p) => p.id === rw.winnerId);
+      const remaining = Math.max(0, rw.startedAt + rw.wheelDurationMs + 250 - Date.now());
+      // If winner already picked their 2 rows, finalize as soon as the wheel finishes spinning!
+      if (rw.winnerChosenRows && rw.winnerChosenRows.length > 0) {
+        const tId = window.setTimeout(() => {
+          setLocalRoomState((prev) => {
+            if (!prev || !prev.gunJengaReward || prev.gunJengaReward.id !== rw.id) return prev;
+            return finalizeLocalGunJengaReward(prev, null);
+          });
+        }, remaining);
+        return () => window.clearTimeout(tId);
+      }
+      // If an AI Bot won Raceoff, automatically pick 2 tricky selectable rows!
+      if (winnerObj?.isBot) {
+        const tId = window.setTimeout(() => {
+          const pool = rw.selectableRows ?? getSelectableRowCallLayers(localRoomState.blocks);
+          const sorted = [...pool].sort((a, b) => a - b);
+          const pick =
+            sorted.length >= 2
+              ? [sorted[0], sorted[Math.floor(sorted.length * 0.5)]]
+              : sorted.slice(0, 2);
+          setLocalRoomState((prev) => {
+            if (!prev || !prev.gunJengaReward || prev.gunJengaReward.id !== rw.id) return prev;
+            return finalizeLocalGunJengaReward(prev, null, pick);
+          });
+        }, remaining + 450);
+        return () => window.clearTimeout(tId);
+      }
+      return;
+    }
+
     const winnerObj = localRoomState.players.find((p) => p.id === rw.winnerId);
     if (!winnerObj?.isBot) return;
 
@@ -4740,11 +4936,12 @@ export default function App() {
     mode,
     localRoomState?.status,
     localRoomState?.gunJengaReward?.id,
+    localRoomState?.gunJengaReward?.winnerChosenRows?.length,
     localRoomState?.currentTurnIndex,
     finalizeLocalGunJengaReward,
   ]);
 
-  // Online GunJenga Reward Auto-Pick when an Online AI Bot wins the Standoff (Host executes)
+  // Online GunJenga / Raceoff Reward Auto-Pick when an Online AI Bot wins (Host executes)
   useEffect(() => {
     if (
       mode !== 'ONLINE' ||
@@ -4756,9 +4953,24 @@ export default function App() {
       return;
     }
     const rw = onlineRoomState.gunJengaReward;
-    if (rw.winnerChosenPowerUp) return;
     const winnerObj = onlineRoomState.players.find((p) => p.id === rw.winnerId);
     if (!winnerObj?.isBot) return;
+
+    if (rw.mode === 'RACEOFF_PUNISHMENT') {
+      if (rw.winnerChosenRows && rw.winnerChosenRows.length > 0) return;
+      const tId = window.setTimeout(() => {
+        const pool = rw.selectableRows ?? getSelectableRowCallLayers(onlineRoomState.blocks);
+        const sorted = [...pool].sort((a, b) => a - b);
+        const pick =
+          sorted.length >= 2
+            ? [sorted[0], sorted[Math.floor(sorted.length * 0.5)]]
+            : sorted.slice(0, 2);
+        void supabaseMultiplayer.selectRaceoffRows(pick, true);
+      }, 950);
+      return () => window.clearTimeout(tId);
+    }
+
+    if (rw.winnerChosenPowerUp) return;
     const tId = window.setTimeout(() => {
       const botPick = chooseSmartBotGunJengaReward(
         rw.winnerCurrentPowerUp,
@@ -4773,6 +4985,7 @@ export default function App() {
     onlineRoomState?.status,
     onlineRoomState?.gunJengaReward?.id,
     onlineRoomState?.gunJengaReward?.winnerChosenPowerUp,
+    onlineRoomState?.gunJengaReward?.winnerChosenRows?.length,
   ]);
 
   const handleStandoffOutroDone = useCallback(() => {
@@ -4897,6 +5110,7 @@ export default function App() {
                 activeTurnSmokeScreen: false,
                 activeTurnZoneCall: null,
                 activeTurnRowCall: null,
+  activeTurnRowCalls: null,
                 superglueArmed: false,
                 bouncyCastleArmed: false,
                 easyExtractActive: false,
@@ -5857,7 +6071,10 @@ export default function App() {
             blinkPlaceArmed={effectiveBlinkPlaceArmed}
             smokeScreenActive={Boolean(activeRoomState?.activeTurnSmokeScreen)}
             activeZoneCall={activeRoomState?.activeTurnZoneCall ?? null}
-            activeRowCall={activeRoomState?.activeTurnRowCall ?? null}
+            activeRowCall={getEffectiveRowCallConstraint(
+              activeRoomState?.activeTurnRowCall,
+              activeRoomState?.activeTurnRowCalls
+            )}
             loosestPingBlockId={effectiveLoosestPingBlockId}
             shimWedges={activeRoomState?.shimWedges ?? []}
             pigeonLanding={activeRoomState?.pigeonLanding ?? null}
@@ -6172,6 +6389,7 @@ export default function App() {
             myPlayerId={myPlayerId}
             nowMs={mode === 'ONLINE' ? supabaseMultiplayer.getServerNow() : Date.now()}
             onSelectPowerUp={handleSelectGunJengaReward}
+            onSelectRaceoffRows={handleSelectRaceoffRows}
           />
         )}
 

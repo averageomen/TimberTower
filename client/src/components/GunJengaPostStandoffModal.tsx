@@ -17,6 +17,7 @@ interface GunJengaPostStandoffModalProps {
   myPlayerId: string | null;
   nowMs: number;
   onSelectPowerUp: (powerUp: PowerUpType) => void;
+  onSelectRaceoffRows?: (rows: number[]) => void;
 }
 
 const PUNISHMENT_WEDGE_STYLES: Record<
@@ -106,10 +107,18 @@ export function GunJengaPostStandoffModal({
   myPlayerId,
   nowMs,
   onSelectPowerUp,
+  onSelectRaceoffRows,
 }: GunJengaPostStandoffModalProps) {
   const isDuelPunishment = reward.mode === 'DUEL_PUNISHMENT';
-  const isWinner = !isDuelPunishment && Boolean(myPlayerId && myPlayerId === reward.winnerId);
+  const isRaceoffPunishment = reward.mode === 'RACEOFF_PUNISHMENT';
+  const winnerObj = players.find((p) => p.id === reward.winnerId) ?? null;
+  const isRaceoffWinnerHuman =
+    isRaceoffPunishment &&
+    !winnerObj?.isBot &&
+    Boolean((myPlayerId && myPlayerId === reward.winnerId) || !myPlayerId);
+  const isWinner = !isDuelPunishment && !isRaceoffPunishment && Boolean(myPlayerId && myPlayerId === reward.winnerId);
   const [searchQuery, setSearchQuery] = useState('');
+  const [pickedRows, setPickedRows] = useState<number[]>([]);
 
   // Winner's optional Super Upgrade if they currently hold a Super-capable base power-up
   const currentBasePowerUp = reward.winnerCurrentPowerUp;
@@ -202,6 +211,84 @@ export function GunJengaPostStandoffModal({
       };
     });
   }, [reward.loserPunishments, players]);
+
+  // 0. RACEOFF WINNER 2-ROW PUNISHMENT PICKER
+  if (isRaceoffWinnerHuman) {
+    const selectable = reward.selectableRows ?? [];
+    const maxPick = Math.min(2, selectable.length);
+    const chosen = reward.winnerChosenRows ?? null;
+    const toggleRow = (row: number) => {
+      setPickedRows((prev) => {
+        if (prev.includes(row)) return prev.filter((r) => r !== row);
+        if (prev.length >= maxPick) return [...prev.slice(1), row];
+        return [...prev, row].sort((a, b) => a - b);
+      });
+    };
+
+    return (
+      <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#0d0907]/84 p-4 backdrop-blur-md">
+        <div className="neu-surface flex max-h-[90vh] w-full max-w-xl flex-col rounded-[28px] p-6 text-center">
+          <div className="mx-auto inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/15 px-3 py-0.5 text-[10px] font-black uppercase tracking-[0.22em] text-fuchsia-200">
+            🏁 Raceoff Champion • {reward.winnerName}
+          </div>
+          <h2 className="mt-2 text-2xl font-black tracking-tight text-white">
+            Choose {maxPick} Row{maxPick === 1 ? '' : 's'} for {reward.loserName ?? 'the Loser'}!
+          </h2>
+          <p className="mt-1 text-xs text-stone-300">
+            {reward.loserName ?? 'The loser'} loses their held ability, gets a spun bad ability, and can{' '}
+            <strong className="text-fuchsia-200">ONLY pull from the {maxPick} rows you pick</strong>!
+          </p>
+
+          {chosen && chosen.length > 0 ? (
+            <div className="neu-inset my-6 rounded-2xl border border-emerald-400/40 px-5 py-5">
+              <div className="text-lg font-black text-emerald-300">
+                ✅ Locked Rows {chosen.map((r) => `#${r + 1}`).join(' & ')}!
+              </div>
+              <div className="mt-1 text-xs text-stone-300">
+                Waiting for {reward.loserName ?? 'the loser'}&apos;s Punishment Wheel to finish spinning...
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="mt-4 grid max-h-64 grid-cols-3 gap-2 overflow-y-auto pr-1 sm:grid-cols-4">
+                {[...selectable].reverse().map((row) => {
+                  const selected = pickedRows.includes(row);
+                  return (
+                    <button
+                      key={row}
+                      type="button"
+                      onClick={() => toggleRow(row)}
+                      className={`rounded-2xl border px-3 py-2.5 text-center transition cursor-pointer ${
+                        selected
+                          ? 'border-fuchsia-400 bg-fuchsia-500/25 text-fuchsia-100 shadow-[0_0_18px_rgba(217,70,239,0.45)]'
+                          : 'neu-btn border-stone-700/70 text-stone-200 hover:border-fuchsia-400/50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold uppercase tracking-widest text-stone-400">
+                        Row
+                      </div>
+                      <div className="font-mono text-lg font-black">#{row + 1}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={pickedRows.length < maxPick}
+                onClick={() => onSelectRaceoffRows?.(pickedRows)}
+                className="mt-5 w-full rounded-2xl bg-gradient-to-r from-fuchsia-500 via-purple-500 to-amber-500 px-5 py-3 text-sm font-black text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              >
+                {pickedRows.length < maxPick
+                  ? `Select ${maxPick - pickedRows.length} More Row${maxPick - pickedRows.length === 1 ? '' : 's'}`
+                  : `🔒 Lock Rows ${pickedRows.map((r) => `#${r + 1}`).join(' & ')}`}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // 1. WINNER POWER-UP PICKER MENU
   if (isWinner) {

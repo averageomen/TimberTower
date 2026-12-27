@@ -49,14 +49,36 @@ export interface BiomeRockProp {
   color: string;
 }
 
+export interface JengaTrackBlockTransform {
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+  scale: [number, number, number];
+  color: string;
+  orderFrac: number; // 0..1 distance from start line for ripple morph animation
+}
+
+export interface CornerChevronProp {
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+  color: string;
+}
+
 export interface GeneratedRaceWorld {
   seed: number;
   roadWidth: number;
   totalLength: number;
   samples: TrackSample[];
   roadGeometry: THREE.BufferGeometry;
+  roadBedGeometry: THREE.BufferGeometry;
+  terrainGeometry: THREE.BufferGeometry;
   curbLeftGeometry: THREE.BufferGeometry;
   curbRightGeometry: THREE.BufferGeometry;
+  /** Interlocking 3D Jenga blocks forming the actual driving road deck across the entire track. */
+  jengaDeckBlocks: JengaTrackBlockTransform[];
+  /** 2-tier stacked 3D Jenga blocks forming left & right track walls along the entire circuit. */
+  jengaWallBlocks: JengaTrackBlockTransform[];
+  /** Emissive HDR corner guide chevrons mounted along sharp turns. */
+  cornerChevrons: CornerChevronProp[];
   biomePatches: BiomeLandPatch[];
   trees: BiomeTreeProp[];
   buildings: BiomeBuildingProp[];
@@ -199,9 +221,15 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
   const curbRUv: number[] = [];
   const curbRIdx: number[] = [];
 
+  // Solid embankment / bridge deck sides under elevated track sections
+  const bedPos: number[] = [];
+  const bedNorm: number[] = [];
+  const bedUv: number[] = [];
+  const bedIdx: number[] = [];
+
   const halfW = roadWidth * 0.5;
-  const curbW = 1.45;
-  const curbH = 0.24;
+  const curbW = 1.55;
+  const curbH = 0.44;
 
   for (let i = 0; i <= SAMPLE_COUNT; i++) {
     const s = samples[i % SAMPLE_COUNT];
@@ -216,30 +244,56 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
     const leftEdge = s.pos.clone().addScaledVector(bRight, -halfW);
     const rightEdge = s.pos.clone().addScaledVector(bRight, halfW);
 
-    roadPositions.push(leftEdge.x, leftEdge.y + 0.08, leftEdge.z);
-    roadPositions.push(rightEdge.x, rightEdge.y + 0.08, rightEdge.z);
+    roadPositions.push(leftEdge.x, leftEdge.y + 0.22, leftEdge.z);
+    roadPositions.push(rightEdge.x, rightEdge.y + 0.22, rightEdge.z);
     roadNormals.push(bUp.x, bUp.y, bUp.z, bUp.x, bUp.y, bUp.z);
     roadUvs.push(0, vCoord, 1, vCoord);
 
     // Left curb strip (slightly raised outer edge)
-    const clIn = leftEdge.clone().addScaledVector(bUp, 0.09);
+    const clIn = leftEdge.clone().addScaledVector(bUp, 0.24);
     const clOut = leftEdge.clone().addScaledVector(bRight, -curbW).addScaledVector(bUp, curbH);
     curbLPos.push(clOut.x, clOut.y, clOut.z, clIn.x, clIn.y, clIn.z);
     curbLNorm.push(bUp.x, bUp.y, bUp.z, bUp.x, bUp.y, bUp.z);
     curbLUv.push(0, vCoord * 2.2, 1, vCoord * 2.2);
 
     // Right curb strip
-    const crIn = rightEdge.clone().addScaledVector(bUp, 0.09);
+    const crIn = rightEdge.clone().addScaledVector(bUp, 0.24);
     const crOut = rightEdge.clone().addScaledVector(bRight, curbW).addScaledVector(bUp, curbH);
     curbRPos.push(crIn.x, crIn.y, crIn.z, crOut.x, crOut.y, crOut.z);
     curbRNorm.push(bUp.x, bUp.y, bUp.z, bUp.x, bUp.y, bUp.z);
     curbRUv.push(0, vCoord * 2.2, 1, vCoord * 2.2);
 
+    // Embankment skirts dropping down to ground level (y = -0.8) on both sides
+    const leftBot = leftEdge.clone().addScaledVector(bRight, -(curbW + 1.8));
+    leftBot.y = -0.8;
+    const rightBot = rightEdge.clone().addScaledVector(bRight, curbW + 1.8);
+    rightBot.y = -0.8;
+    const outLeftNorm = bRight.clone().multiplyScalar(-1);
+    bedPos.push(
+      clOut.x, clOut.y, clOut.z,
+      leftBot.x, leftBot.y, leftBot.z,
+      crOut.x, crOut.y, crOut.z,
+      rightBot.x, rightBot.y, rightBot.z
+    );
+    bedNorm.push(
+      outLeftNorm.x, 0.35, outLeftNorm.z,
+      outLeftNorm.x, 0.35, outLeftNorm.z,
+      bRight.x, 0.35, bRight.z,
+      bRight.x, 0.35, bRight.z
+    );
+    bedUv.push(0, vCoord, 1, vCoord, 0, vCoord, 1, vCoord);
+
     if (i < SAMPLE_COUNT) {
       const base = i * 2;
-      roadIndices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-      curbLIdx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-      curbRIdx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      // Upward-facing (+Y) triangle winding!
+      roadIndices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      curbLIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      curbRIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+
+      const bBase = i * 4;
+      // Left skirt & Right skirt quads
+      bedIdx.push(bBase, bBase + 4, bBase + 1, bBase + 1, bBase + 4, bBase + 5);
+      bedIdx.push(bBase + 2, bBase + 3, bBase + 6, bBase + 3, bBase + 7, bBase + 6);
     }
   }
 
@@ -254,8 +308,116 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
   };
 
   const roadGeometry = makeGeo(roadPositions, roadNormals, roadUvs, roadIndices);
+  const roadBedGeometry = makeGeo(bedPos, bedNorm, bedUv, bedIdx);
   const curbLeftGeometry = makeGeo(curbLPos, curbLNorm, curbLUv, curbLIdx);
   const curbRightGeometry = makeGeo(curbRPos, curbRNorm, curbRUv, curbRIdx);
+
+  // Build 3D Jenga Block Track Deck (4 interlocking planks across roadWidth) + 2-tier Jenga Track Walls!
+  const jengaDeckBlocks: JengaTrackBlockTransform[] = [];
+  const jengaWallBlocks: JengaTrackBlockTransform[] = [];
+  const cornerChevrons: CornerChevronProp[] = [];
+
+  const woodDeckShades = ['#e6c393', '#f0d6b0', '#d8ae78', '#cca06a', '#ebd0a4'];
+  const woodWallShades = ['#d5a66e', '#c6935a', '#e0b782', '#be8a50'];
+  const tmpMat = new THREE.Matrix4();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpBasisX = new THREE.Vector3();
+  const tmpBasisY = new THREE.Vector3();
+  const tmpBasisZ = new THREE.Vector3();
+
+  // Reorder deck blocks radiating outward from start line (0, 1, N-1, 2, N-2, ...)
+  // so the saved Jenga tower blocks naturally populate the Start/Finish straight first!
+  const stepOrder: number[] = [];
+  stepOrder.push(0);
+  for (let d = 1; d <= Math.floor(SAMPLE_COUNT / 2); d++) {
+    stepOrder.push(d);
+    const backIdx = SAMPLE_COUNT - d;
+    if (backIdx !== d && backIdx < SAMPLE_COUNT) stepOrder.push(backIdx);
+  }
+
+  const segLen = totalLength / SAMPLE_COUNT;
+  const lanes = 4;
+  const plankW = (roadWidth - 0.36) / lanes; // ~3.81u wide interlocking Jenga planks
+  const plankH = 0.44;
+  const plankL = segLen * 1.03;
+
+  for (let orderIdx = 0; orderIdx < stepOrder.length; orderIdx++) {
+    const i = stepOrder[orderIdx];
+    const s = samples[i];
+    const cosB = Math.cos(s.bank);
+    const sinB = Math.sin(s.bank);
+    const bRight = s.right.clone().multiplyScalar(cosB).addScaledVector(s.up, sinB).normalize();
+    const bUp = s.up.clone().multiplyScalar(cosB).addScaledVector(s.right, -sinB).normalize();
+    const bFwd = s.tangent.clone().normalize();
+
+    tmpBasisX.copy(bRight);
+    tmpBasisY.copy(bUp);
+    tmpBasisZ.copy(bFwd);
+    tmpMat.makeBasis(tmpBasisX, tmpBasisY, tmpBasisZ);
+    tmpQuat.setFromRotationMatrix(tmpMat);
+    const qTuple: [number, number, number, number] = [tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w];
+    const orderFrac = orderIdx / stepOrder.length;
+
+    // 4 side-by-side wooden Jenga deck blocks across the road surface
+    for (let lane = 0; lane < lanes; lane++) {
+      const lat = -halfW + plankW * (lane + 0.5) + 0.18;
+      // Subtle brick-bond longitudinal stagger on odd lanes so planks interlock visibly
+      const stagger = lane % 2 === 1 ? segLen * 0.25 : 0;
+      const p = s.pos
+        .clone()
+        .addScaledVector(bRight, lat)
+        .addScaledVector(bFwd, stagger)
+        .addScaledVector(bUp, 0.26);
+      jengaDeckBlocks.push({
+        position: [p.x, p.y, p.z],
+        quaternion: qTuple,
+        scale: [plankW - 0.1, plankH, plankL - 0.08],
+        color: woodDeckShades[(i * 3 + lane * 2) % woodDeckShades.length],
+        orderFrac,
+      });
+    }
+
+    // Left & Right 2-tier stacked Jenga Track Walls lining the entire circuit!
+    const isTightTurn = Math.abs(s.bank) > 0.042;
+    for (const side of [-1, 1] as const) {
+      const wallLat = side * (halfW + 0.92);
+      for (let tier = 0; tier < 2; tier++) {
+        const tierStagger = tier === 1 ? segLen * 0.5 : 0;
+        const wp = s.pos
+          .clone()
+          .addScaledVector(bRight, wallLat)
+          .addScaledVector(bFwd, tierStagger)
+          .addScaledVector(bUp, 0.54 + tier * 0.86);
+        const stripeColor =
+          isTightTurn && tier === 1
+            ? i % 2 === 0
+              ? '#dc2626'
+              : '#f8fafc'
+            : woodWallShades[(i + tier * 2 + (side > 0 ? 1 : 0)) % woodWallShades.length];
+        jengaWallBlocks.push({
+          position: [wp.x, wp.y, wp.z],
+          quaternion: qTuple,
+          scale: [1.32, 0.82, plankL * 0.96],
+          color: stripeColor,
+          orderFrac,
+        });
+      }
+    }
+
+    // HDR Emissive Corner Chevron Guides on sharp outer turns (every 5th sample)
+    if (isTightTurn && i % 5 === 0) {
+      const outerSide = s.bank > 0 ? -1 : 1;
+      const cp = s.pos
+        .clone()
+        .addScaledVector(bRight, outerSide * (halfW + 1.05))
+        .addScaledVector(bUp, 2.55);
+      cornerChevrons.push({
+        position: [cp.x, cp.y, cp.z],
+        quaternion: qTuple,
+        color: s.biome === 'CITY' ? '#22d3ee' : '#fbbf24',
+      });
+    }
+  }
 
   // Fast clearance check against the spline so decorations NEVER spawn on the track
   const isClearOfTrack = (x: number, z: number, clearance: number): boolean => {
@@ -269,12 +431,12 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
     return true;
   };
 
-  const biomeGroundColors: Record<RaceoffBiome, string> = {
-    FOREST: '#2e5e32',
-    TAIGA: '#9bb5c7',
-    SAVANNAH: '#b68942',
-    CITY: '#333a44',
-    BEACH: '#e5c889',
+  const biomeRgb: Record<RaceoffBiome, THREE.Color> = {
+    FOREST: new THREE.Color('#2e6334'),
+    TAIGA: new THREE.Color('#b6ccdc'),
+    SAVANNAH: new THREE.Color('#c79748'),
+    CITY: new THREE.Color('#353e4c'),
+    BEACH: new THREE.Color('#ebd094'),
   };
 
   const biomePatches: BiomeLandPatch[] = [];
@@ -285,67 +447,187 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
   const neonColors = ['#f472b6', '#22d3ee', '#c084fc', '#fde047', '#34d399', '#fb7185'];
   const citySigns = ['TIMBER GP', 'NITRO', 'TURBO', 'DRIFT', 'RIFT', 'APEX'];
 
-  let beachWaterCenter: [number, number, number] = [0, -1.6, 0];
-  let beachWaterRadius = 72;
-  let cityPlazaCenter: [number, number, number] = [0, -0.35, 0];
+  // Pre-select Beach ocean cove & City neon plaza centers before building the heightfield so terrain carves smoothly around them!
+  let beachWaterCenter: [number, number, number] = [0, -0.4, 0];
+  const beachWaterRadius = 46;
+  let cityPlazaCenter: [number, number, number] = [0, 0, 0];
   let cityPlazaYaw = 0;
 
-  // Populate 5 distinct biome lands & rich randomized decorations around each sector
   for (let bIdx = 0; bIdx < 5; bIdx++) {
     const biome = biomes[bIdx];
     const startI = Math.floor((bIdx / 5) * SAMPLE_COUNT);
     const endI = Math.floor(((bIdx + 1) / 5) * SAMPLE_COUNT);
     const midSample = samples[Math.floor((startI + endI) * 0.5) % SAMPLE_COUNT];
 
-    // Large biome terrain islands flanking both sides of this track sector
-    for (let k = 0; k < 5; k++) {
-      const sIdx = Math.floor(THREE.MathUtils.lerp(startI, endI - 1, (k + 0.5) / 5)) % SAMPLE_COUNT;
-      const s = samples[sIdx];
-      const side = k % 2 === 0 ? 1 : -1;
-      const dist = 48 + rng() * 34;
-      const px = s.pos.x + s.right.x * side * dist;
-      const pz = s.pos.z + s.right.z * side * dist;
-      biomePatches.push({
-        biome,
-        center: [px, -2.4, pz],
-        radius: 44 + rng() * 26,
-        height: 4.5 + rng() * 3.0,
-        color: biomeGroundColors[biome],
-      });
-    }
-
     if (biome === 'BEACH') {
-      beachWaterCenter = [
-        midSample.pos.x + midSample.right.x * 68,
-        -0.55,
-        midSample.pos.z + midSample.right.z * 68,
-      ];
-      beachWaterRadius = 78;
+      const tryOffsets = [66, -66, 84, -84];
+      let chosenX = midSample.pos.x + midSample.right.x * 74;
+      let chosenZ = midSample.pos.z + midSample.right.z * 74;
+      for (const off of tryOffsets) {
+        const tx = midSample.pos.x + midSample.right.x * off;
+        const tz = midSample.pos.z + midSample.right.z * off;
+        if (isClearOfTrack(tx, tz, halfW + 46)) {
+          chosenX = tx;
+          chosenZ = tz;
+          break;
+        }
+      }
+      beachWaterCenter = [chosenX, Math.max(-0.5, midSample.pos.y - 1.1), chosenZ];
     }
     if (biome === 'CITY') {
-      cityPlazaCenter = [
-        midSample.pos.x - midSample.right.x * 38,
-        midSample.pos.y - 0.15,
-        midSample.pos.z - midSample.right.z * 38,
-      ];
+      const tryOffsets = [-44, 44, -58, 58];
+      let chosenX = midSample.pos.x - midSample.right.x * 46;
+      let chosenZ = midSample.pos.z - midSample.right.z * 46;
+      for (const off of tryOffsets) {
+        const tx = midSample.pos.x + midSample.right.x * off;
+        const tz = midSample.pos.z + midSample.right.z * off;
+        if (isClearOfTrack(tx, tz, halfW + 26)) {
+          chosenX = tx;
+          chosenZ = tz;
+          break;
+        }
+      }
+      cityPlazaCenter = [chosenX, midSample.pos.y - 0.25, chosenZ];
       cityPlazaYaw = midSample.yaw;
     }
+  }
 
-    // Scatter biome-specific decorations along both sides of the sector
-    const propSlots = biome === 'CITY' ? 28 : 42;
+  // Dynamic continuous heightfield function: raises ground cleanly under every track hill & biome section so NOTHING floats!
+  const sampleTerrainAt = (x: number, z: number): { y: number; biome: RaceoffBiome; distToTrack: number } => {
+    let bestIdx = 0;
+    let bestDSq = Infinity;
+    for (let i = 0; i < SAMPLE_COUNT; i += 2) {
+      const p = samples[i].pos;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDSq) {
+        bestDSq = dSq;
+        bestIdx = i;
+      }
+    }
+    const s = samples[bestIdx];
+    const dist = Math.sqrt(bestDSq);
+    // Hug right beneath the Jenga track deck along the entire circuit!
+    const roadBaseY = s.pos.y - 0.35;
+
+    // Gentle multi-octave scenic hills outside the track corridor
+    const outerBlend = THREE.MathUtils.smoothstep(dist, halfW + 5.5, halfW + 48);
+    const biomeAmp =
+      s.biome === 'TAIGA'
+        ? 1.65
+        : s.biome === 'SAVANNAH'
+          ? 1.15
+          : s.biome === 'FOREST'
+            ? 1.05
+            : s.biome === 'CITY'
+              ? 0.25
+              : 0.45;
+    const wave =
+      (Math.sin(x * 0.021 + z * 0.014 + f1) * 3.4 +
+        Math.cos(z * 0.026 - x * 0.013 + f2) * 2.6 +
+        Math.sin((x + z) * 0.048 + f3) * 1.1) *
+      biomeAmp;
+    let y = roadBaseY + wave * outerBlend;
+
+    // Carve natural sandy bay around Beach planar-reflective ocean
+    const dWater = Math.hypot(x - beachWaterCenter[0], z - beachWaterCenter[2]);
+    if (dWater < beachWaterRadius + 18) {
+      const basinT = 1 - THREE.MathUtils.smoothstep(dWater, beachWaterRadius * 0.72, beachWaterRadius + 18);
+      y = THREE.MathUtils.lerp(y, beachWaterCenter[1] - 1.35, basinT * (1 - (1 - outerBlend) * 0.9));
+    }
+
+    // Level smooth urban terrace beneath City planar-reflective neon plaza
+    const dPlaza = Math.hypot(x - cityPlazaCenter[0], z - cityPlazaCenter[2]);
+    if (dPlaza < 36) {
+      const plazaT = 1 - THREE.MathUtils.smoothstep(dPlaza, 20, 36);
+      y = THREE.MathUtils.lerp(y, cityPlazaCenter[1] - 0.16, plazaT * outerBlend);
+    }
+
+    return { y, biome: s.biome, distToTrack: dist };
+  };
+
+  // Generate Continuous Vertex-Colored Dynamic Terrain Heightfield Mesh (136x136 grid covering entire world!)
+  const terrainPad = 155;
+  const tMinX = minX - terrainPad;
+  const tMaxX = maxX + terrainPad;
+  const tMinZ = minZ - terrainPad;
+  const tMaxZ = maxZ + terrainPad;
+  const gridN = 136;
+  const tVertCount = (gridN + 1) * (gridN + 1);
+  const tPositions = new Float32Array(tVertCount * 3);
+  const tColors = new Float32Array(tVertCount * 3);
+  const tUvs = new Float32Array(tVertCount * 2);
+  const tIndices: number[] = [];
+
+  for (let gz = 0; gz <= gridN; gz++) {
+    const vz = gz / gridN;
+    const wz = THREE.MathUtils.lerp(tMinZ, tMaxZ, vz);
+    for (let gx = 0; gx <= gridN; gx++) {
+      const vx = gx / gridN;
+      const wx = THREE.MathUtils.lerp(tMinX, tMaxX, vx);
+      const sample = sampleTerrainAt(wx, wz);
+      const vi = gz * (gridN + 1) + gx;
+      tPositions[vi * 3] = wx;
+      tPositions[vi * 3 + 1] = sample.y;
+      tPositions[vi * 3 + 2] = wz;
+      tUvs[vi * 2] = vx * 24;
+      tUvs[vi * 2 + 1] = vz * 24;
+
+      const baseCol = biomeRgb[sample.biome];
+      // Subtle ambient elevation tint (richer dark valleys, sunlit hilltops)
+      const shade = THREE.MathUtils.clamp(0.88 + sample.y * 0.015, 0.76, 1.14);
+      tColors[vi * 3] = Math.min(1, baseCol.r * shade);
+      tColors[vi * 3 + 1] = Math.min(1, baseCol.g * shade);
+      tColors[vi * 3 + 2] = Math.min(1, baseCol.b * shade);
+    }
+  }
+
+  for (let gz = 0; gz < gridN; gz++) {
+    for (let gx = 0; gx < gridN; gx++) {
+      const a = gz * (gridN + 1) + gx;
+      const b = a + 1;
+      const c = (gz + 1) * (gridN + 1) + gx;
+      const d = c + 1;
+      tIndices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const terrainGeometry = new THREE.BufferGeometry();
+  terrainGeometry.setAttribute('position', new THREE.BufferAttribute(tPositions, 3));
+  terrainGeometry.setAttribute('color', new THREE.BufferAttribute(tColors, 3));
+  terrainGeometry.setAttribute('uv', new THREE.BufferAttribute(tUvs, 2));
+  terrainGeometry.setIndex(tIndices);
+  terrainGeometry.computeVertexNormals();
+  terrainGeometry.computeBoundingSphere();
+
+  // Populate 5 distinct biome decorations firmly rooted into the dynamic terrain heightfield!
+  for (let bIdx = 0; bIdx < 5; bIdx++) {
+    const biome = biomes[bIdx];
+    const startI = Math.floor((bIdx / 5) * SAMPLE_COUNT);
+    const endI = Math.floor(((bIdx + 1) / 5) * SAMPLE_COUNT);
+
+    // Scatter biome-specific decorations along both sides of the sector (ZERO floating props!)
+    const propSlots = biome === 'CITY' ? 30 : 48;
     for (let p = 0; p < propSlots; p++) {
       const sIdx =
         (startI + Math.floor(rng() * Math.max(1, endI - startI))) % SAMPLE_COUNT;
       const s = samples[sIdx];
       const side = rng() > 0.5 ? 1 : -1;
-      const minOff = biome === 'CITY' ? 19.5 : 15.5;
-      const offset = minOff + rng() * 54;
+      const minOff = biome === 'CITY' ? 21.0 : 16.5;
+      const offset = minOff + rng() * 58;
       const px = s.pos.x + s.right.x * side * offset + (rng() - 0.5) * 6;
       const pz = s.pos.z + s.right.z * side * offset + (rng() - 0.5) * 6;
-      const clearance = biome === 'CITY' ? halfW + 9.5 : halfW + 4.8;
+      const clearance = biome === 'CITY' ? halfW + 11.5 : halfW + 5.8;
       if (!isClearOfTrack(px, pz, clearance)) continue;
 
-      const py = Math.max(-0.5, s.pos.y - 0.8 - rng() * 0.6);
+      // Skip placing trees/buildings inside the Beach ocean water!
+      if (Math.hypot(px - beachWaterCenter[0], pz - beachWaterCenter[2]) < beachWaterRadius + 3) {
+        continue;
+      }
+
+      // Sample EXACT raised terrain height at (px, pz) & embed 0.38u into slope so NOTHING ever floats!
+      const py = sampleTerrainAt(px, pz).y - 0.38;
 
       if (biome === 'CITY') {
         const w = 8 + rng() * 11;
@@ -399,10 +681,15 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
         if (rng() < 0.28) {
           const rx = px + (rng() - 0.5) * 9;
           const rz = pz + (rng() - 0.5) * 9;
-          if (isClearOfTrack(rx, rz, halfW + 4.5)) {
+          if (
+            isClearOfTrack(rx, rz, halfW + 5.2) &&
+            Math.hypot(rx - beachWaterCenter[0], rz - beachWaterCenter[2]) > beachWaterRadius + 2
+          ) {
+            const sy = 0.85 + rng() * 1.25;
+            const ry = sampleTerrainAt(rx, rz).y - 0.25 + sy * 0.35;
             rocks.push({
-              position: [rx, py + 0.4, rz],
-              scale: [1.4 + rng() * 2.2, 0.9 + rng() * 1.4, 1.3 + rng() * 2.0],
+              position: [rx, ry, rz],
+              scale: [1.4 + rng() * 2.0, sy, 1.3 + rng() * 1.9],
               rotationY: rng() * Math.PI * 2,
               color:
                 biome === 'TAIGA'
@@ -437,8 +724,13 @@ export function generateRaceWorld(seed: number): GeneratedRaceWorld {
     totalLength,
     samples,
     roadGeometry,
+    roadBedGeometry,
+    terrainGeometry,
     curbLeftGeometry,
     curbRightGeometry,
+    jengaDeckBlocks,
+    jengaWallBlocks,
+    cornerChevrons,
     biomePatches,
     trees,
     buildings,
