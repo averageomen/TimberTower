@@ -16,12 +16,12 @@ ALTER TABLE public.jenga_rooms
 -- Server-side minimum required client version config (read-only for guests; update via SQL Editor)
 CREATE TABLE IF NOT EXISTS public.jenga_app_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  min_client_version TEXT NOT NULL DEFAULT '1.0.50',
+  min_client_version TEXT NOT NULL DEFAULT '1.0.66',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO public.jenga_app_config (id, min_client_version)
-VALUES (1, '1.0.50')
+VALUES (1, '1.0.66')
 ON CONFLICT (id) DO UPDATE
   SET min_client_version = EXCLUDED.min_client_version,
       updated_at = now();

@@ -1,9 +1,20 @@
-import { useMemo, useRef } from 'react';
-import { Environment, Lightformer, RoundedBox } from '@react-three/drei';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Environment, Lightformer, MeshReflectorMaterial, RoundedBox } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CylinderCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
-import { getTableWoodMaps } from '../utils/woodTexture';
+import {
+  getGraphicsFlags,
+  getGraphicsQuality,
+  GraphicsQuality,
+  subscribeGraphicsQuality,
+} from '../utils/graphicsSettings';
+import { getSoftRadialAlphaMap, getTableWoodMaps } from '../utils/woodTexture';
+import {
+  GpuAmbientParticles,
+  PostProcessingPipeline,
+  VolumetricLightBeam,
+} from './GraphicsEffects3D';
 
 function FramedPoster({
   position,
@@ -456,6 +467,14 @@ export function EnvironmentScene({
   discoActive?: boolean;
 }) {
   const tableMaps = useMemo(() => getTableWoodMaps(), []);
+  const radialAlphaMap = useMemo(() => getSoftRadialAlphaMap(), []);
+  const tableNormalScale = useMemo(() => new THREE.Vector2(0.45, 0.45), []);
+  const [graphicsQuality, setGraphicsQualityState] = useState<GraphicsQuality>(() =>
+    getGraphicsQuality()
+  );
+  useEffect(() => subscribeGraphicsQuality(setGraphicsQualityState), []);
+  const gfx = useMemo(() => getGraphicsFlags(graphicsQuality), [graphicsQuality]);
+
   const tableVisualRef = useRef<THREE.Group>(null);
   const tableBodyRef = useRef<RapierRigidBody | null>(null);
   const currentBounceYRef = useRef(0);
@@ -498,11 +517,11 @@ export function EnvironmentScene({
       <color attach="background" args={[discoActive ? '#0a0614' : '#1d1510']} />
       <fog attach="fog" args={[discoActive ? '#0a0614' : '#1d1510', fogNear, fogFar]} />
 
-      {/* Studio & Warm Room Reflections without external HDRI fetches (open ceiling for tall towers) */}
+      {/* Rich HDR Image-Based Lighting (IBL) without external HDRI fetches (open ceiling for tall towers) */}
       <Environment resolution={256} frames={1}>
         <Lightformer
           form="circle"
-          intensity={3.2}
+          intensity={3.6}
           color="#ffe3b8"
           scale={18}
           position={[0, 28, 0]}
@@ -510,7 +529,7 @@ export function EnvironmentScene({
         />
         <Lightformer
           form="rect"
-          intensity={1.5}
+          intensity={1.9}
           color="#fff1dc"
           scale={[22, 18, 1]}
           position={[-22, 14, 14]}
@@ -518,13 +537,28 @@ export function EnvironmentScene({
         />
         <Lightformer
           form="rect"
-          intensity={0.95}
+          intensity={1.15}
           color="#b8cff2"
           scale={[20, 18, 1]}
           position={[22, 14, -14]}
           target={[0, 6, 0]}
         />
+        <Lightformer
+          form="ring"
+          intensity={1.2}
+          color="#d4935a"
+          scale={16}
+          position={[0, -4, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+        />
       </Environment>
+
+      {/* Volumetric Overhead Light Shaft (God-Rays) & 100% GPU-Driven Ambient Dust Particles */}
+      {!discoActive && <VolumetricLightBeam enabled={gfx.volumetricLight} />}
+      <GpuAmbientParticles enabled={gfx.gpuParticles} count={gfx.gpuParticleCount} />
+
+      {/* HDR Bloom + Camera Motion Blur Post-Processing Pipeline */}
+      <PostProcessingPipeline hdrBloom={gfx.hdrBloom} motionBlur={gfx.motionBlur} />
 
       {/* Cozy Room Lighting (dims dramatically during Disco Fever) */}
       <ambientLight intensity={discoActive ? 0.14 : 0.44} color={discoActive ? '#c4b5fd' : '#ffebd4'} />
@@ -532,20 +566,21 @@ export function EnvironmentScene({
         args={[discoActive ? '#7e22ce' : '#ffecd2', discoActive ? '#09090b' : '#332217', discoActive ? 0.2 : 0.52]}
       />
 
-      {/* Overhead Directional Key Light (tracks tall towers smoothly) */}
+      {/* Overhead Directional Key Light with high-res Shadow Mapping */}
       <directionalLight
         position={[10, keyLightY, 11]}
         intensity={discoActive ? 0.38 : 1.85}
         color={discoActive ? '#e9d5ff' : '#fff0d8'}
         castShadow
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[gfx.shadowMapSize, gfx.shadowMapSize]}
         shadow-camera-near={2}
         shadow-camera-far={shadowFar}
         shadow-camera-left={-shadowExtent}
         shadow-camera-right={shadowExtent}
         shadow-camera-top={shadowExtent}
         shadow-camera-bottom={-shadowExtent}
-        shadow-bias={-0.0004}
+        shadow-bias={-0.0003}
+        shadow-normalBias={0.025}
       />
 
       {/* Warm Overhead Pool Light floating safely above the current tower top */}
@@ -582,28 +617,67 @@ export function EnvironmentScene({
         <CylinderCollider args={[0.5, 40]} position={[0, -10.5, 0]} />
       </RigidBody>
 
-      {/* Richly Textured Circular Walnut Table */}
+      {/* Richly Textured Circular Walnut Table with PBR Normal Map, Clearcoat & Planar Reflections */}
       <group ref={tableVisualRef}>
         <mesh position={[0, -0.45, 0]} receiveShadow castShadow>
           <cylinderGeometry args={[15, 14.8, 0.9, 72]} />
-          <meshStandardMaterial
+          <meshPhysicalMaterial
             map={tableMaps.map}
-            bumpMap={tableMaps.bumpMap}
-            bumpScale={0.025}
+            normalMap={tableMaps.normalMap}
+            normalScale={tableNormalScale}
             roughnessMap={tableMaps.roughnessMap}
-            roughness={0.55}
+            roughness={0.44}
             metalness={0.06}
+            clearcoat={0.72}
+            clearcoatRoughness={0.18}
+            envMapIntensity={1.25}
           />
         </mesh>
+
+        {/* Real-Time Planar Reflections on the Lacquered Walnut Tabletop */}
+        {gfx.planarReflections && (
+          <mesh position={[0, 0.003, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+            <circleGeometry args={[14.65, 72]} />
+            <MeshReflectorMaterial
+              mirror={0.38}
+              blur={[240, 90]}
+              resolution={gfx.reflectionResolution}
+              mixBlur={0.9}
+              mixStrength={0.55}
+              depthScale={0.45}
+              minDepthThreshold={0.4}
+              maxDepthThreshold={1.4}
+              color="#7a4c2d"
+              map={tableMaps.map}
+              normalMap={tableMaps.normalMap}
+              normalScale={tableNormalScale}
+              roughnessMap={tableMaps.roughnessMap}
+              roughness={0.42}
+              metalness={0.12}
+            />
+          </mesh>
+        )}
 
         {/* Beveled Outer Brass & Dark Walnut Rim */}
         <mesh position={[0, -0.45, 0]} rotation={[Math.PI / 2, 0, 0]} receiveShadow castShadow>
           <torusGeometry args={[15.0, 0.48, 24, 72]} />
-          <meshStandardMaterial color="#362013" roughness={0.45} metalness={0.14} />
+          <meshPhysicalMaterial
+            color="#362013"
+            roughness={0.38}
+            metalness={0.14}
+            clearcoat={0.65}
+            clearcoatRoughness={0.2}
+          />
         </mesh>
         <mesh position={[0, -0.02, 0]} rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[14.7, 0.06, 12, 72]} />
-          <meshStandardMaterial color="#b3884d" roughness={0.35} metalness={0.65} />
+          <meshPhysicalMaterial
+            color="#c49555"
+            roughness={0.24}
+            metalness={0.85}
+            clearcoat={0.5}
+            clearcoatRoughness={0.15}
+          />
         </mesh>
 
         {/* Table Pedestal Column & Foot */}
@@ -622,14 +696,26 @@ export function EnvironmentScene({
         <PottedSunflower position={[-9.2, 0, -6.2]} />
         <BrassCoasterSet position={[9.4, 0, 6.1]} />
 
-        {/* Center Subtle Woven Table Mat */}
-        <mesh position={[0, 0.008, 0]} receiveShadow>
-          <cylinderGeometry args={[4.4, 4.45, 0.016, 48]} />
-          <meshStandardMaterial color="#2f2017" roughness={0.94} />
+        {/* Center Subtle Woven Table Mat with Soft Feathered Alpha Map */}
+        <mesh position={[0, 0.009, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <circleGeometry args={[4.55, 64]} />
+          <meshStandardMaterial
+            color="#2b1d14"
+            roughness={0.92}
+            alphaMap={radialAlphaMap}
+            transparent
+            opacity={0.92}
+            depthWrite={false}
+          />
         </mesh>
-        <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[4.22, 4.34, 48]} />
-          <meshStandardMaterial color="#b38a52" roughness={0.6} metalness={0.25} />
+        <mesh position={[0, 0.013, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[4.16, 4.28, 64]} />
+          <meshPhysicalMaterial
+            color="#c69859"
+            roughness={0.35}
+            metalness={0.72}
+            clearcoat={0.4}
+          />
         </mesh>
       </group>
 

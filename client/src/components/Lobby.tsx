@@ -1464,14 +1464,14 @@ export function Lobby({
   };
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-stone-950/65 p-4 backdrop-blur-sm">
-      <div className="jenga-scroll max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-amber-500/25 bg-stone-900/95 shadow-2xl shadow-black/70">
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#100b08]/72 p-4 backdrop-blur-md">
+      <div className="jenga-scroll neu-surface max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-[28px]">
         {/* Header */}
-        <div className="border-b border-stone-800 bg-gradient-to-r from-amber-950/60 via-stone-900 to-stone-900 px-6 py-5">
+        <div className="border-b border-amber-200/[0.06] px-6 py-5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
-                <Sparkles className="h-5 w-5" />
+            <div className="flex items-center gap-3.5">
+              <div className="neu-inset flex h-12 w-12 items-center justify-center rounded-2xl text-amber-300">
+                <Sparkles className="h-5 w-5 drop-shadow-[0_0_8px_rgba(251,191,36,0.45)]" />
               </div>
               <div>
                 <div className="relative flex items-center gap-2">
@@ -1484,13 +1484,13 @@ export function Lobby({
                       setShowCodePrompt((v) => !v);
                       setCodeError(false);
                     }}
-                    className="rounded-md bg-stone-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300/90 transition hover:bg-stone-700"
+                    className="neu-btn rounded-lg px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300/90"
                     title="Version"
                   >
                     v{appVersion}
                   </button>
                   {showCodePrompt && (
-                    <div className="absolute left-0 top-7 z-50 w-56 rounded-xl border border-stone-700 bg-stone-950/95 p-2.5 shadow-2xl backdrop-blur-md">
+                    <div className="neu-surface absolute left-0 top-8 z-50 w-56 rounded-2xl p-3">
                       <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-stone-400">
                         Access Code
                       </div>
@@ -1508,12 +1508,12 @@ export function Lobby({
                             if (e.key === 'Escape') setShowCodePrompt(false);
                           }}
                           placeholder="Enter code..."
-                          className="w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 font-mono text-xs text-stone-100 outline-none focus:border-cyan-400"
+                          className="neu-input w-full rounded-xl px-2.5 py-1.5 font-mono text-xs text-stone-100"
                         />
                         <button
                           type="button"
                           onClick={handleSubmitSecretCode}
-                          className="rounded-lg bg-cyan-500/25 px-2.5 py-1 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500/35"
+                          className="neu-btn-primary rounded-xl px-2.5 py-1.5 text-[11px] font-bold"
                         >
                           Go
                         </button>
@@ -1524,7 +1524,7 @@ export function Lobby({
                     </div>
                   )}
                 </div>
-                <p className="text-xs text-amber-200/70">
+                <p className="text-xs text-amber-200/65">
                   3D Physics Multiplayer Jenga
                 </p>
               </div>
@@ -1535,9 +1535,9 @@ export function Lobby({
                   type="button"
                   onClick={() => onOpenSettings('GENERAL')}
                   title="Settings (Audio, Sensitivity, Replays, Supabase)"
-                  className="flex h-8 items-center gap-1.5 rounded-full border border-amber-500/40 bg-stone-800/90 px-3 text-xs font-semibold text-amber-200 transition hover:border-amber-400/70 hover:bg-stone-800 hover:brightness-110 cursor-pointer"
+                  className="neu-btn flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-amber-200 cursor-pointer"
                 >
-                  <Settings className="h-4 w-4" />
+                  <Settings className="h-4 w-4 text-amber-300" />
                   <span>Settings</span>
                 </button>
               )}
@@ -2067,14 +2067,14 @@ export function Lobby({
               <div className="flex items-center gap-3 pt-1">
                 <button
                   onClick={onLeaveOnlineRoom}
-                  className="rounded-xl border border-stone-700 bg-stone-800/80 px-4 py-2.5 text-sm font-medium text-stone-300 transition hover:bg-stone-800"
+                  className="neu-btn rounded-2xl px-4 py-2.5 text-sm font-medium text-stone-300"
                 >
                   Leave
                 </button>
                 {isHost ? (
                   <button
                     onClick={onStartOnlineGame}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-2.5 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"
+                    className="neu-btn-primary flex flex-1 items-center justify-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-bold"
                   >
                     <Play className="h-4 w-4 fill-current" />
                     {roomState.players.length >= 2
@@ -2082,7 +2082,7 @@ export function Lobby({
                       : 'Start Solo / Waiting Match'}
                   </button>
                 ) : (
-                  <div className="flex-1 rounded-xl border border-stone-800 bg-stone-950/60 px-4 py-2.5 text-center text-sm text-stone-400">
+                  <div className="neu-inset flex-1 rounded-2xl px-4 py-2.5 text-center text-sm text-stone-400">
                     Waiting for host to start...
                   </div>
                 )}
@@ -2091,12 +2091,12 @@ export function Lobby({
           ) : (
             /* Mode Tabs */
             <div className="space-y-5">
-              <div className="grid grid-cols-2 gap-2 rounded-xl bg-stone-950/80 p-1 ring-1 ring-stone-800">
+              <div className="neu-inset grid grid-cols-2 gap-2 rounded-2xl p-1.5">
                 {hasUpdateAvailable && effectiveUpdateInfo ? (
                   <button
                     type="button"
                     onClick={() => void handleStartUpdate()}
-                    className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-stone-950 shadow transition hover:brightness-110 ${
+                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold text-stone-950 shadow transition hover:brightness-110 ${
                       isServerOfflinePendingUpdate ||
                       (isCustomServerMismatch && !isCustomReleaseOnGithub)
                         ? 'bg-gradient-to-r from-amber-400 to-orange-400'
@@ -2125,10 +2125,10 @@ export function Lobby({
                 ) : (
                   <button
                     onClick={() => setTab('ONLINE')}
-                    className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
+                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
                       tab === 'ONLINE'
-                        ? 'bg-amber-500 text-stone-950 shadow'
-                        : 'text-stone-400 hover:text-stone-200'
+                        ? 'neu-btn-primary'
+                        : 'text-stone-400 hover:text-amber-100'
                     }`}
                   >
                     <Users className="h-4 w-4" />
@@ -2140,10 +2140,10 @@ export function Lobby({
                     setTab('LOCAL');
                     void triggerLiveAiOtaCheck();
                   }}
-                  className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition ${
+                  className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
                     tab === 'LOCAL' || hasUpdateAvailable
-                      ? 'bg-amber-500 text-stone-950 shadow'
-                      : 'text-stone-400 hover:text-stone-200'
+                      ? 'neu-btn-primary'
+                      : 'text-stone-400 hover:text-amber-100'
                   }`}
                 >
                   <Gamepad2 className="h-4 w-4" />
@@ -2182,7 +2182,7 @@ export function Lobby({
                         }
                       }}
                       placeholder="Enter your name"
-                      className="w-full rounded-xl border border-stone-700 bg-stone-950/80 px-3.5 py-2.5 text-sm text-stone-100 outline-none transition focus:border-amber-400"
+                      className="neu-input w-full rounded-2xl px-4 py-3 text-sm text-stone-100"
                     />
                   </div>
 
@@ -2190,7 +2190,7 @@ export function Lobby({
                     type="button"
                     disabled={checkingOnlineUpdate}
                     onClick={() => void handleCreateOnlineWithCheck()}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:cursor-wait disabled:opacity-70"
+                    className="neu-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold disabled:cursor-wait disabled:opacity-70"
                   >
                     {checkingOnlineUpdate ? (
                       <>
@@ -2229,13 +2229,13 @@ export function Lobby({
                         }
                       }}
                       placeholder="JNG42X"
-                      className="w-36 rounded-xl border border-stone-700 bg-stone-950/80 px-3.5 py-2.5 text-center font-mono text-sm font-bold uppercase tracking-widest text-amber-200 outline-none transition focus:border-amber-400"
+                      className="neu-input w-36 rounded-2xl px-3.5 py-2.5 text-center font-mono text-sm font-bold uppercase tracking-widest text-amber-200"
                     />
                     <button
                       type="button"
                       onClick={() => void handleJoinOnlineWithCheck()}
                       disabled={checkingOnlineUpdate || joinCode.trim().length < 4}
-                      className="flex-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="neu-btn-active flex-1 rounded-2xl px-4 py-2.5 text-sm font-semibold text-amber-100 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {checkingOnlineUpdate ? 'Checking...' : 'Join Room'}
                     </button>
@@ -2301,13 +2301,13 @@ export function Lobby({
                   )}
 
                   {/* Local Play Style Switcher: Bot Match vs Solo / Pass & Play */}
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-stone-800 bg-stone-950/85 p-1">
+                  <div className="neu-inset grid grid-cols-2 gap-1.5 rounded-2xl p-1.5">
                     <button
                       type="button"
                       onClick={() => setLocalPlayStyle('BOT')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                      className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                         localPlayStyle === 'BOT'
-                          ? 'bg-gradient-to-r from-emerald-400 to-cyan-400 text-stone-950 shadow'
+                          ? 'bg-gradient-to-r from-emerald-400 to-cyan-400 text-stone-950 shadow-md'
                           : 'text-stone-400 hover:text-stone-200'
                       }`}
                     >
@@ -2317,9 +2317,9 @@ export function Lobby({
                     <button
                       type="button"
                       onClick={() => setLocalPlayStyle('PASS_AND_PLAY')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                      className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                         localPlayStyle === 'PASS_AND_PLAY'
-                          ? 'bg-amber-500 text-stone-950 shadow'
+                          ? 'neu-btn-primary'
                           : 'text-stone-400 hover:text-stone-200'
                       }`}
                     >
@@ -2345,7 +2345,7 @@ export function Lobby({
                   />
 
                   {localPlayStyle === 'BOT' ? (
-                    <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3">
+                    <div className="neu-inset space-y-3 rounded-2xl p-3.5">
                       <div>
                         <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-stone-400">
                           Your Name
@@ -2360,7 +2360,7 @@ export function Lobby({
                             setLocalPlayers(updated);
                           }}
                           placeholder="Player 1"
-                          className="w-full rounded-xl border border-stone-700 bg-stone-950/85 px-3 py-2 text-sm text-stone-100 outline-none focus:border-emerald-400"
+                          className="neu-input w-full rounded-xl px-3.5 py-2 text-sm text-stone-100"
                         />
                       </div>
 
@@ -2555,7 +2555,7 @@ export function Lobby({
               )}
 
               {/* Quick Controls Guide */}
-              <div className="rounded-xl border border-stone-800/90 bg-stone-950/55 px-4 py-3 text-xs text-stone-400">
+              <div className="neu-inset rounded-2xl px-4 py-3 text-xs text-stone-400">
                 <span className="font-semibold text-amber-200/90">How to Play:</span> Drag any
                 block below the top layer out along its length, lift it onto a glowing top slot,
                 and hold steady for 3 seconds. Drag empty space to orbit, right-drag or press Q/E
@@ -2583,9 +2583,9 @@ export function Lobby({
           savedModelsList.find((m) => m.id === liveGlobalModelId) ?? null;
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/82 p-4 backdrop-blur-md">
-            <div className="jenga-scroll max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-cyan-400/50 bg-gradient-to-b from-stone-900 via-stone-950 to-stone-950 p-5 text-stone-100 shadow-2xl shadow-cyan-500/20">
-              <div className="flex items-start justify-between gap-3 border-b border-stone-800 pb-3.5">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0907]/82 p-4 backdrop-blur-md">
+            <div className="jenga-scroll neu-surface max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-[28px] p-5 text-stone-100">
+              <div className="flex items-start justify-between gap-3 border-b border-amber-200/[0.06] pb-3.5">
                 <div>
                   <div className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest text-cyan-300">
                     🔐 Classified Access • AI Lab &amp; Distribution

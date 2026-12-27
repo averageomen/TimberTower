@@ -89,7 +89,8 @@ export function JengaBlock({
 }: JengaBlockProps) {
   const maps = useMemo(() => getBlockWoodMaps(block.id % 6), [block.id]);
   const baseTint = useMemo(() => getBlockTintColor(block.id), [block.id]);
-  const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const materialRef = useRef<THREE.MeshPhysicalMaterial | null>(null);
+  const normalScaleVec = useMemo(() => new THREE.Vector2(0.42, 0.42), []);
   const visualGroupRef = useRef<THREE.Group | null>(null);
   const localBodyRef = useRef<RapierRigidBody | null>(null);
   // Freeze initial mount transform so @react-three/rapier's useUpdateRigidBodyOptions never
@@ -433,38 +434,59 @@ export function JengaBlock({
           onPointerDownBlock(block.id, e);
         }}
       >
-        <meshStandardMaterial
+        <meshPhysicalMaterial
           ref={materialRef}
           map={isTungsten ? null : maps.map}
-          bumpMap={isTungsten ? null : maps.bumpMap}
-          bumpScale={0.012}
+          normalMap={isTungsten ? null : maps.normalMap}
+          normalScale={normalScaleVec}
           roughnessMap={isTungsten ? null : maps.roughnessMap}
           roughness={
             isLockedOutByZone
               ? 0.88
               : isIceBlock
-                ? 0.08
+                ? 0.06
                 : isDiddyPartyOiled
-                  ? 0.07
+                  ? 0.05
                   : isTungsten
                     ? 0.14
                     : isHeavy
-                      ? 0.28
+                      ? 0.26
                       : isGlued
-                        ? 0.22
-                        : 0.62
+                        ? 0.2
+                        : 0.56
           }
           metalness={
             isIceBlock
-              ? 0.35
+              ? 0.25
               : isTungsten
                 ? 0.96
                 : isHeavy
-                  ? 0.78
+                  ? 0.82
                   : isDiddyPartyOiled
-                    ? 0.34
-                    : 0.03
+                    ? 0.22
+                    : 0.04
           }
+          clearcoat={
+            isLockedOutByZone
+              ? 0.05
+              : isDiddyPartyOiled || isIceBlock
+                ? 1.0
+                : isGlued || isBouncy || isTungsten
+                  ? 0.72
+                  : 0.36
+          }
+          clearcoatRoughness={
+            isDiddyPartyOiled
+              ? 0.04
+              : isIceBlock
+                ? 0.08
+                : isTungsten || isGlued
+                  ? 0.14
+                  : 0.26
+          }
+          ior={isIceBlock ? 1.31 : isDiddyPartyOiled ? 1.47 : 1.5}
+          reflectivity={isDiddyPartyOiled || isIceBlock ? 0.92 : 0.55}
+          envMapIntensity={isTungsten || isHeavy ? 1.45 : isDiddyPartyOiled || isIceBlock ? 1.35 : 1.1}
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}

@@ -593,16 +593,16 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
       {/* TOP HUD */}
       <div className="fixed top-4 inset-x-4 flex items-start justify-between gap-3 pointer-events-none">
         {/* Left: Exit + Replay Info */}
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex items-center gap-2.5 pointer-events-auto">
           <button
             type="button"
             onClick={onExit}
-            className="px-3.5 py-2 rounded-xl bg-black/70 hover:bg-black/85 border border-white/15 text-amber-100 text-xs font-bold flex items-center gap-1.5 backdrop-blur-md cursor-pointer shadow-lg"
+            className="neu-btn px-3.5 py-2 rounded-2xl text-amber-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 text-amber-300" />
             <span>Exit Replay</span>
           </button>
-          <div className="px-3 py-1.5 rounded-xl bg-black/65 border border-amber-400/30 backdrop-blur-md">
+          <div className="neu-pill px-3.5 py-1.5 rounded-2xl">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
               <span className="text-xs font-bold text-amber-100 max-w-[220px] truncate">
@@ -617,7 +617,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
 
         {/* Center: Whose Turn & Active Target / Ability */}
         <div className="flex flex-col items-center gap-1.5">
-          <div className="px-4 py-2 rounded-2xl bg-black/75 border border-amber-400/35 backdrop-blur-md shadow-xl flex items-center gap-3">
+          <div className="neu-pill px-4 py-2 rounded-2xl flex items-center gap-3">
             <span
               className="w-3 h-3 rounded-full ring-2 ring-white/40"
               style={{ backgroundColor: activeFrame.turnColor }}
@@ -661,7 +661,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
         {/* Right: Standoff Spectator HP Cards (clickable for 1st-Person POV!) */}
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
           {activeFrame.standoff && (
-            <div className="p-2.5 rounded-2xl bg-black/75 border border-rose-400/35 backdrop-blur-md space-y-1.5 min-w-[200px] shadow-xl">
+            <div className="neu-surface p-3 rounded-2xl space-y-1.5 min-w-[200px]">
               <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center justify-between">
                 <span>🔫 Standoff Fighters</span>
                 <span className="text-amber-200/70">Click for POV</span>
@@ -718,7 +718,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
       </div>
 
       {/* BOTTOM THEATER CONTROLS BAR */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(920px,calc(100vw-2rem))] rounded-2xl bg-[#16100c]/90 border border-amber-500/30 backdrop-blur-xl shadow-2xl px-4 py-3 space-y-2.5 text-amber-50">
+      <div className="neu-surface fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(920px,calc(100vw-2rem))] rounded-[26px] px-5 py-3.5 space-y-2.5 text-amber-50">
         {/* Timeline Scrubber with Event Markers */}
         <div className="space-y-1">
           <div className="relative flex items-center">
@@ -764,11 +764,11 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
         {/* Playback & Camera Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Transport buttons */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => seekTo(0)}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-amber-100 cursor-pointer"
+              className="neu-btn p-2 rounded-xl text-amber-100 cursor-pointer"
               title="Restart Replay"
             >
               <RotateCcw className="w-4 h-4" />
@@ -776,7 +776,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
             <button
               type="button"
               onClick={() => seekTo(timeRef.current - 5000)}
-              className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-amber-100 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="neu-btn px-2.5 py-2 rounded-xl text-amber-100 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               title="Rewind 5 seconds"
             >
               <Rewind className="w-4 h-4" />
@@ -790,7 +790,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
                 }
                 setPlaying((p) => !p);
               }}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow"
+              className="neu-btn-primary px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               {playing ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
               <span>{playing ? 'Pause' : 'Play'}</span>
@@ -798,7 +798,7 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
             <button
               type="button"
               onClick={() => seekTo(timeRef.current + 5000)}
-              className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-amber-100 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="neu-btn px-2.5 py-2 rounded-xl text-amber-100 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               title="Fast-forward 5 seconds"
             >
               <span>+5s</span>
@@ -807,15 +807,15 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
           </div>
 
           {/* Speed selector */}
-          <div className="flex items-center gap-1 bg-black/40 p-1 rounded-xl border border-white/10">
+          <div className="neu-inset flex items-center gap-1 p-1 rounded-xl">
             {SPEED_OPTIONS.map((opt) => (
               <button
                 key={opt}
                 type="button"
                 onClick={() => setSpeed(opt)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold cursor-pointer transition-colors ${
+                className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold cursor-pointer transition-all ${
                   speed === opt
-                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                    ? 'neu-btn-active text-amber-100'
                     : 'text-amber-100/55 hover:text-amber-100'
                 }`}
               >
@@ -829,10 +829,10 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
             <button
               type="button"
               onClick={() => setCameraMode('ORBIT')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                 cameraMode === 'ORBIT'
-                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                  : 'bg-white/5 hover:bg-white/10 text-amber-100/75 border-white/10'
+                  ? 'neu-btn-active text-amber-100'
+                  : 'neu-btn text-amber-100/75'
               }`}
             >
               <Camera className="w-3.5 h-3.5" />
@@ -841,10 +841,10 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
             <button
               type="button"
               onClick={() => setCameraMode('FOLLOW')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                 cameraMode === 'FOLLOW'
-                  ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
-                  : 'bg-white/5 hover:bg-white/10 text-amber-100/75 border-white/10'
+                  ? 'neu-btn-active text-sky-200'
+                  : 'neu-btn text-amber-100/75'
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
@@ -859,10 +859,10 @@ export const ReplayViewer: React.FC<ReplayViewerProps> = ({ replay, onExit }) =>
                   key={f.playerId}
                   type="button"
                   onClick={() => setCameraMode(`POV:${f.playerId}`)}
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                     active
-                      ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
-                      : 'bg-white/5 hover:bg-white/10 text-rose-200/80 border-rose-400/25'
+                      ? 'neu-btn-active text-rose-200'
+                      : 'neu-btn text-rose-200/80'
                   }`}
                 >
                   <Crosshair className="w-3.5 h-3.5" />

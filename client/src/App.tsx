@@ -5554,9 +5554,14 @@ export default function App() {
     <div className="relative h-screen w-screen overflow-hidden bg-stone-950">
       {!activeReplay && (
         <Canvas
-          shadows
+          shadows="percentage"
           dpr={[1, 2]}
-          gl={{ stencil: true }}
+          gl={{
+            stencil: true,
+            antialias: true,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.06,
+          }}
           camera={{ position: [11.5, 10.5, 11.5], fov: 44, near: 0.1, far: 320 }}
           onPointerDown={() => soundEngine.unlock()}
         >

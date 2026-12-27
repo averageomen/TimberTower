@@ -31,6 +31,11 @@ import {
   setReplayRecordingEnabled,
 } from '../replay/replayTypes';
 import { APP_VERSION } from '../utils/updater';
+import {
+  getGraphicsQuality,
+  GraphicsQuality,
+  setGraphicsQuality,
+} from '../utils/graphicsSettings';
 
 export type SettingsTab = 'GENERAL' | 'AUDIO' | 'REPLAYS' | 'CONNECTION';
 
@@ -83,6 +88,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [recordReplays, setRecordReplays] = useState<boolean>(() =>
     isReplayRecordingEnabled()
   );
+  const [graphicsQuality, setGraphicsQualityLocal] = useState<GraphicsQuality>(() =>
+    getGraphicsQuality()
+  );
   const [sfxVol, setSfxVol] = useState<number>(() => soundEngine.getSfxVolume());
   const [musicVol, setMusicVol] = useState<number>(() => soundEngine.getMusicVolume());
   const [urlDraft, setUrlDraft] = useState(supabaseConfig.url);
@@ -99,6 +107,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open) {
       setTab(initialTab);
       setRecordReplays(isReplayRecordingEnabled());
+      setGraphicsQualityLocal(getGraphicsQuality());
       setSfxVol(soundEngine.getSfxVolume());
       setMusicVol(soundEngine.getMusicVolume());
       setUrlDraft(supabaseConfig.url);
@@ -187,16 +196,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0907]/78 backdrop-blur-md p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl bg-[#1a130e] border border-amber-500/30 shadow-2xl overflow-hidden text-amber-50">
+      <div className="neu-surface w-full max-w-3xl max-h-[86vh] flex flex-col rounded-[28px] overflow-hidden text-amber-50">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-amber-500/20 bg-gradient-to-r from-[#231912] to-[#1a130e]">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-amber-200/[0.06]">
+          <div className="flex items-center gap-3.5">
+            <div className="neu-inset w-10 h-10 rounded-2xl flex items-center justify-center text-amber-300">
               <Settings className="w-5 h-5" />
             </div>
             <div>
@@ -211,7 +220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-amber-200/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="neu-btn p-2 rounded-xl text-amber-200/80 hover:text-white cursor-pointer"
             aria-label="Close Settings"
           >
             <X className="w-5 h-5" />
@@ -219,49 +228,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex gap-1.5 px-5 pt-3 pb-2 border-b border-white/10 bg-[#16100c] overflow-x-auto">
-          {tabs.map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setTab(t.id);
-                  if (t.id !== 'REPLAYS') setEditMode(false);
-                }}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 shadow-sm'
-                    : 'text-amber-100/60 hover:text-amber-100 hover:bg-white/5 border border-transparent'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+        <div className="px-6 pt-3.5 pb-2">
+          <div className="neu-inset flex gap-1.5 p-1.5 rounded-2xl overflow-x-auto">
+            {tabs.map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id);
+                    if (t.id !== 'REPLAYS') setEditMode(false);
+                  }}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'neu-btn-active text-amber-100'
+                      : 'text-amber-100/60 hover:text-amber-100'
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="jenga-scroll flex-1 overflow-y-auto p-6 pt-3 space-y-4">
           {tab === 'GENERAL' && (
             <>
               {/* Version Info */}
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 flex items-center justify-between">
+              <div className="neu-inset rounded-2xl p-4 flex items-center justify-between">
                 <div>
                   <div className="text-sm font-semibold text-amber-100">Client Version</div>
                   <div className="text-xs text-amber-200/60 mt-0.5">
                     Replays recorded on this version can only be watched on v{APP_VERSION}.
                   </div>
                 </div>
-                <span className="px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 font-mono text-sm font-bold text-amber-300">
+                <span className="neu-btn px-3.5 py-1.5 rounded-xl font-mono text-sm font-bold text-amber-300">
                   v{APP_VERSION}
                 </span>
               </div>
 
               {/* Record Replays Toggle */}
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 flex items-center justify-between gap-4">
+              <div className="neu-inset rounded-2xl p-4 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-amber-100 flex items-center gap-2">
                     <Film className="w-4 h-4 text-amber-400" />
@@ -274,21 +285,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleToggleRecordReplays}
-                  className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
-                    recordReplays ? 'bg-emerald-500' : 'bg-white/15'
+                  className={`relative w-12 h-7 rounded-full transition-all cursor-pointer shrink-0 ${
+                    recordReplays ? 'bg-emerald-500/85 shadow-[inset_2px_2px_6px_rgba(0,0,0,0.45)]' : 'neu-inset'
                   }`}
                   aria-pressed={recordReplays}
                 >
                   <span
-                    className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-amber-50 shadow-md transition-transform ${
                       recordReplays ? 'translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>
               </div>
 
+              {/* Graphics Quality Preset */}
+              <div className="neu-inset rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-amber-100">
+                      Graphics Quality
+                    </div>
+                    <div className="text-xs text-amber-200/60 mt-0.5">
+                      PBR Clearcoat, Normal/Alpha Maps, Planar Reflections, Volumetric Light, GPU Particles, HDR Bloom &amp; Motion Blur.
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'ULTRA', label: 'Ultra (All FX)', desc: 'HDR Bloom + Motion Blur + 512p Reflections' },
+                      { id: 'HIGH', label: 'High', desc: 'HDR Bloom + Reflections (No Motion Blur)' },
+                      { id: 'BALANCED', label: 'Balanced', desc: 'PBR + Volumetric + Particles (Max FPS)' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = graphicsQuality === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setGraphicsQualityLocal(opt.id);
+                          setGraphicsQuality(opt.id);
+                        }}
+                        className={`rounded-2xl p-3 text-left transition cursor-pointer ${
+                          active
+                            ? 'neu-btn-active text-amber-100'
+                            : 'neu-btn text-amber-100/70'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.label}</div>
+                        <div className="text-[10px] opacity-75 mt-0.5 leading-snug">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Standoff Mouse Sensitivity */}
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+              <div className="neu-inset rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-semibold text-amber-100">
                     <Crosshair className="w-4 h-4 text-rose-400" />
@@ -325,7 +381,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'AUDIO' && (
             <div className="space-y-4">
               {/* SFX Volume */}
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+              <div className="neu-inset rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-semibold text-amber-100">
                     {sfxVol <= 0 ? (
@@ -367,7 +423,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Music Volume */}
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+              <div className="neu-inset rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-semibold text-amber-100">
                     {musicVol <= 0 ? (
@@ -424,7 +480,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void refreshReplays()}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-amber-100/80 flex items-center gap-1.5 cursor-pointer"
+                    className="neu-btn px-3 py-1.5 rounded-xl text-xs text-amber-100/85 flex items-center gap-1.5 cursor-pointer"
                     title="Refresh replays"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingReplays ? 'animate-spin' : ''}`} />
@@ -433,10 +489,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setEditMode((v) => !v)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer border transition-all ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
                       editMode
-                        ? 'bg-amber-500 text-stone-950 border-amber-400'
-                        : 'bg-white/10 hover:bg-white/15 text-amber-100 border-white/15'
+                        ? 'neu-btn-primary'
+                        : 'neu-btn text-amber-100'
                     }`}
                   >
                     {editMode ? <Check className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
@@ -475,10 +531,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     return (
                       <div
                         key={rep.id}
-                        className={`rounded-xl border p-3.5 transition-all ${
-                          compatible
-                            ? 'bg-white/[0.035] border-white/12 hover:border-amber-400/35'
-                            : 'bg-white/[0.015] border-white/8 opacity-75'
+                        className={`neu-inset rounded-2xl p-3.5 transition-all ${
+                          compatible ? '' : 'opacity-70'
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -604,8 +658,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                                 className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
                                   compatible && !inActiveMatch && onWatchReplay
-                                    ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-950 shadow-md cursor-pointer'
-                                    : 'bg-white/5 text-amber-100/30 border border-white/10 cursor-not-allowed'
+                                    ? 'neu-btn-primary cursor-pointer'
+                                    : 'neu-inset text-amber-100/30 cursor-not-allowed'
                                 }`}
                               >
                                 <Play className="w-3.5 h-3.5 fill-current" />
@@ -624,7 +678,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'CONNECTION' && (
             <div className="space-y-4">
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+              <div className="neu-inset rounded-2xl p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
                   <div className="text-sm font-semibold text-amber-100">
                     Supabase Server Configuration
@@ -649,7 +703,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={urlDraft}
                     onChange={(e) => setUrlDraft(e.target.value)}
                     placeholder="https://xxxx.supabase.co"
-                    className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs font-mono text-amber-50 focus:outline-none focus:border-amber-400"
+                    className="neu-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono text-amber-50"
                   />
                 </div>
 
@@ -662,7 +716,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={keyDraft}
                     onChange={(e) => setKeyDraft(e.target.value)}
                     placeholder="eyJ..."
-                    className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs font-mono text-amber-50 focus:outline-none focus:border-amber-400"
+                    className="neu-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono text-amber-50"
                   />
                 </div>
 
@@ -674,14 +728,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={handleSaveSupabase}
-                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-bold cursor-pointer"
+                    className="neu-btn-primary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
                   >
                     Save Connection
                   </button>
                   <button
                     type="button"
                     onClick={handleResetSupabase}
-                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-amber-100/80 text-xs font-semibold cursor-pointer"
+                    className="neu-btn px-3.5 py-2 rounded-xl text-amber-100/85 text-xs font-semibold cursor-pointer"
                   >
                     Reset to Default
                   </button>

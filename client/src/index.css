@@ -197,3 +197,169 @@ body,
 .animate-ability-notice {
   animation: ability-notice-in 3.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
+
+/* ============================================================================
+   Timber Stack — Warm Dark-Wood Neumorphism UI System
+   Soft extruded convex surfaces, recessed concave wells, warm top-left
+   rim highlights, deep ambient bottom-right shadows, tactile press states.
+   ============================================================================ */
+:root {
+  --neu-bg: #1e1713;
+  --neu-bg-elevated: #251d17;
+  --neu-bg-recessed: #15100d;
+  --neu-light: rgba(255, 224, 186, 0.085);
+  --neu-light-strong: rgba(255, 226, 188, 0.14);
+  --neu-dark: rgba(6, 3, 1, 0.78);
+  --neu-dark-soft: rgba(6, 3, 1, 0.52);
+  --neu-rim: rgba(255, 214, 165, 0.09);
+}
+
+@layer components {
+  /* Main floating card / modal shell */
+  .neu-surface {
+    background: linear-gradient(145deg, rgba(38, 29, 23, 0.94), rgba(26, 20, 16, 0.96));
+    border: 1px solid var(--neu-rim);
+    box-shadow:
+      10px 10px 24px var(--neu-dark),
+      -6px -6px 16px var(--neu-light),
+      inset 1px 1px 0px rgba(255, 228, 196, 0.07);
+    backdrop-filter: blur(18px);
+  }
+
+  /* Compact floating HUD pill */
+  .neu-pill {
+    background: linear-gradient(145deg, rgba(38, 29, 23, 0.9), rgba(25, 19, 15, 0.94));
+    border: 1px solid rgba(255, 218, 175, 0.09);
+    box-shadow:
+      6px 6px 14px rgba(5, 3, 1, 0.72),
+      -4px -4px 10px rgba(255, 224, 186, 0.065),
+      inset 1px 1px 0px rgba(255, 230, 200, 0.06);
+    backdrop-filter: blur(14px);
+  }
+
+  /* Soft recessed concave well (for tab tracks, cards, stat wells) */
+  .neu-inset {
+    background: linear-gradient(145deg, #16110e, #1f1814);
+    border: 1px solid rgba(255, 215, 170, 0.05);
+    box-shadow:
+      inset 5px 5px 11px rgba(6, 3, 1, 0.75),
+      inset -4px -4px 9px rgba(255, 224, 186, 0.055);
+  }
+
+  /* Tactile extruded button (depresses smoothly on active) */
+  .neu-btn {
+    background: linear-gradient(145deg, #2a211b, #1d1612);
+    border: 1px solid rgba(255, 220, 180, 0.09);
+    box-shadow:
+      5px 5px 11px var(--neu-dark),
+      -4px -4px 9px var(--neu-light),
+      inset 1px 1px 0px rgba(255, 232, 204, 0.07);
+    transition: box-shadow 140ms ease, transform 120ms ease, border-color 140ms ease, filter 140ms ease;
+  }
+
+  .neu-btn:hover:not(:disabled) {
+    border-color: rgba(251, 191, 36, 0.32);
+    filter: brightness(1.07);
+  }
+
+  .neu-btn:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow:
+      inset 4px 4px 9px var(--neu-dark),
+      inset -3px -3px 7px var(--neu-light);
+  }
+
+  /* Active/selected extruded warm-amber button */
+  .neu-btn-active {
+    background: linear-gradient(145deg, rgba(245, 158, 11, 0.28), rgba(180, 83, 9, 0.24));
+    border: 1px solid rgba(251, 191, 36, 0.48);
+    box-shadow:
+      4px 4px 10px rgba(6, 3, 1, 0.7),
+      -3px -3px 8px rgba(255, 214, 150, 0.09),
+      inset 1px 1px 0px rgba(254, 240, 138, 0.18);
+  }
+
+  /* Primary warm golden CTA */
+  .neu-btn-primary {
+    background: linear-gradient(145deg, #fbbf24, #d97706);
+    border: 1px solid rgba(254, 243, 199, 0.45);
+    color: #1c130d;
+    box-shadow:
+      6px 6px 16px rgba(6, 3, 1, 0.75),
+      -4px -4px 12px rgba(251, 191, 36, 0.16),
+      inset 1px 1px 1px rgba(255, 251, 235, 0.45);
+    transition: box-shadow 140ms ease, transform 120ms ease, filter 140ms ease;
+  }
+
+  .neu-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .neu-btn-primary:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow:
+      inset 4px 4px 10px rgba(120, 53, 15, 0.55),
+      inset -3px -3px 8px rgba(254, 243, 199, 0.28);
+  }
+
+  /* Recessed neumorphic text input */
+  .neu-input {
+    background: #16110e;
+    border: 1px solid rgba(255, 218, 175, 0.08);
+    box-shadow:
+      inset 4px 4px 9px rgba(5, 3, 1, 0.8),
+      inset -3px -3px 7px rgba(255, 224, 186, 0.05);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .neu-input:focus {
+    outline: none;
+    border-color: rgba(251, 191, 36, 0.5);
+    box-shadow:
+      inset 4px 4px 9px rgba(5, 3, 1, 0.8),
+      0 0 0 2px rgba(251, 191, 36, 0.15);
+  }
+}
+
+/* Global Neumorphic Range Sliders */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 9999px;
+  background: #140f0c;
+  box-shadow:
+    inset 3px 3px 6px rgba(4, 2, 1, 0.85),
+    inset -2px -2px 5px rgba(255, 224, 186, 0.06);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #fcd34d, #d97706);
+  border: 1px solid rgba(255, 251, 235, 0.55);
+  box-shadow:
+    3px 3px 7px rgba(5, 3, 1, 0.8),
+    -2px -2px 5px rgba(255, 224, 186, 0.18);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+input[type='range']::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #fcd34d, #d97706);
+  border: 1px solid rgba(255, 251, 235, 0.55);
+  box-shadow:
+    3px 3px 7px rgba(5, 3, 1, 0.8),
+    -2px -2px 5px rgba(255, 224, 186, 0.18);
+  cursor: pointer;
+}

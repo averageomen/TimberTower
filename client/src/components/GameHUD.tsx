@@ -540,14 +540,14 @@ export function GameHUD({
               return (
                 <div
                   key={player.id}
-                  className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs backdrop-blur-md transition ${
+                  className={`flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs transition ${
                     player.eliminated
-                      ? 'border-red-900/60 bg-red-950/40 text-stone-500 opacity-70'
+                      ? 'neu-inset text-stone-500 opacity-65'
                       : isGroupEffort && gePs?.completedRound
-                        ? 'border-emerald-500/60 bg-emerald-950/65 text-emerald-100'
+                        ? 'neu-pill border-emerald-500/50 text-emerald-100'
                         : isTurn || isLocalFocused
-                          ? 'border-amber-400/80 bg-amber-950/80 text-amber-100 shadow-lg shadow-amber-500/15'
-                          : 'border-stone-700/70 bg-stone-900/75 text-stone-300'
+                          ? 'neu-btn-active text-amber-100'
+                          : 'neu-pill text-stone-300'
                   }`}
                 >
                   <span
@@ -632,7 +632,7 @@ export function GameHUD({
 
         {/* Center: Turn Banner & Timer */}
         {roomState.status !== 'GAME_OVER' ? (
-          <div className="pointer-events-auto justify-self-center flex min-w-[260px] max-w-sm flex-col items-center rounded-2xl border border-stone-700/80 bg-stone-900/85 px-4 py-2.5 shadow-xl backdrop-blur-md">
+          <div className="pointer-events-auto justify-self-center neu-pill flex min-w-[260px] max-w-sm flex-col items-center rounded-[24px] px-4 py-2.5">
             <div className="flex w-full items-center justify-between gap-4 text-xs font-semibold">
               <span className={isMyTurn ? 'text-amber-300' : 'text-emerald-300'}>
                 {roomState.status === 'SETTLING'
@@ -663,7 +663,7 @@ export function GameHUD({
               </span>
             </div>
 
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-stone-800">
+            <div className="neu-inset mt-2 h-2 w-full overflow-hidden rounded-full p-[1px]">
               <div
                 className={`h-full rounded-full transition-all duration-150 ${
                   turnRemainingSec <= 8
@@ -978,10 +978,10 @@ export function GameHUD({
             <button
               type="button"
               onClick={() => setSensOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium backdrop-blur-md transition ${
+              className={`flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium transition ${
                 sensOpen
-                  ? 'border-amber-400/75 bg-amber-950/85 text-amber-100'
-                  : 'border-stone-700/80 bg-stone-900/85 text-stone-200 hover:bg-stone-800'
+                  ? 'neu-btn-active text-amber-100'
+                  : 'neu-btn text-stone-200'
               }`}
               title="Standoff Mouse Sensitivity"
             >
@@ -989,10 +989,10 @@ export function GameHUD({
               <span className="hidden lg:inline font-mono">{standoffSensitivity.toFixed(2)}×</span>
             </button>
             {sensOpen && (
-              <div className="absolute right-0 top-12 z-30 w-64 rounded-2xl border border-amber-400/45 bg-stone-950/95 p-3.5 shadow-2xl backdrop-blur-md">
+              <div className="neu-surface absolute right-0 top-12 z-30 w-64 rounded-2xl p-3.5">
                 <div className="flex items-center justify-between text-xs font-bold text-amber-100">
                   <span>🔫 Standoff Sensitivity</span>
-                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
+                  <span className="neu-inset rounded-lg px-2 py-0.5 font-mono text-[11px] text-amber-200">
                     {standoffSensitivity.toFixed(2)}×
                   </span>
                 </div>
@@ -1003,14 +1003,14 @@ export function GameHUD({
                   step={0.05}
                   value={standoffSensitivity}
                   onChange={(e) => onChangeStandoffSensitivity(Number(e.target.value))}
-                  className="mt-2.5 h-1.5 w-full cursor-pointer accent-amber-400"
+                  className="mt-2.5 w-full cursor-pointer"
                 />
                 <div className="mt-1.5 flex items-center justify-between text-[10px] text-stone-400">
                   <span>0.2× Slow</span>
                   <button
                     type="button"
                     onClick={() => onChangeStandoffSensitivity(1.0)}
-                    className="rounded border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-semibold text-stone-300 hover:border-amber-400/50 hover:text-amber-200"
+                    className="neu-btn rounded-lg px-2 py-0.5 font-semibold text-stone-200"
                   >
                     Reset 1.0×
                   </button>
@@ -1022,7 +1022,7 @@ export function GameHUD({
 
           <button
             onClick={onResetCamera}
-            className="flex items-center gap-1.5 rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-2 text-xs font-medium text-stone-200 backdrop-blur-md transition hover:bg-stone-800"
+            className="neu-btn flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium text-stone-200"
             title="Reset Camera"
           >
             <Camera className="h-4 w-4 text-amber-300" />
@@ -1032,7 +1032,7 @@ export function GameHUD({
           {onOpenSettings && (
             <button
               onClick={onOpenSettings}
-              className="rounded-xl border border-stone-700/80 bg-stone-900/85 p-2 text-stone-200 backdrop-blur-md transition hover:bg-stone-800 hover:text-amber-200 cursor-pointer"
+              className="neu-btn rounded-2xl p-2 text-stone-200 hover:text-amber-200 cursor-pointer"
               title="Settings (Audio, Sensitivity, Replays)"
             >
               <Settings className="h-4 w-4 text-amber-300" />
@@ -1041,7 +1041,7 @@ export function GameHUD({
 
           <button
             onClick={onToggleMute}
-            className="rounded-xl border border-stone-700/80 bg-stone-900/85 p-2 text-stone-200 backdrop-blur-md transition hover:bg-stone-800"
+            className="neu-btn rounded-2xl p-2 text-stone-200"
             title={muted ? 'Unmute Sound' : 'Mute Sound'}
           >
             {muted ? (
@@ -1053,7 +1053,7 @@ export function GameHUD({
 
           <button
             onClick={onExitToLobby}
-            className="flex items-center gap-1.5 rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-2 text-xs font-medium text-stone-300 backdrop-blur-md transition hover:border-red-500/40 hover:text-red-200"
+            className="neu-btn flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium text-stone-300 hover:text-rose-200"
             title="Leave Match"
           >
             <LogOut className="h-4 w-4" />
@@ -1751,15 +1751,15 @@ export function GameHUD({
         {/* Chat Drawer */}
         <div className="pointer-events-auto flex flex-col items-end justify-self-end">
           {chatOpen ? (
-            <div className="w-72 overflow-hidden rounded-2xl border border-stone-700/80 bg-stone-900/85 shadow-xl backdrop-blur-md sm:w-80">
-              <div className="flex items-center justify-between border-b border-stone-800 px-3 py-2">
+            <div className="neu-surface w-72 overflow-hidden rounded-[22px] sm:w-80">
+              <div className="flex items-center justify-between border-b border-amber-200/[0.06] px-3.5 py-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-300">
                   <MessageSquare className="h-3.5 w-3.5 text-amber-400" />
                   Table Chat
                 </div>
                 <button
                   onClick={() => setChatOpen(false)}
-                  className="rounded px-1.5 py-0.5 text-[11px] text-stone-400 hover:bg-stone-800 hover:text-stone-200"
+                  className="neu-btn rounded-lg px-2 py-0.5 text-[11px] text-stone-300"
                 >
                   Hide
                 </button>
@@ -1804,7 +1804,7 @@ export function GameHUD({
 
               <form
                 onSubmit={handleSubmitChat}
-                className="flex items-center gap-1.5 border-t border-stone-800 p-2"
+                className="flex items-center gap-2 border-t border-amber-200/[0.06] p-2.5"
               >
                 <input
                   type="text"
@@ -1812,11 +1812,11 @@ export function GameHUD({
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder="Message table..."
-                  className="flex-1 rounded-lg bg-stone-950/90 px-2.5 py-1.5 text-xs text-stone-100 outline-none ring-1 ring-stone-800 focus:ring-amber-400"
+                  className="neu-input flex-1 rounded-xl px-3 py-1.5 text-xs text-stone-100"
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-amber-500 p-1.5 text-stone-950 transition hover:bg-amber-400"
+                  className="neu-btn-primary rounded-xl p-2"
                   title="Send message"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -1826,7 +1826,7 @@ export function GameHUD({
           ) : (
             <button
               onClick={() => setChatOpen(true)}
-              className="flex items-center gap-1.5 rounded-xl border border-stone-700/80 bg-stone-900/85 px-3 py-2 text-xs font-semibold text-stone-200 shadow-lg backdrop-blur-md hover:bg-stone-800"
+              className="neu-btn flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-semibold text-stone-200"
             >
               <MessageSquare className="h-3.5 w-3.5 text-amber-400" />
               Chat ({chatMessages.length})
@@ -1847,10 +1847,10 @@ export function GameHUD({
 
       {/* Game Over / Rematch Modal */}
       {roomState.status === 'GAME_OVER' && (
-        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-stone-950/65 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-amber-500/35 bg-stone-900/95 p-6 text-center shadow-2xl">
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40">
-              <Trophy className="h-7 w-7" />
+        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#0e0a07]/72 p-4 backdrop-blur-md">
+          <div className="neu-surface w-full max-w-md rounded-[28px] p-6 text-center">
+            <div className="neu-inset mx-auto mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl text-amber-300">
+              <Trophy className="h-7 w-7 drop-shadow-[0_0_10px_rgba(251,191,36,0.4)]" />
             </div>
 
             {isGroupEffort && groupEffort ? (
