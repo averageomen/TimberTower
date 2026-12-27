@@ -19,9 +19,17 @@ import {
   SmiteEffectState,
   Vec3,
 } from '../types';
-import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
+import {
+  getBlockTintColor,
+  getBlockWoodMaps,
+  getHologramGridAlphaMap,
+  getOrganicSplatAlphaMap,
+} from '../utils/woodTexture';
+import { GpuAbilityParticles, VolumetricAbilityShaft } from './GraphicsEffects3D';
 
 export function ShimWedgeMesh({ wedge }: { wedge: ShimWedgeState }) {
+  const woodMaps = useMemo(() => getBlockWoodMaps(2), []);
+  const normalScaleVec = useMemo(() => new THREE.Vector2(0.65, 0.65), []);
   const wedgeGeo = useMemo(() => {
     const shape = new THREE.Shape();
     shape.moveTo(-0.48, -0.09);
@@ -57,12 +65,19 @@ export function ShimWedgeMesh({ wedge }: { wedge: ShimWedgeState }) {
     >
       <CuboidCollider args={[0.42, 0.085, 0.3]} friction={1.35} restitution={0.02} />
       <mesh geometry={wedgeGeo} castShadow receiveShadow>
-        <meshStandardMaterial
-          color="#f59e0b"
-          emissive="#b45309"
-          emissiveIntensity={0.22}
-          roughness={0.52}
-          metalness={0.05}
+        <meshPhysicalMaterial
+          map={woodMaps.map}
+          normalMap={woodMaps.normalMap}
+          normalScale={normalScaleVec}
+          roughnessMap={woodMaps.roughnessMap}
+          color="#fbbf24"
+          emissive="#d97706"
+          emissiveIntensity={0.38}
+          roughness={0.32}
+          metalness={0.08}
+          clearcoat={0.85}
+          clearcoatRoughness={0.14}
+          envMapIntensity={1.35}
         />
       </mesh>
     </RigidBody>
@@ -227,20 +242,24 @@ export function PlumpPigeonMesh({
       <CuboidCollider args={[0.36, 0.34, 0.45]} position={[0, 0.34, 0]} friction={0.85} />
       <group ref={visualGroupRef}>
         {/* Plump Grey Torso */}
-        <mesh position={[0, 0.42, 0]} scale={[1.05, 0.92, 1.25]} castShadow>
+        <mesh position={[0, 0.42, 0]} scale={[1.05, 0.92, 1.25]} castShadow receiveShadow>
           <sphereGeometry args={[0.42, 20, 16]} />
-          <meshStandardMaterial color="#94a3b8" roughness={0.78} />
+          <meshPhysicalMaterial color="#94a3b8" roughness={0.62} clearcoat={0.28} sheen={0.65} sheenColor="#cbd5e1" />
         </mesh>
 
         {/* Iridescent Green Neck Collar */}
         <mesh position={[0, 0.68, 0.25]} rotation={[0.25, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.2, 0.28, 0.24, 16]} />
-          <meshStandardMaterial
+          <cylinderGeometry args={[0.2, 0.28, 0.24, 18]} />
+          <meshPhysicalMaterial
             color="#10b981"
             emissive="#047857"
-            emissiveIntensity={0.25}
-            metalness={0.45}
-            roughness={0.35}
+            emissiveIntensity={0.35}
+            metalness={0.62}
+            roughness={0.22}
+            clearcoat={1.0}
+            clearcoatRoughness={0.08}
+            iridescence={0.85}
+            envMapIntensity={1.65}
           />
         </mesh>
 
@@ -248,12 +267,12 @@ export function PlumpPigeonMesh({
         <group ref={headGroupRef} position={[0, 0.86, 0.42]}>
           <mesh castShadow>
             <sphereGeometry args={[0.22, 16, 14]} />
-            <meshStandardMaterial color="#cbd5e1" roughness={0.7} />
+            <meshPhysicalMaterial color="#cbd5e1" roughness={0.58} clearcoat={0.25} sheen={0.5} />
           </mesh>
           {/* Orange Beak */}
           <mesh position={[0, -0.02, 0.24]} rotation={[Math.PI / 2, 0, 0]} castShadow>
             <coneGeometry args={[0.07, 0.22, 10]} />
-            <meshStandardMaterial color="#f97316" roughness={0.5} />
+            <meshPhysicalMaterial color="#f97316" roughness={0.28} clearcoat={0.8} />
           </mesh>
           {/* Eyes */}
           <mesh position={[0.16, 0.04, 0.1]}>
@@ -484,38 +503,48 @@ export function BabyOilEffect3D({
         <group ref={bottleBodyRef}>
           {/* Main oil bottle body */}
           <mesh position={[0, 0, 0]} scale={[1.15, 1, 0.68]} castShadow raycast={() => null}>
-            <cylinderGeometry args={[0.42, 0.46, 1.45, 22]} />
-            <meshStandardMaterial
+            <cylinderGeometry args={[0.42, 0.46, 1.45, 24]} />
+            <meshPhysicalMaterial
               color={isDiddyParty ? '#d8b4fe' : '#fffbeb'}
               emissive={isDiddyParty ? '#9333ea' : '#fef08a'}
-              emissiveIntensity={isDiddyParty ? 0.52 : 0.22}
-              roughness={0.08}
-              metalness={isDiddyParty ? 0.35 : 0.12}
+              emissiveIntensity={isDiddyParty ? 0.68 : 0.26}
+              roughness={0.04}
+              metalness={isDiddyParty ? 0.28 : 0.08}
+              clearcoat={1.0}
+              clearcoatRoughness={0.03}
+              ior={1.48}
+              reflectivity={1.0}
+              envMapIntensity={1.8}
               transparent
-              opacity={0.92}
+              opacity={0.9}
             />
           </mesh>
           {/* Rounded shoulders */}
           <mesh position={[0, 0.72, 0]} scale={[1.15, 0.55, 0.68]} raycast={() => null}>
-            <sphereGeometry args={[0.42, 18, 12]} />
-            <meshStandardMaterial
+            <sphereGeometry args={[0.42, 20, 14]} />
+            <meshPhysicalMaterial
               color={isDiddyParty ? '#d8b4fe' : '#fffbeb'}
               emissive={isDiddyParty ? '#7e22ce' : '#000000'}
-              emissiveIntensity={isDiddyParty ? 0.35 : 0}
-              roughness={0.08}
-              metalness={isDiddyParty ? 0.35 : 0.12}
+              emissiveIntensity={isDiddyParty ? 0.42 : 0}
+              roughness={0.04}
+              metalness={isDiddyParty ? 0.28 : 0.08}
+              clearcoat={1.0}
+              clearcoatRoughness={0.03}
+              ior={1.48}
+              envMapIntensity={1.8}
               transparent
-              opacity={0.92}
+              opacity={0.9}
             />
           </mesh>
           {/* Label band */}
           <mesh position={[0, -0.04, 0]} scale={[1.18, 1, 0.71]} raycast={() => null}>
-            <cylinderGeometry args={[0.425, 0.445, 0.72, 22]} />
-            <meshStandardMaterial
+            <cylinderGeometry args={[0.425, 0.445, 0.72, 24]} />
+            <meshPhysicalMaterial
               color={isDiddyParty ? '#c026d3' : '#f472b6'}
               emissive={isDiddyParty ? '#a855f7' : '#db2777'}
-              emissiveIntensity={isDiddyParty ? 0.65 : 0.25}
-              roughness={0.3}
+              emissiveIntensity={isDiddyParty ? 0.95 : 0.32}
+              roughness={0.18}
+              clearcoat={0.85}
             />
           </mesh>
           {/* Bottle neck */}
@@ -573,18 +602,19 @@ export function BabyOilEffect3D({
         ))}
       </group>
 
-      {/* Diddy Party (SUPER) full-tower purple oil aura rings, oil rain & shimmer */}
+      {/* Diddy Party (SUPER) full-tower HDR neon rings, volumetric shimmer & GPU rain */}
       {isDiddyParty && (
         <>
           <group ref={partyRingsRef}>
             {[0, 1, 2].map((idx) => (
               <mesh key={idx} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
-                <torusGeometry args={[2.75, 0.045, 10, 40]} />
+                <torusGeometry args={[2.75, 0.05, 12, 48]} />
                 <meshBasicMaterial
-                  color={idx === 1 ? '#fde047' : '#e879f9'}
+                  color={idx === 1 ? [2.4, 2.0, 0.4] : [2.2, 0.65, 2.5]}
                   transparent
-                  opacity={0.48}
+                  opacity={0.72}
                   depthWrite={false}
+                  toneMapped={false}
                 />
               </mesh>
             ))}
@@ -592,26 +622,31 @@ export function BabyOilEffect3D({
           <group ref={partyRainRef}>
             {partyRainSeeds.map((_, idx) => (
               <mesh key={idx} raycast={() => null}>
-                <sphereGeometry args={[1, 8, 8]} />
-                <meshStandardMaterial
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshPhysicalMaterial
                   color={idx % 3 === 0 ? '#fde047' : '#e879f9'}
                   emissive={idx % 3 === 0 ? '#eab308' : '#a855f7'}
-                  emissiveIntensity={0.65}
-                  roughness={0.05}
-                  metalness={0.35}
+                  emissiveIntensity={1.25}
+                  roughness={0.03}
+                  metalness={0.32}
+                  clearcoat={1.0}
                   transparent
-                  opacity={0.8}
+                  opacity={0.86}
                 />
               </mesh>
             ))}
           </group>
-          <Sparkles
-            count={46}
-            scale={[5.6, Math.max(5, towerTopY + 1.2), 5.6]}
-            position={[0, Math.max(2.5, towerTopY * 0.5), 0]}
-            size={3.0}
-            speed={0.85}
-            color="#e879f9"
+          <GpuAbilityParticles
+            count={84}
+            bounds={[5.8, Math.max(6, towerTopY + 1.5), 5.8]}
+            position={[0, Math.max(2.8, towerTopY * 0.5), 0]}
+            colorA="#f0abfc"
+            colorB="#fde047"
+            speed={1.15}
+            size={24}
+            hdrBoost={2.1}
+            mode="RAIN"
+            seedOffset={puddle.id + 17}
           />
         </>
       )}
@@ -652,51 +687,64 @@ export function RaptureBeam3D({
 
   return (
     <group position={[rapture.originPos[0], 0, rapture.originPos[2]]}>
-      {/* Wide golden heavenly light cone */}
-      <mesh ref={outerRef} position={[0, beamHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[1.35, 2.55, beamHeight, 24, 1, true]} />
-        <meshBasicMaterial
-          color="#fef08a"
-          transparent
-          opacity={0.22}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
+      {/* True GLSL Volumetric Heavenly Light Shaft */}
+      <VolumetricAbilityShaft
+        topRadius={1.35}
+        bottomRadius={2.65}
+        height={beamHeight}
+        position={[0, beamHeight / 2, 0]}
+        color="#fef08a"
+        intensity={0.42}
+        hdrBoost={2.1}
+        streakCount={12}
+        speed={0.9}
+      />
       {/* Bright radiant white-gold core */}
       <mesh ref={innerRef} position={[0, beamHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[0.55, 1.15, beamHeight, 20, 1, true]} />
+        <cylinderGeometry args={[0.48, 1.05, beamHeight, 22, 1, true]} />
         <meshBasicMaterial
-          color="#fffbeb"
+          color={[2.4, 2.25, 1.65]}
           transparent
-          opacity={0.34}
+          opacity={0.32}
           side={THREE.DoubleSide}
           depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
         />
       </mesh>
-      {/* Radiant overhead halo ring */}
+      {/* Radiant HDR blooming overhead halo ring */}
       <mesh
         ref={haloRef}
         position={[0, rapture.targetHoldPos[1] + 1.05, 0]}
         rotation={[Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[1.65, 0.09, 12, 36]} />
-        <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+        <torusGeometry args={[1.65, 0.095, 14, 42]} />
+        <meshBasicMaterial
+          color={[2.8, 2.35, 0.75]}
+          transparent
+          opacity={0.92}
+          depthWrite={false}
+          toneMapped={false}
+        />
       </mesh>
       <pointLight
         position={[0, rapture.targetHoldPos[1] + 1.2, 0]}
         color="#fef08a"
-        intensity={26}
-        distance={16}
+        intensity={32}
+        distance={18}
       />
-      <Sparkles
-        count={36}
-        scale={[3.2, Math.max(12, towerTopY + 4), 3.2]}
+      <GpuAbilityParticles
+        count={68}
+        bounds={[3.6, Math.max(12, towerTopY + 5), 3.6]}
         position={[0, towerTopY * 0.6 + 2, 0]}
-        size={3.4}
-        speed={1.25}
-        color="#fef08a"
+        colorA="#fffbeb"
+        colorB="#facc15"
+        speed={1.45}
+        size={26}
+        hdrBoost={2.25}
+        mode="RISE"
+        seedOffset={71}
       />
     </group>
   );
@@ -758,61 +806,69 @@ export function DivineAscension3D({
 
   return (
     <group ref={groupRef} position={ascension.position}>
-      {/* Soft heavenly shaft around ascending block */}
-      <mesh position={[0, 5.5, 0]} raycast={() => null}>
-        <cylinderGeometry args={[isSuper ? 1.15 : 0.9, isSuper ? 2.1 : 1.75, 14, 18, 1, true]} />
-        <meshBasicMaterial
-          ref={beamMatRef}
-          color={isSuper ? '#c084fc' : '#fef08a'}
-          transparent
-          opacity={isSuper ? 0.34 : 0.26}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
-      {/* Glowing Halo above the ascending block */}
+      {/* True GLSL Volumetric Heavenly Shaft around ascending block */}
+      <VolumetricAbilityShaft
+        topRadius={isSuper ? 1.15 : 0.9}
+        bottomRadius={isSuper ? 2.15 : 1.75}
+        height={14}
+        position={[0, 5.5, 0]}
+        color={isSuper ? '#c084fc' : '#fef08a'}
+        intensity={isSuper ? 0.42 : 0.34}
+        hdrBoost={2.0}
+        streakCount={10}
+        speed={1.1}
+      />
+      {/* Glowing HDR Halo above the ascending block */}
       <mesh position={[0, 0.82, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
-        <torusGeometry args={[1.05, 0.085, 12, 32]} />
+        <torusGeometry args={[1.05, 0.088, 12, 36]} />
         <meshBasicMaterial
           ref={haloMatRef}
-          color={isSuper ? '#e879f9' : '#fde047'}
+          color={isSuper ? [2.5, 0.85, 2.8] : [2.8, 2.35, 0.7]}
           transparent
           opacity={1}
           depthWrite={false}
+          toneMapped={false}
         />
       </mesh>
       {isSuper && (
         <mesh position={[0, 1.12, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
-          <torusGeometry args={[1.45, 0.06, 12, 36]} />
+          <torusGeometry args={[1.45, 0.065, 12, 40]} />
           <meshBasicMaterial
             ref={outerHaloMatRef}
-            color="#fde047"
+            color={[2.7, 2.25, 0.65]}
             transparent
-            opacity={0.85}
+            opacity={0.88}
             depthWrite={false}
+            toneMapped={false}
           />
         </mesh>
       )}
-      {/* Ascending translucent block */}
+      {/* Ascending glossy clearcoat translucent block */}
       <group quaternion={ascension.quaternion}>
-        <RoundedBox args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]} radius={0.04} smoothness={2} raycast={() => null}>
-          <meshStandardMaterial
+        <RoundedBox args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]} radius={0.04} smoothness={3} raycast={() => null}>
+          <meshPhysicalMaterial
             ref={blockMatRef}
             color={isSuper ? '#f3e8ff' : '#fef9c3'}
             emissive={isSuper ? '#a855f7' : '#facc15'}
-            emissiveIntensity={isSuper ? 1.1 : 0.85}
+            emissiveIntensity={isSuper ? 1.45 : 1.1}
             transparent
             opacity={0.92}
-            roughness={0.2}
+            roughness={0.12}
+            clearcoat={1.0}
+            clearcoatRoughness={0.08}
           />
         </RoundedBox>
       </group>
-      <Sparkles
-        count={isSuper ? 34 : 22}
-        scale={[3.6, 2.6, 3.6]}
-        size={isSuper ? 3.8 : 3.2}
-        speed={0.9}
-        color={isSuper ? '#e879f9' : '#fef08a'}
+      <GpuAbilityParticles
+        count={isSuper ? 56 : 36}
+        bounds={[3.8, 2.8, 3.8]}
+        colorA={isSuper ? '#f0abfc' : '#fffbeb'}
+        colorB={isSuper ? '#fde047' : '#facc15'}
+        speed={1.25}
+        size={24}
+        hdrBoost={2.1}
+        mode="RISE"
+        seedOffset={ascension.id + 13}
       />
     </group>
   );
@@ -852,28 +908,44 @@ export function DivineProtectionAura3D({ towerTopY }: { towerTopY: number }) {
     }
   });
 
+  const hologramAlpha = useMemo(() => getHologramGridAlphaMap(), []);
+
   return (
     <group>
-      {/* Translucent amethyst protective barrier cylinder */}
+      {/* Volumetric GLSL Amethyst Divine Barrier */}
+      <VolumetricAbilityShaft
+        topRadius={3.45}
+        bottomRadius={3.68}
+        height={auraHeight}
+        position={[0, auraHeight / 2, 0]}
+        color="#c084fc"
+        intensity={0.34}
+        hdrBoost={1.85}
+        streakCount={14}
+        speed={0.8}
+      />
+      {/* Alpha-mapped holographic hex/grid divine barrier veil */}
       <mesh ref={domeRef} position={[0, auraHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[3.45, 3.65, auraHeight, 32, 1, true]} />
+        <cylinderGeometry args={[3.5, 3.7, auraHeight, 36, 1, true]} />
         <meshBasicMaterial
-          color="#a855f7"
+          color={[1.6, 0.7, 2.3]}
+          alphaMap={hologramAlpha}
           transparent
-          opacity={0.12}
+          opacity={0.18}
           side={THREE.DoubleSide}
           depthWrite={false}
+          toneMapped={false}
         />
       </mesh>
-      {/* Overhead royal-purple & gold divine halo */}
+      {/* Overhead royal-purple & gold HDR divine halo */}
       <mesh
         ref={ringTopRef}
         position={[0, towerTopY + 1.35, 0]}
         rotation={[Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[2.55, 0.085, 14, 48]} />
-        <meshBasicMaterial color="#e879f9" transparent opacity={0.82} depthWrite={false} />
+        <torusGeometry args={[2.55, 0.088, 14, 52]} />
+        <meshBasicMaterial color={[2.5, 0.9, 2.8]} transparent opacity={0.88} depthWrite={false} toneMapped={false} />
       </mesh>
       {/* Mid-tower tilted guardian shield ring */}
       <mesh
@@ -882,8 +954,8 @@ export function DivineProtectionAura3D({ towerTopY }: { towerTopY: number }) {
         rotation={[Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[3.58, 0.055, 12, 48]} />
-        <meshBasicMaterial color="#fde047" transparent opacity={0.62} depthWrite={false} />
+        <torusGeometry args={[3.58, 0.058, 12, 52]} />
+        <meshBasicMaterial color={[2.6, 2.1, 0.65]} transparent opacity={0.72} depthWrite={false} toneMapped={false} />
       </mesh>
       {/* Base radiant violet seal ring */}
       <mesh
@@ -892,22 +964,26 @@ export function DivineProtectionAura3D({ towerTopY }: { towerTopY: number }) {
         rotation={[Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[3.62, 0.075, 12, 48]} />
-        <meshBasicMaterial color="#c084fc" transparent opacity={0.75} depthWrite={false} />
+        <torusGeometry args={[3.62, 0.08, 12, 52]} />
+        <meshBasicMaterial color={[2.0, 0.85, 2.6]} transparent opacity={0.82} depthWrite={false} toneMapped={false} />
       </mesh>
       <pointLight
         position={[0, towerTopY + 1.6, 0]}
         color="#c084fc"
-        intensity={18}
-        distance={18}
+        intensity={24}
+        distance={20}
       />
-      <Sparkles
-        count={42}
-        scale={[6.8, auraHeight + 1, 6.8]}
+      <GpuAbilityParticles
+        count={76}
+        bounds={[7.2, auraHeight + 1.2, 7.2]}
         position={[0, auraHeight * 0.5, 0]}
-        size={3.2}
+        colorA="#f0abfc"
+        colorB="#fde047"
         speed={0.95}
-        color="#e879f9"
+        size={24}
+        hdrBoost={2.0}
+        mode="SWIRL"
+        seedOffset={89}
       />
     </group>
   );
@@ -968,33 +1044,39 @@ export function RowCallHighlight3D({
           <meshBasicMaterial color="#e879f9" transparent opacity={0.85} depthWrite={false} />
         </mesh>
 
-        {/* Translucent royal-purple glowing band covering the locked layer edges */}
+        {/* Translucent alpha-mapped holographic royal-purple band covering the locked layer edges */}
         <mesh raycast={() => null}>
           <boxGeometry args={[barLen - 0.04, BLOCK_HEIGHT * 0.96, barLen - 0.04]} />
           <meshBasicMaterial
-            color="#a855f7"
+            color={[1.9, 0.75, 2.5]}
+            alphaMap={getHologramGridAlphaMap()}
             transparent
-            opacity={0.14}
+            opacity={0.22}
             side={THREE.DoubleSide}
             depthWrite={false}
+            toneMapped={false}
           />
         </mesh>
 
-        {/* 4 vertical glowing corner target-lock pillars */}
+        {/* 4 vertical HDR glowing corner target-lock pillars */}
         {corners.map(([cx, cz], idx) => (
           <mesh key={idx} position={[cx, 0, cz]} raycast={() => null}>
-            <boxGeometry args={[0.14, BLOCK_HEIGHT + 0.22, 0.14]} />
-            <meshBasicMaterial color="#f0abfc" transparent opacity={0.95} depthWrite={false} />
+            <boxGeometry args={[0.14, BLOCK_HEIGHT + 0.24, 0.14]} />
+            <meshBasicMaterial color={[2.6, 0.95, 2.9]} transparent opacity={0.95} depthWrite={false} toneMapped={false} />
           </mesh>
         ))}
       </group>
 
-      <Sparkles
-        count={24}
-        scale={[5.6, BLOCK_HEIGHT * 1.4, 5.6]}
-        size={2.8}
-        speed={0.9}
-        color="#e879f9"
+      <GpuAbilityParticles
+        count={42}
+        bounds={[5.8, BLOCK_HEIGHT * 1.5, 5.8]}
+        colorA="#f0abfc"
+        colorB="#a855f7"
+        speed={0.95}
+        size={22}
+        hdrBoost={2.1}
+        mode="SWIRL"
+        seedOffset={layer + 211}
       />
 
       <Html position={[half + 0.55, 0.12, half + 0.55]} center distanceFactor={16} zIndexRange={[12, 0]}>
@@ -1041,15 +1123,16 @@ function PendingChainedBlockMesh({
         receiveShadow
         raycast={() => null}
       >
-        <meshStandardMaterial
+        <meshPhysicalMaterial
           ref={matRef}
           map={woodMaps.map}
-          bumpMap={woodMaps.bumpMap}
-          bumpScale={0.012}
+          normalMap={woodMaps.normalMap}
+          roughnessMap={woodMaps.roughnessMap}
           color={tint}
           emissive="#c026d3"
-          emissiveIntensity={0.85}
-          roughness={0.45}
+          emissiveIntensity={1.35}
+          roughness={0.35}
+          clearcoat={0.7}
         />
       </RoundedBox>
     </RigidBody>
@@ -1374,17 +1457,20 @@ export function SmiteLightning3D({
     glowColor: string
   ) => (
     <group key={key} position={seg.pos} quaternion={seg.quat}>
+      {/* Super-bright HDR white-hot lightning core (blooms crisply in UnrealBloomPass) */}
       <mesh raycast={() => null}>
         <cylinderGeometry args={[coreRadius, coreRadius, seg.len + 0.08, 8]} />
-        <meshBasicMaterial color="#ffffff" />
+        <meshBasicMaterial color={[3.6, 3.8, 4.2]} toneMapped={false} />
       </mesh>
       <mesh raycast={() => null}>
         <cylinderGeometry args={[glowRadius, glowRadius, seg.len + 0.08, 8]} />
         <meshBasicMaterial
           color={glowColor}
           transparent
-          opacity={isSuperSmite ? 0.76 : 0.48}
+          opacity={isSuperSmite ? 0.78 : 0.55}
           depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
         />
       </mesh>
     </group>
@@ -1827,57 +1913,73 @@ export function KarateSmashEffect3D({ smash }: { smash: KarateSmashState }) {
         distance={42}
       />
       <group ref={koGroupRef} position={smash.blastPos} visible={false}>
-        {/* Inward-shooting multi-layered Smash Blast-Zone KO energy column */}
+        {/* Inward-shooting multi-layered HDR & Volumetric Smash Blast-Zone KO energy column */}
         <group quaternion={koBeamQuat}>
+          <VolumetricAbilityShaft
+            topRadius={3.9}
+            bottomRadius={0.65}
+            height={15.0}
+            position={[0, 7.5, 0]}
+            color="#ef4444"
+            intensity={0.55}
+            hdrBoost={2.4}
+            streakCount={16}
+            speed={3.2}
+          />
           <mesh ref={koBeamOuterRef} position={[0, 7.2, 0]} raycast={() => null}>
             <cylinderGeometry args={[3.4, 0.55, 14.4, 24, 1, true]} />
             <meshBasicMaterial
-              color="#ef4444"
+              color={[2.6, 0.4, 0.45]}
               transparent
               opacity={0.62}
               side={THREE.DoubleSide}
               depthWrite={false}
+              blending={THREE.AdditiveBlending}
+              toneMapped={false}
             />
           </mesh>
           <mesh ref={koBeamMidRef} position={[0, 6.8, 0]} raycast={() => null}>
             <cylinderGeometry args={[2.35, 0.4, 13.6, 22, 1, true]} />
             <meshBasicMaterial
-              color="#38bdf8"
+              color={[0.55, 2.2, 3.0]}
               transparent
               opacity={0.78}
               side={THREE.DoubleSide}
               depthWrite={false}
+              blending={THREE.AdditiveBlending}
+              toneMapped={false}
             />
           </mesh>
           <mesh ref={koBeamCoreRef} position={[0, 6.5, 0]} raycast={() => null}>
             <cylinderGeometry args={[1.25, 0.25, 13.0, 18, 1, true]} />
             <meshBasicMaterial
-              color="#ffffff"
+              color={[3.6, 3.6, 3.8]}
               transparent
               opacity={0.96}
               side={THREE.DoubleSide}
               depthWrite={false}
+              toneMapped={false}
             />
           </mesh>
-          {/* Twin shockwave rings perpendicular to the blast column */}
+          {/* Twin HDR shockwave rings perpendicular to the blast column */}
           <mesh ref={koRing1Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
             <torusGeometry args={[1, 0.085, 12, 42]} />
-            <meshBasicMaterial color="#ffffff" transparent opacity={0.92} depthWrite={false} />
+            <meshBasicMaterial color={[3.2, 3.2, 3.4]} transparent opacity={0.92} depthWrite={false} toneMapped={false} />
           </mesh>
           <mesh ref={koRing2Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
             <torusGeometry args={[1, 0.065, 12, 42]} />
-            <meshBasicMaterial color="#38bdf8" transparent opacity={0.78} depthWrite={false} />
+            <meshBasicMaterial color={[0.65, 2.2, 3.0]} transparent opacity={0.78} depthWrite={false} toneMapped={false} />
           </mesh>
           <mesh ref={koRing3Ref} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
             <torusGeometry args={[1, 0.095, 12, 42]} />
-            <meshBasicMaterial color="#ef4444" transparent opacity={0.85} depthWrite={false} />
+            <meshBasicMaterial color={[2.8, 0.45, 0.5]} transparent opacity={0.85} depthWrite={false} toneMapped={false} />
           </mesh>
         </group>
 
-        {/* Blinding KO core sphere */}
+        {/* Blinding HDR KO core sphere */}
         <mesh ref={koCoreFlashRef} raycast={() => null}>
           <sphereGeometry args={[1, 16, 14]} />
-          <meshBasicMaterial color="#ffffff" transparent opacity={0.95} depthWrite={false} />
+          <meshBasicMaterial color={[3.8, 3.8, 4.0]} transparent opacity={0.95} depthWrite={false} toneMapped={false} />
         </mesh>
 
         {/* Explosive radial flying star shards */}
@@ -1885,17 +1987,21 @@ export function KarateSmashEffect3D({ smash }: { smash: KarateSmashState }) {
           {koStarSeeds.map((s, idx) => (
             <mesh key={idx} raycast={() => null}>
               <octahedronGeometry args={[1, 0]} />
-              <meshBasicMaterial color={s.color} />
+              <meshBasicMaterial color={s.color} toneMapped={false} />
             </mesh>
           ))}
         </group>
 
-        <Sparkles
-          count={48}
-          scale={[10, 10, 10]}
-          size={4.6}
-          speed={1.8}
-          color="#fef08a"
+        <GpuAbilityParticles
+          count={90}
+          bounds={[11, 11, 11]}
+          colorA="#fef08a"
+          colorB="#38bdf8"
+          speed={2.2}
+          size={30}
+          hdrBoost={2.5}
+          mode="SWIRL"
+          seedOffset={smash.id + 41}
         />
       </group>
     </group>
@@ -2040,24 +2146,32 @@ export function LawAndOrderEffect3D({
         distance={18}
       />
 
-      {/* Holographic Blueprint Wireframe Alignment Cage */}
+      {/* Holographic Alpha-Mapped Blueprint Grid Alignment Cage */}
       <mesh position={[0, cageHeight / 2, 0]} raycast={() => null}>
         <boxGeometry args={[cageHalf * 2, cageHeight, cageHalf * 2]} />
         <meshBasicMaterial
           ref={cageMatRef}
-          color={primaryColor}
-          wireframe
+          color={isPerfect ? [1.9, 0.75, 2.5] : [0.45, 2.1, 2.5]}
+          alphaMap={getHologramGridAlphaMap()}
           transparent
-          opacity={0.3}
+          opacity={0.34}
+          side={THREE.DoubleSide}
           depthWrite={false}
+          toneMapped={false}
         />
       </mesh>
 
-      {/* 4 Glowing Vertical Corner Laser Pillars */}
+      {/* 4 HDR Glowing Vertical Corner Laser Pillars */}
       {cornerPositions.map(([cx, cz], idx) => (
         <mesh key={idx} position={[cx, cageHeight / 2, cz]} raycast={() => null}>
-          <cylinderGeometry args={[isPerfect ? 0.06 : 0.045, isPerfect ? 0.06 : 0.045, cageHeight, 8]} />
-          <meshBasicMaterial color={pillarColor} transparent opacity={0.86} depthWrite={false} />
+          <cylinderGeometry args={[isPerfect ? 0.065 : 0.048, isPerfect ? 0.065 : 0.048, cageHeight, 10]} />
+          <meshBasicMaterial
+            color={isPerfect ? [2.3, 0.8, 2.7] : [0.7, 2.4, 2.6]}
+            transparent
+            opacity={0.9}
+            depthWrite={false}
+            toneMapped={false}
+          />
         </mesh>
       ))}
 
@@ -2190,13 +2304,17 @@ export function LawAndOrderEffect3D({
         </mesh>
       </group>
 
-      <Sparkles
-        count={isPerfect ? 64 : 42}
-        scale={[5.4, cageHeight + 1.5, 5.4]}
+      <GpuAbilityParticles
+        count={isPerfect ? 96 : 64}
+        bounds={[5.6, cageHeight + 1.6, 5.6]}
         position={[0, cageHeight * 0.5 + 0.5, 0]}
-        size={isPerfect ? 3.5 : 3.0}
+        colorA={pillarColor}
+        colorB="#fde047"
         speed={1.35}
-        color={pillarColor}
+        size={24}
+        hdrBoost={2.1}
+        mode="RISE"
+        seedOffset={lawAndOrder.id + 53}
       />
     </group>
   );
@@ -2361,36 +2479,36 @@ export function EagleLandingMesh({
       scale={[1.18, 1.18, 1.18]}
       position={[cornerA[0] * 7.5, towerTopY + 12.5, cornerA[1] * 7.5]}
     >
-      {/* Royal-purple cosmic aura ring beneath the Super Eagle */}
+      {/* Royal-purple HDR cosmic aura ring beneath the Super Eagle */}
       <mesh position={[0, 0.06, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
-        <torusGeometry args={[1.15, 0.06, 10, 32]} />
-        <meshBasicMaterial color="#c084fc" transparent opacity={0.78} depthWrite={false} />
+        <torusGeometry args={[1.15, 0.065, 12, 36]} />
+        <meshBasicMaterial color={[2.2, 0.85, 2.7]} transparent opacity={0.86} depthWrite={false} toneMapped={false} />
       </mesh>
-      <pointLight position={[0, 0.9, 0]} color="#c084fc" intensity={10} distance={9} />
+      <pointLight position={[0, 0.9, 0]} color="#c084fc" intensity={14} distance={11} />
       {/* Dark Brown Majestic Eagle Body */}
-      <mesh position={[0, 0.55, 0]} scale={[1.1, 0.95, 1.55]} castShadow raycast={() => null}>
-        <sphereGeometry args={[0.52, 18, 14]} />
-        <meshStandardMaterial color="#451a03" roughness={0.72} />
+      <mesh position={[0, 0.55, 0]} scale={[1.1, 0.95, 1.55]} castShadow receiveShadow raycast={() => null}>
+        <sphereGeometry args={[0.52, 20, 16]} />
+        <meshPhysicalMaterial color="#451a03" roughness={0.55} clearcoat={0.35} sheen={0.7} sheenColor="#a16207" />
       </mesh>
       {/* Crisp White Bald Eagle Head */}
       <group position={[0, 1.02, 0.55]}>
         <mesh castShadow raycast={() => null}>
-          <sphereGeometry args={[0.3, 16, 14]} />
-          <meshStandardMaterial color="#f8fafc" roughness={0.6} />
+          <sphereGeometry args={[0.3, 18, 16]} />
+          <meshPhysicalMaterial color="#f8fafc" roughness={0.48} clearcoat={0.3} sheen={0.6} />
         </mesh>
-        {/* Hooked Golden Beak */}
+        {/* Hooked Metallic Golden Beak */}
         <mesh position={[0, -0.05, 0.34]} rotation={[Math.PI * 0.56, 0, 0]} castShadow raycast={() => null}>
-          <coneGeometry args={[0.11, 0.34, 10]} />
-          <meshStandardMaterial color="#f59e0b" roughness={0.35} metalness={0.2} />
+          <coneGeometry args={[0.11, 0.34, 12]} />
+          <meshPhysicalMaterial color="#f59e0b" roughness={0.18} metalness={0.82} clearcoat={1.0} envMapIntensity={1.6} />
         </mesh>
-        {/* Fierce Glowing Eyes */}
+        {/* Fierce HDR Glowing Eyes */}
         <mesh position={[0.2, 0.06, 0.14]} raycast={() => null}>
           <sphereGeometry args={[0.055, 10, 10]} />
-          <meshBasicMaterial color="#fde047" />
+          <meshBasicMaterial color={[2.8, 2.3, 0.6]} toneMapped={false} />
         </mesh>
         <mesh position={[-0.2, 0.06, 0.14]} raycast={() => null}>
           <sphereGeometry args={[0.055, 10, 10]} />
-          <meshBasicMaterial color="#fde047" />
+          <meshBasicMaterial color={[2.8, 2.3, 0.6]} toneMapped={false} />
         </mesh>
       </group>
       {/* Wide Sweeping Dark-Brown Wings with Super Violet-Gold Energy Trim */}
@@ -2588,15 +2706,26 @@ export function MirageHellMist3D({
           side={THREE.DoubleSide}
         />
       </mesh>
-      {/* Counter-rotating arcane fuchsia vortex rings orbiting the Mirage Hell mist */}
+      {/* Counter-rotating HDR arcane fuchsia vortex rings + volumetric mist column */}
+      <VolumetricAbilityShaft
+        topRadius={5.8}
+        bottomRadius={6.2}
+        height={mistHeight + 2.0}
+        position={[0, mistHeight / 2, 0]}
+        color="#a855f7"
+        intensity={0.38}
+        hdrBoost={1.85}
+        streakCount={12}
+        speed={1.2}
+      />
       <mesh
         ref={runeRingARef}
         position={[0, mistHeight * 0.35, 0]}
         rotation={[Math.PI / 2 + 0.14, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[6.1, 0.12, 12, 48]} />
-        <meshBasicMaterial color="#e879f9" transparent opacity={0.82} depthWrite={false} />
+        <torusGeometry args={[6.1, 0.13, 14, 56]} />
+        <meshBasicMaterial color={[2.5, 0.75, 2.8]} transparent opacity={0.85} depthWrite={false} toneMapped={false} />
       </mesh>
       <mesh
         ref={runeRingBRef}
@@ -2604,10 +2733,10 @@ export function MirageHellMist3D({
         rotation={[Math.PI / 2 - 0.14, 0, 0]}
         raycast={() => null}
       >
-        <torusGeometry args={[5.9, 0.11, 12, 48]} />
-        <meshBasicMaterial color="#c084fc" transparent opacity={0.78} depthWrite={false} />
+        <torusGeometry args={[5.9, 0.12, 14, 56]} />
+        <meshBasicMaterial color={[1.9, 0.85, 2.7]} transparent opacity={0.8} depthWrite={false} toneMapped={false} />
       </mesh>
-      {/* Dense billowing purple fog puffs */}
+      {/* Dense billowing purple fog puffs with organic feathered alpha map */}
       <group ref={puffsGroupRef}>
         {puffs.map((p, idx) => (
           <mesh key={idx} raycast={() => null}>
@@ -2615,21 +2744,26 @@ export function MirageHellMist3D({
             <meshStandardMaterial
               color={p.color}
               emissive="#9333ea"
-              emissiveIntensity={0.28}
-              roughness={1}
+              emissiveIntensity={0.42}
+              alphaMap={getOrganicSplatAlphaMap()}
+              roughness={0.95}
               transparent
               opacity={0.94}
             />
           </mesh>
         ))}
       </group>
-      <Sparkles
-        count={65}
-        scale={[10.5, mistHeight + 2, 10.5]}
+      <GpuAbilityParticles
+        count={110}
+        bounds={[11, mistHeight + 2.2, 11]}
         position={[0, mistHeight * 0.5, 0]}
-        size={4.4}
-        speed={1.3}
-        color="#e879f9"
+        colorA="#f0abfc"
+        colorB="#a855f7"
+        speed={1.45}
+        size={28}
+        hdrBoost={2.15}
+        mode="SWIRL"
+        seedOffset={mist.id + 101}
       />
     </group>
   );

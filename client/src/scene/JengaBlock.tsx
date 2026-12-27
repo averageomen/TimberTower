@@ -16,7 +16,18 @@ import {
   BlockState,
   getBaseBabyOilLocalRect,
 } from '../types';
-import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
+import {
+  getBlockTintColor,
+  getBlockWoodMaps,
+  getBouncyRubberMaps,
+  getCharredWoodMaps,
+  getFlameAlphaMap,
+  getHologramGridAlphaMap,
+  getIceBlockMaps,
+  getMetalBlockMaps,
+  getOrganicSplatAlphaMap,
+} from '../utils/woodTexture';
+import { GpuAbilityParticles } from './GraphicsEffects3D';
 
 interface JengaBlockProps {
   block: BlockState;
@@ -87,10 +98,11 @@ export function JengaBlock({
   onPointerDownBlock,
   onBlockCollision,
 }: JengaBlockProps) {
-  const maps = useMemo(() => getBlockWoodMaps(block.id % 6), [block.id]);
+  const woodMaps = useMemo(() => getBlockWoodMaps(block.id % 6), [block.id]);
   const baseTint = useMemo(() => getBlockTintColor(block.id), [block.id]);
   const materialRef = useRef<THREE.MeshPhysicalMaterial | null>(null);
-  const normalScaleVec = useMemo(() => new THREE.Vector2(0.42, 0.42), []);
+  const normalScaleVec = useMemo(() => new THREE.Vector2(0.58, 0.58), []);
+  const strongNormalScaleVec = useMemo(() => new THREE.Vector2(0.92, 0.92), []);
   const visualGroupRef = useRef<THREE.Group | null>(null);
   const localBodyRef = useRef<RapierRigidBody | null>(null);
   // Freeze initial mount transform so @react-three/rapier's useUpdateRigidBodyOptions never
@@ -124,6 +136,29 @@ export function JengaBlock({
   const isHeavenly = heavenlyTurns > 0;
   const infernoTurns = block.infernoTurnsRemaining ?? 0;
   const isInferno = infernoTurns > 0;
+
+  // Dynamically pick specialty PBR + Normal + Roughness texture set for each block ability state
+  const maps = useMemo(() => {
+    if (isTungsten) return getMetalBlockMaps('TUNGSTEN');
+    if (isHeavy) return getMetalBlockMaps('LEAD');
+    if (isIceBlock) return getIceBlockMaps();
+    if (isInferno || isBurnBlock) return getCharredWoodMaps();
+    if (isBouncy) return getBouncyRubberMaps();
+    return woodMaps;
+  }, [isTungsten, isHeavy, isIceBlock, isInferno, isBurnBlock, isBouncy, woodMaps]);
+
+  const splatAlphaMap = useMemo(
+    () => (isPooped || isBabyOiled ? getOrganicSplatAlphaMap() : null),
+    [isPooped, isBabyOiled]
+  );
+  const hologramAlphaMap = useMemo(
+    () => (isLawAndOrderAligning ? getHologramGridAlphaMap() : null),
+    [isLawAndOrderAligning]
+  );
+  const flameAlphaMap = useMemo(
+    () => (isInferno || isBurnBlock ? getFlameAlphaMap() : null),
+    [isInferno, isBurnBlock]
+  );
 
   // Compute visible Baby Oil coating patches across the wide central 3.6 x 3.6 top zone,
   // including exposed sticking-out sections on the layer immediately below an incomplete top layer.
@@ -436,57 +471,71 @@ export function JengaBlock({
       >
         <meshPhysicalMaterial
           ref={materialRef}
-          map={isTungsten ? null : maps.map}
-          normalMap={isTungsten ? null : maps.normalMap}
-          normalScale={normalScaleVec}
-          roughnessMap={isTungsten ? null : maps.roughnessMap}
+          map={maps.map}
+          normalMap={maps.normalMap}
+          normalScale={
+            isIceBlock || isInferno || isBurnBlock || isBouncy || isTungsten || isHeavy
+              ? strongNormalScaleVec
+              : normalScaleVec
+          }
+          roughnessMap={maps.roughnessMap}
           roughness={
             isLockedOutByZone
               ? 0.88
               : isIceBlock
-                ? 0.06
+                ? 0.05
                 : isDiddyPartyOiled
-                  ? 0.05
+                  ? 0.04
                   : isTungsten
                     ? 0.14
                     : isHeavy
-                      ? 0.26
-                      : isGlued
-                        ? 0.2
-                        : 0.56
+                      ? 0.24
+                      : isBouncy
+                        ? 0.12
+                        : isGlued
+                          ? 0.18
+                          : 0.54
           }
           metalness={
             isIceBlock
-              ? 0.25
+              ? 0.22
               : isTungsten
                 ? 0.96
                 : isHeavy
-                  ? 0.82
+                  ? 0.88
                   : isDiddyPartyOiled
-                    ? 0.22
-                    : 0.04
+                    ? 0.24
+                    : 0.05
           }
           clearcoat={
             isLockedOutByZone
               ? 0.05
-              : isDiddyPartyOiled || isIceBlock
+              : isDiddyPartyOiled || isIceBlock || isBouncy
                 ? 1.0
-                : isGlued || isBouncy || isTungsten
-                  ? 0.72
-                  : 0.36
+                : isTungsten || isGlued || isHeavenly
+                  ? 0.86
+                  : isHeavy
+                    ? 0.58
+                    : 0.38
           }
           clearcoatRoughness={
             isDiddyPartyOiled
-              ? 0.04
-              : isIceBlock
-                ? 0.08
+              ? 0.03
+              : isIceBlock || isBouncy
+                ? 0.06
                 : isTungsten || isGlued
-                  ? 0.14
-                  : 0.26
+                  ? 0.12
+                  : 0.24
           }
           ior={isIceBlock ? 1.31 : isDiddyPartyOiled ? 1.47 : 1.5}
-          reflectivity={isDiddyPartyOiled || isIceBlock ? 0.92 : 0.55}
-          envMapIntensity={isTungsten || isHeavy ? 1.45 : isDiddyPartyOiled || isIceBlock ? 1.35 : 1.1}
+          reflectivity={isDiddyPartyOiled || isIceBlock || isBouncy ? 0.95 : 0.6}
+          envMapIntensity={
+            isTungsten || isHeavy
+              ? 1.85
+              : isDiddyPartyOiled || isIceBlock || isBouncy
+                ? 1.6
+                : 1.15
+          }
           color={tintColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
@@ -511,65 +560,75 @@ export function JengaBlock({
       )}
 
       {isIceBlock && (
-        <Sparkles
-          count={12}
-          scale={[1.8, 0.8, 4.8]}
-          size={2.2}
-          speed={0.3}
-          color="#bae6fd"
+        <GpuAbilityParticles
+          count={26}
+          bounds={[1.9, 1.0, 4.9]}
+          position={[0, 0.15, 0]}
+          colorA="#e0f2fe"
+          colorB="#38bdf8"
+          speed={0.45}
+          size={18}
+          hdrBoost={1.7}
+          mode="RISE"
+          seedOffset={block.id + 11}
         />
       )}
 
       {isBurnBlock && !isInferno && (
-        <Sparkles
-          count={14}
-          scale={[1.8, 0.9, 4.8]}
-          size={2.6}
-          speed={0.8}
-          color="#f97316"
+        <GpuAbilityParticles
+          count={32}
+          bounds={[1.9, 1.3, 4.9]}
+          position={[0, 0.32, 0]}
+          colorA="#fde047"
+          colorB="#ea580c"
+          speed={1.35}
+          size={22}
+          hdrBoost={2.1}
+          mode="RISE"
+          seedOffset={block.id + 23}
         />
       )}
 
       {isInferno && (
         <>
-          {/* Blazing cursed royal-purple & hellfire flames engulfing the unpullable Inferno block */}
+          {/* Blazing HDR cursed royal-purple & hellfire flames with alpha-mapped wispy edges */}
           {[-1.55, -0.5, 0.55, 1.55].map((zOff, fIdx) => (
-            <group key={`inf-flame-${fIdx}`} position={[0, BLOCK_HEIGHT / 2 + 0.14, zOff]}>
+            <group key={`inf-flame-${fIdx}`} position={[0, BLOCK_HEIGHT / 2 + 0.16, zOff]}>
               <mesh raycast={() => null}>
-                <coneGeometry args={[0.28, 0.56, 6]} />
+                <coneGeometry args={[0.3, 0.62, 8]} />
                 <meshBasicMaterial
-                  color={fIdx % 2 === 0 ? '#d946ef' : '#a855f7'}
+                  color={fIdx % 2 === 0 ? [2.2, 0.55, 2.6] : [1.85, 0.45, 2.5]}
+                  alphaMap={flameAlphaMap}
                   transparent
-                  opacity={0.78}
+                  opacity={0.86}
                   depthWrite={false}
+                  toneMapped={false}
                 />
               </mesh>
               <mesh position={[0, -0.05, 0]} raycast={() => null}>
-                <coneGeometry args={[0.14, 0.34, 5]} />
+                <coneGeometry args={[0.15, 0.38, 6]} />
                 <meshBasicMaterial
-                  color="#fb923c"
+                  color={[2.8, 1.35, 0.35]}
+                  alphaMap={flameAlphaMap}
                   transparent
-                  opacity={0.85}
+                  opacity={0.92}
                   depthWrite={false}
+                  toneMapped={false}
                 />
               </mesh>
             </group>
           ))}
-          <Sparkles
-            count={22}
-            scale={[2.0, 1.15, 5.0]}
-            position={[0, 0.2, 0]}
-            size={3.2}
-            speed={1.2}
-            color="#e879f9"
-          />
-          <Sparkles
-            count={10}
-            scale={[1.8, 1.0, 4.7]}
-            position={[0, 0.18, 0]}
-            size={2.6}
-            speed={1.1}
-            color="#fb923c"
+          <GpuAbilityParticles
+            count={46}
+            bounds={[2.1, 1.5, 5.1]}
+            position={[0, 0.42, 0]}
+            colorA="#f0abfc"
+            colorB="#fb923c"
+            speed={1.6}
+            size={24}
+            hdrBoost={2.35}
+            mode="RISE"
+            seedOffset={block.id + 37}
           />
           {!isBeingDragged && (
             <Html position={[0, 0.52, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
@@ -583,33 +642,44 @@ export function JengaBlock({
 
       {isTungsten && (
         <>
-          {/* Forged glowing violet-fuchsia metallic bands wrapping the 10× Tungsten ingot */}
-          <mesh position={[0, 0, -1.45]} raycast={() => null}>
-            <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, 0.22]} />
-            <meshStandardMaterial
+          {/* Forged HDR-blooming violet-fuchsia metallic bands wrapping the 10× Tungsten ingot */}
+          <mesh position={[0, 0, -1.45]} castShadow raycast={() => null}>
+            <boxGeometry args={[BLOCK_WIDTH + 0.04, BLOCK_HEIGHT + 0.04, 0.22]} />
+            <meshPhysicalMaterial
               color="#c084fc"
               emissive="#d946ef"
-              emissiveIntensity={1.15}
-              metalness={0.88}
-              roughness={0.18}
+              emissiveIntensity={2.1}
+              metalness={0.94}
+              roughness={0.12}
+              clearcoat={1.0}
+              clearcoatRoughness={0.08}
+              toneMapped={false}
             />
           </mesh>
-          <mesh position={[0, 0, 1.45]} raycast={() => null}>
-            <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, 0.22]} />
-            <meshStandardMaterial
+          <mesh position={[0, 0, 1.45]} castShadow raycast={() => null}>
+            <boxGeometry args={[BLOCK_WIDTH + 0.04, BLOCK_HEIGHT + 0.04, 0.22]} />
+            <meshPhysicalMaterial
               color="#c084fc"
               emissive="#d946ef"
-              emissiveIntensity={1.15}
-              metalness={0.88}
-              roughness={0.18}
+              emissiveIntensity={2.1}
+              metalness={0.94}
+              roughness={0.12}
+              clearcoat={1.0}
+              clearcoatRoughness={0.08}
+              toneMapped={false}
             />
           </mesh>
-          <Sparkles
-            count={18}
-            scale={[1.9, 0.95, 4.9]}
-            size={2.8}
-            speed={0.45}
-            color="#e879f9"
+          <GpuAbilityParticles
+            count={28}
+            bounds={[2.0, 1.0, 5.0]}
+            position={[0, 0.1, 0]}
+            colorA="#f0abfc"
+            colorB="#a855f7"
+            speed={0.65}
+            size={20}
+            hdrBoost={2.0}
+            mode="SWIRL"
+            seedOffset={block.id + 51}
           />
           {!isBeingDragged && (
             <Html position={[0, 0.48, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
@@ -652,42 +722,68 @@ export function JengaBlock({
 
       {isPooped && (
         <group position={[0, BLOCK_HEIGHT / 2 + 0.008, 0]}>
-          {/* Glossy off-white main pigeon splat puddle */}
-          <mesh rotation={[-Math.PI / 2, 0, 0.35]} scale={[1.15, 0.85, 1]}>
-            <circleGeometry args={[0.46, 20]} />
-            <meshStandardMaterial
+          {/* Glossy wet-clearcoat organic alpha-mapped pigeon/eagle splat puddle */}
+          <mesh rotation={[-Math.PI / 2, 0, 0.35]} scale={[1.25, 0.95, 1]} receiveShadow>
+            <planeGeometry args={[1.15, 1.15]} />
+            <meshPhysicalMaterial
               color="#f5f5f0"
-              roughness={0.08}
-              metalness={0.12}
+              alphaMap={splatAlphaMap}
+              roughness={0.05}
+              metalness={0.08}
+              clearcoat={1.0}
+              clearcoatRoughness={0.04}
+              envMapIntensity={1.55}
               emissive="#d9f99d"
               emissiveIntensity={0.08}
+              transparent
+              depthWrite={false}
             />
           </mesh>
           {/* Splat droplets */}
-          <mesh position={[0.38, 0.002, 0.34]} rotation={[-Math.PI / 2, 0, 0]}>
-            <circleGeometry args={[0.14, 14]} />
-            <meshStandardMaterial color="#f5f5f0" roughness={0.08} metalness={0.1} />
+          <mesh position={[0.38, 0.003, 0.34]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[0.34, 0.34]} />
+            <meshPhysicalMaterial
+              color="#f5f5f0"
+              alphaMap={splatAlphaMap}
+              roughness={0.05}
+              clearcoat={1.0}
+              transparent
+              depthWrite={false}
+            />
           </mesh>
-          <mesh position={[-0.36, 0.002, -0.42]} rotation={[-Math.PI / 2, 0, 0]}>
-            <circleGeometry args={[0.17, 14]} />
-            <meshStandardMaterial color="#ecece2" roughness={0.1} metalness={0.1} />
+          <mesh position={[-0.36, 0.003, -0.42]} rotation={[-Math.PI / 2, 0, 1.1]}>
+            <planeGeometry args={[0.4, 0.4]} />
+            <meshPhysicalMaterial
+              color="#ecece2"
+              alphaMap={splatAlphaMap}
+              roughness={0.06}
+              clearcoat={1.0}
+              transparent
+              depthWrite={false}
+            />
           </mesh>
-          <mesh position={[0.22, 0.002, -0.58]} rotation={[-Math.PI / 2, 0, 0]}>
-            <circleGeometry args={[0.11, 12]} />
-            <meshStandardMaterial color="#f5f5f0" roughness={0.08} />
+          {/* Olive-grey glossy center blob */}
+          <mesh position={[0.04, 0.015, -0.02]} scale={[1.1, 0.35, 0.95]} castShadow>
+            <sphereGeometry args={[0.19, 16, 12]} />
+            <meshPhysicalMaterial
+              color="#5c6348"
+              roughness={0.08}
+              metalness={0.06}
+              clearcoat={1.0}
+              clearcoatRoughness={0.05}
+            />
           </mesh>
-          {/* Olive-grey center blob */}
-          <mesh position={[0.04, 0.015, -0.02]} scale={[1.1, 0.35, 0.95]}>
-            <sphereGeometry args={[0.19, 14, 10]} />
-            <meshStandardMaterial color="#5c6348" roughness={0.14} metalness={0.08} />
-          </mesh>
-          <Sparkles
-            count={8}
-            scale={[1.2, 0.6, 1.8]}
-            position={[0, 0.28, 0]}
-            size={1.8}
-            speed={0.45}
-            color="#bef264"
+          <GpuAbilityParticles
+            count={16}
+            bounds={[1.3, 0.7, 1.9]}
+            position={[0, 0.32, 0]}
+            colorA="#bef264"
+            colorB="#84cc16"
+            speed={0.55}
+            size={16}
+            hdrBoost={1.35}
+            mode="RISE"
+            seedOffset={block.id + 67}
           />
           {!isBeingDragged && (
             <Html position={[0, 0.38, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
@@ -701,52 +797,60 @@ export function JengaBlock({
 
       {babyOilPatches.map((patch, idx) => {
         const sparkleCount = Math.max(
-          3,
-          Math.round(10 * Math.min(1, (patch.width * patch.length) / 3.5))
+          8,
+          Math.round(20 * Math.min(1, (patch.width * patch.length) / 3.5))
         );
         return (
           <group
             key={idx}
-            position={[patch.centerX, BLOCK_HEIGHT / 2 + 0.008, patch.centerZ]}
+            position={[patch.centerX, BLOCK_HEIGHT / 2 + 0.009, patch.centerZ]}
           >
-            {/* Glossy Baby Oil sheen across the inner oiled top zone (and exposed underlayer overhang) */}
-            <RoundedBox
-              args={[patch.width, 0.016, patch.length]}
-              radius={0.007}
-              smoothness={2}
-              raycast={() => null}
-            >
-              <meshStandardMaterial
+            {/* Mirror-gloss clearcoat Baby Oil puddle with organic alpha-mapped wet rim */}
+            <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null} receiveShadow>
+              <planeGeometry args={[patch.width * 1.08, patch.length * 1.08]} />
+              <meshPhysicalMaterial
                 color={isDiddyPartyOiled ? '#f0abfc' : '#fbcfe8'}
                 emissive={isDiddyPartyOiled ? '#a855f7' : '#f472b6'}
-                emissiveIntensity={isDiddyPartyOiled ? 0.52 : 0.34}
-                roughness={0.04}
-                metalness={isDiddyPartyOiled ? 0.44 : 0.36}
+                emissiveIntensity={isDiddyPartyOiled ? 0.68 : 0.38}
+                alphaMap={splatAlphaMap}
+                roughness={0.02}
+                metalness={isDiddyPartyOiled ? 0.45 : 0.25}
+                clearcoat={1.0}
+                clearcoatRoughness={0.02}
+                ior={1.47}
+                reflectivity={1.0}
+                envMapIntensity={1.95}
                 transparent
-                opacity={0.8}
+                opacity={0.86}
                 depthWrite={false}
               />
-            </RoundedBox>
-            {/* Specular wet oil highlight strip */}
-            <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
-              <planeGeometry args={[patch.width * 0.62, patch.length * 0.76]} />
+            </mesh>
+            {/* Specular wet oil highlight sheen */}
+            <mesh position={[0, 0.005, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+              <planeGeometry args={[patch.width * 0.68, patch.length * 0.78]} />
               <meshBasicMaterial
-                color={isDiddyPartyOiled ? '#fde047' : '#fef9c3'}
+                color={isDiddyPartyOiled ? [1.7, 1.5, 0.6] : [1.45, 1.38, 1.1]}
+                alphaMap={splatAlphaMap}
                 transparent
-                opacity={0.4}
+                opacity={0.36}
                 depthWrite={false}
+                toneMapped={false}
               />
             </mesh>
             {!isBeingDragged && (
               <>
                 {!suppressOilSparkles && (
-                  <Sparkles
+                  <GpuAbilityParticles
                     count={sparkleCount}
-                    scale={[patch.width, 0.35, patch.length]}
-                    position={[0, 0.14, 0]}
-                    size={2.1}
-                    speed={0.45}
-                    color={isDiddyPartyOiled ? '#e879f9' : '#fbcfe8'}
+                    bounds={[patch.width, 0.45, patch.length]}
+                    position={[0, 0.16, 0]}
+                    colorA={isDiddyPartyOiled ? '#f0abfc' : '#fbcfe8'}
+                    colorB={isDiddyPartyOiled ? '#fde047' : '#ffffff'}
+                    speed={0.55}
+                    size={16}
+                    hdrBoost={1.65}
+                    mode="RISE"
+                    seedOffset={block.id * 7 + idx + 83}
                   />
                 )}
                 {showBabyOilBadge && idx === largestBabyOilPatchIndex && (
@@ -841,15 +945,26 @@ export function JengaBlock({
       {isHeavenly && !isRaptureRising && !isRaptureReady && !isBeingDragged && (
         <>
           <mesh position={[0, 0.56, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
-            <torusGeometry args={[0.72, 0.045, 10, 28]} />
-            <meshBasicMaterial color="#fde047" transparent opacity={0.85} depthWrite={false} />
+            <torusGeometry args={[0.72, 0.048, 12, 32]} />
+            <meshBasicMaterial
+              color={[2.4, 2.0, 0.65]}
+              transparent
+              opacity={0.92}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
-          <Sparkles
-            count={14}
-            scale={[1.9, 0.9, 4.9]}
-            size={2.5}
-            speed={0.45}
-            color="#fef08a"
+          <GpuAbilityParticles
+            count={24}
+            bounds={[1.9, 1.1, 4.9]}
+            position={[0, 0.25, 0]}
+            colorA="#fef08a"
+            colorB="#fbbf24"
+            speed={0.55}
+            size={20}
+            hdrBoost={1.9}
+            mode="RISE"
+            seedOffset={block.id + 99}
           />
           <Html position={[0, 0.46, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
             <div className="pointer-events-none whitespace-nowrap rounded-full border border-yellow-300/90 bg-amber-950/90 px-1.5 py-0.5 text-[10px] font-black text-yellow-200 shadow-md">
@@ -876,16 +991,17 @@ export function JengaBlock({
         </>
       )}
 
-      {/* Cyan holographic blueprint wireframe overlay during Law & Order tower realignment */}
+      {/* HDR alpha-mapped holographic blueprint shell during Law & Order tower realignment */}
       {isLawAndOrderAligning && (
         <mesh raycast={() => null}>
-          <boxGeometry args={[BLOCK_WIDTH + 0.035, BLOCK_HEIGHT + 0.035, BLOCK_LENGTH + 0.035]} />
+          <boxGeometry args={[BLOCK_WIDTH + 0.04, BLOCK_HEIGHT + 0.04, BLOCK_LENGTH + 0.04]} />
           <meshBasicMaterial
-            color="#67e8f9"
-            wireframe
+            color={isLawAndOrderSuper ? [2.1, 0.9, 2.6] : [0.75, 2.2, 2.5]}
+            alphaMap={hologramAlphaMap}
             transparent
-            opacity={0.72}
+            opacity={0.78}
             depthWrite={false}
+            toneMapped={false}
           />
         </mesh>
       )}

@@ -385,3 +385,249 @@ export function PostProcessingPipeline({
 
   return null;
 }
+
+/**
+ * Reusable 100% GPU GLSL Particle Emitter for Abilities (embers, frost shards, divine motes,
+ * arcane mist, oil glints, lightning sparks). Outputs HDR colors so UnrealBloomPass blooms them!
+ */
+export function GpuAbilityParticles({
+  count = 48,
+  bounds = [2.2, 1.4, 5.2] as [number, number, number],
+  position = [0, 0, 0] as [number, number, number],
+  colorA = '#fde047',
+  colorB = '#f97316',
+  speed = 1.0,
+  size = 22,
+  hdrBoost = 1.65,
+  mode = 'RISE' as 'RISE' | 'SWIRL' | 'RAIN',
+  seedOffset = 1,
+}: {
+  count?: number;
+  bounds?: [number, number, number];
+  position?: [number, number, number];
+  colorA?: string;
+  colorB?: string;
+  speed?: number;
+  size?: number;
+  hdrBoost?: number;
+  mode?: 'RISE' | 'SWIRL' | 'RAIN';
+  seedOffset?: number;
+}) {
+  const matRef = useRef<THREE.ShaderMaterial | null>(null);
+  const bx = bounds[0];
+  const by = bounds[1];
+  const bz = bounds[2];
+
+  const geometry = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count * 4);
+    let s = (7919 * seedOffset + 104729) >>> 0;
+    const rng = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = (rng() - 0.5) * bx;
+      positions[i * 3 + 1] = (rng() - 0.5) * by;
+      positions[i * 3 + 2] = (rng() - 0.5) * bz;
+      seeds[i * 4] = rng() * Math.PI * 2;
+      seeds[i * 4 + 1] = 0.45 + rng() * 0.95;
+      seeds[i * 4 + 2] = 0.55 + rng() * 1.15;
+      seeds[i * 4 + 3] = rng();
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 4));
+    return geo;
+  }, [count, bx, by, bz, seedOffset]);
+
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uColorA: { value: new THREE.Color(colorA) },
+      uColorB: { value: new THREE.Color(colorB) },
+      uSpeed: { value: speed },
+      uSize: { value: size },
+      uHdrBoost: { value: hdrBoost },
+      uHeight: { value: Math.max(0.5, by) },
+      uMode: { value: mode === 'SWIRL' ? 1 : mode === 'RAIN' ? 2 : 0 },
+      uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio, 2) : 1 },
+    }),
+    [colorA, colorB, speed, size, hdrBoost, by, mode]
+  );
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
+
+  useFrame(({ clock }) => {
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.elapsedTime;
+    }
+  });
+
+  return (
+    <points geometry={geometry} position={position} frustumCulled={false} raycast={() => null}>
+      <shaderMaterial
+        ref={matRef}
+        uniforms={uniforms}
+        transparent
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+        vertexShader={`
+          attribute vec4 aSeed;
+          uniform float uTime;
+          uniform float uSpeed;
+          uniform float uSize;
+          uniform float uHeight;
+          uniform float uMode;
+          uniform float uPixelRatio;
+          varying float vAlpha;
+          varying float vMix;
+          void main() {
+            vec3 pos = position;
+            float phase = aSeed.x;
+            float spd = aSeed.y * uSpeed;
+            float sz = aSeed.z;
+            vMix = aSeed.w;
+            float halfH = uHeight * 0.5;
+
+            if (uMode < 0.5) {
+              // RISE (embers, divine motes, frost mist)
+              float frac = fract((pos.y + halfH) / uHeight + uTime * spd * 0.42);
+              pos.y = frac * uHeight - halfH;
+              pos.x += sin(uTime * 2.1 + phase + frac * 5.0) * 0.14;
+              pos.z += cos(uTime * 1.9 + phase * 1.3 + frac * 5.0) * 0.14;
+              vAlpha = sin(frac * 3.14159265);
+            } else if (uMode < 1.5) {
+              // SWIRL (arcane vortex, divine shield, holograms)
+              float a = uTime * spd * 1.15 + phase;
+              float r = length(pos.xz);
+              pos.x = cos(a) * r;
+              pos.z = sin(a) * r;
+              pos.y += sin(uTime * 1.6 + phase) * 0.22;
+              vAlpha = 0.55 + 0.45 * sin(uTime * 3.2 + phase);
+            } else {
+              // RAIN (falling oil droplets / celestial sparks)
+              float frac = fract(1.0 - ((pos.y + halfH) / uHeight) + uTime * spd * 0.48);
+              pos.y = (1.0 - frac) * uHeight - halfH;
+              vAlpha = sin(frac * 3.14159265);
+            }
+
+            vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+            gl_PointSize = clamp((uSize * sz * uPixelRatio) / max(1.0, -mvPosition.z), 2.0, 14.0);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `}
+        fragmentShader={`
+          uniform vec3 uColorA;
+          uniform vec3 uColorB;
+          uniform float uHdrBoost;
+          varying float vAlpha;
+          varying float vMix;
+          void main() {
+            float d = length(gl_PointCoord - vec2(0.5));
+            if (d > 0.5) discard;
+            float core = smoothstep(0.5, 0.04, d);
+            vec3 col = mix(uColorA, uColorB, vMix) * uHdrBoost;
+            gl_FragColor = vec4(col, core * core * vAlpha * 0.92);
+          }
+        `}
+      />
+    </points>
+  );
+}
+
+/**
+ * Reusable GLSL Volumetric Light Shaft / Energy Column for Abilities
+ * (The Rapture, Divine Ascension, Divine Protection, Karate Blast-Zone KO, Mirage Hell).
+ */
+export function VolumetricAbilityShaft({
+  topRadius = 1.2,
+  bottomRadius = 2.4,
+  height = 18,
+  color = '#fef08a',
+  intensity = 0.42,
+  hdrBoost = 1.85,
+  position = [0, 0, 0] as [number, number, number],
+  streakCount = 10,
+  speed = 0.7,
+}: {
+  topRadius?: number;
+  bottomRadius?: number;
+  height?: number;
+  color?: string;
+  intensity?: number;
+  hdrBoost?: number;
+  position?: [number, number, number];
+  streakCount?: number;
+  speed?: number;
+}) {
+  const matRef = useRef<THREE.ShaderMaterial | null>(null);
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(color) },
+      uIntensity: { value: intensity },
+      uHdrBoost: { value: hdrBoost },
+      uStreaks: { value: streakCount * Math.PI * 2 },
+      uSpeed: { value: speed },
+    }),
+    [color, intensity, hdrBoost, streakCount, speed]
+  );
+
+  useFrame(({ clock }) => {
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.elapsedTime;
+    }
+  });
+
+  return (
+    <mesh position={position} raycast={() => null}>
+      <cylinderGeometry args={[topRadius, bottomRadius, height, 32, 1, true]} />
+      <shaderMaterial
+        ref={matRef}
+        uniforms={uniforms}
+        transparent
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        side={THREE.DoubleSide}
+        toneMapped={false}
+        vertexShader={`
+          varying vec2 vUv;
+          varying vec3 vNormalWorld;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            vNormalWorld = normalize(mat3(modelMatrix) * normal);
+            vViewDir = normalize(cameraPosition - worldPos.xyz);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `}
+        fragmentShader={`
+          uniform float uTime;
+          uniform vec3 uColor;
+          uniform float uIntensity;
+          uniform float uHdrBoost;
+          uniform float uStreaks;
+          uniform float uSpeed;
+          varying vec2 vUv;
+          varying vec3 vNormalWorld;
+          varying vec3 vViewDir;
+          void main() {
+            float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
+            float fresnel = pow(ndotv, 1.65);
+            float vFade = smoothstep(0.0, 0.2, vUv.y) * smoothstep(1.0, 0.82, vUv.y);
+            float rays = 0.72 + 0.28 * sin(vUv.x * uStreaks + uTime * uSpeed) * cos(vUv.y * 8.0 - uTime * uSpeed * 1.4);
+            float a = fresnel * vFade * rays * uIntensity;
+            gl_FragColor = vec4(uColor * uHdrBoost * a, a);
+          }
+        `}
+      />
+    </mesh>
+  );
+}
