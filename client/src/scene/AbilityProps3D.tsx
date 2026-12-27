@@ -23,9 +23,14 @@ import {
   getBlockTintColor,
   getBlockWoodMaps,
   getHologramGridAlphaMap,
-  getOrganicSplatAlphaMap,
+  getSmokeCloudMaps,
+  getSoftRadialAlphaMap,
 } from '../utils/woodTexture';
-import { GpuAbilityParticles, VolumetricAbilityShaft } from './GraphicsEffects3D';
+import {
+  GpuAbilityParticles,
+  VolumetricAbilityShaft,
+  VolumetricFogShroud,
+} from './GraphicsEffects3D';
 
 export function ShimWedgeMesh({ wedge }: { wedge: ShimWedgeState }) {
   const woodMaps = useMemo(() => getBlockWoodMaps(2), []);
@@ -656,7 +661,8 @@ export function BabyOilEffect3D({
 
 /**
  * The Rapture 3D Heavenly Light Beam:
- * Shines a tall column of radiant golden-white light straight down from the ceiling onto the raptured block.
+ * Shines a tall column of radiant golden-white light straight down from the ceiling onto the raptured block,
+ * complete with a shadow-casting overhead celestial spotlight, tracking warm point light, and radiant ground pool.
  */
 export function RaptureBeam3D({
   rapture,
@@ -665,54 +671,142 @@ export function RaptureBeam3D({
   rapture: RaptureState;
   towerTopY: number;
 }) {
-  const outerRef = useRef<THREE.Mesh>(null);
   const innerRef = useRef<THREE.Mesh>(null);
   const haloRef = useRef<THREE.Mesh>(null);
+  const outerHaloRef = useRef<THREE.Mesh>(null);
+  const spotTargetRef = useRef<THREE.Object3D>(null);
+  const spotLightRef = useRef<THREE.SpotLight>(null);
+  const trackingLightRef = useRef<THREE.PointLight>(null);
+  const poolMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const beamHeight = towerTopY + 34;
+  const radialAlphaMap = useMemo(() => getSoftRadialAlphaMap(), []);
+
+  useEffect(() => {
+    if (spotLightRef.current && spotTargetRef.current) {
+      spotLightRef.current.target = spotTargetRef.current;
+    }
+  }, []);
 
   useFrame(({ clock }) => {
     const t = clock.elapsedTime;
     const pulse = 1 + Math.sin(t * 5.2) * 0.08;
-    if (outerRef.current) {
-      outerRef.current.scale.set(pulse, 1, pulse);
-      outerRef.current.rotation.y = t * 0.45;
-    }
     if (innerRef.current) {
       innerRef.current.scale.set(0.92 + Math.sin(t * 8.1) * 0.1, 1, 0.92 + Math.sin(t * 8.1) * 0.1);
     }
     if (haloRef.current) {
       haloRef.current.rotation.z = t * 1.1;
     }
+    if (outerHaloRef.current) {
+      outerHaloRef.current.rotation.z = -t * 0.72;
+      outerHaloRef.current.scale.setScalar(pulse);
+    }
+    if (spotLightRef.current) {
+      spotLightRef.current.intensity = 155 + Math.sin(t * 4.5) * 24;
+    }
+    if (trackingLightRef.current) {
+      // Soft pulsing celestial warmth illuminating surrounding Jenga blocks
+      trackingLightRef.current.intensity = 42 + Math.sin(t * 6.4) * 10;
+    }
+    if (poolMatRef.current) {
+      poolMatRef.current.opacity = 0.48 + Math.sin(t * 4.2) * 0.12;
+    }
   });
 
   return (
     <group position={[rapture.originPos[0], 0, rapture.originPos[2]]}>
-      {/* True GLSL Volumetric Heavenly Light Shaft */}
+      {/* Spotlight target anchored at the base of the beam */}
+      <object3D ref={spotTargetRef} position={[0, Math.max(0.2, rapture.originPos[1] - 1.5), 0]} />
+
+      {/* Overhead Shadow-Casting Celestial Spotlight — casts dramatic golden god-ray shadows across tower & table! */}
+      <spotLight
+        ref={spotLightRef}
+        position={[0, Math.max(towerTopY + 18, 28), 0]}
+        color="#fff2c2"
+        intensity={155}
+        distance={60}
+        angle={0.32}
+        penumbra={0.82}
+        decay={1.2}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-bias={-0.0005}
+      />
+
+      {/* Mid-beam warm golden illumination light bathing nearby blocks */}
+      <pointLight
+        ref={trackingLightRef}
+        position={[0, rapture.targetHoldPos[1] + 0.6, 0]}
+        color="#fde68a"
+        intensity={42}
+        distance={22}
+        decay={1.55}
+      />
+
+      {/* Secondary lower fill light so the origin cavity glows warmly */}
+      <pointLight
+        position={[0, Math.max(1.2, rapture.originPos[1] + 0.4), 0]}
+        color="#fef08a"
+        intensity={24}
+        distance={14}
+        decay={1.8}
+      />
+
+      {/* Outer Wide GLSL Volumetric Heavenly Light Shaft */}
       <VolumetricAbilityShaft
-        topRadius={1.35}
-        bottomRadius={2.65}
+        topRadius={1.55}
+        bottomRadius={3.2}
         height={beamHeight}
         position={[0, beamHeight / 2, 0]}
-        color="#fef08a"
-        intensity={0.42}
-        hdrBoost={2.1}
-        streakCount={12}
-        speed={0.9}
+        color="#fde047"
+        intensity={0.36}
+        hdrBoost={1.85}
+        streakCount={14}
+        speed={0.65}
       />
+
+      {/* Inner Intense White-Gold Volumetric Beam */}
+      <VolumetricAbilityShaft
+        topRadius={0.85}
+        bottomRadius={1.75}
+        height={beamHeight}
+        position={[0, beamHeight / 2, 0]}
+        color="#fffbeb"
+        intensity={0.48}
+        hdrBoost={2.35}
+        streakCount={8}
+        speed={-1.05}
+      />
+
       {/* Bright radiant white-gold core */}
       <mesh ref={innerRef} position={[0, beamHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[0.48, 1.05, beamHeight, 22, 1, true]} />
+        <cylinderGeometry args={[0.42, 0.92, beamHeight, 22, 1, true]} />
         <meshBasicMaterial
-          color={[2.4, 2.25, 1.65]}
+          color={[2.6, 2.4, 1.75]}
           transparent
-          opacity={0.32}
+          opacity={0.3}
           side={THREE.DoubleSide}
           depthWrite={false}
           blending={THREE.AdditiveBlending}
           toneMapped={false}
         />
       </mesh>
-      {/* Radiant HDR blooming overhead halo ring */}
+
+      {/* Glowing golden light pool projected on the tabletop beneath the heavenly beam */}
+      <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+        <circleGeometry args={[3.6, 36]} />
+        <meshBasicMaterial
+          ref={poolMatRef}
+          color={[2.4, 2.05, 1.05]}
+          alphaMap={radialAlphaMap}
+          transparent
+          opacity={0.5}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Radiant HDR blooming overhead double halo rings */}
       <mesh
         ref={haloRef}
         position={[0, rapture.targetHoldPos[1] + 1.05, 0]}
@@ -721,28 +815,38 @@ export function RaptureBeam3D({
       >
         <torusGeometry args={[1.65, 0.095, 14, 42]} />
         <meshBasicMaterial
-          color={[2.8, 2.35, 0.75]}
+          color={[2.9, 2.4, 0.78]}
           transparent
-          opacity={0.92}
+          opacity={0.94}
           depthWrite={false}
           toneMapped={false}
         />
       </mesh>
-      <pointLight
-        position={[0, rapture.targetHoldPos[1] + 1.2, 0]}
-        color="#fef08a"
-        intensity={32}
-        distance={18}
-      />
+      <mesh
+        ref={outerHaloRef}
+        position={[0, rapture.targetHoldPos[1] + 1.32, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        raycast={() => null}
+      >
+        <torusGeometry args={[2.35, 0.055, 12, 48]} />
+        <meshBasicMaterial
+          color={[2.4, 2.15, 1.1]}
+          transparent
+          opacity={0.72}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+
       <GpuAbilityParticles
-        count={68}
-        bounds={[3.6, Math.max(12, towerTopY + 5), 3.6]}
+        count={76}
+        bounds={[3.8, Math.max(12, towerTopY + 5), 3.8]}
         position={[0, towerTopY * 0.6 + 2, 0]}
         colorA="#fffbeb"
         colorB="#facc15"
         speed={1.45}
         size={26}
-        hdrBoost={2.25}
+        hdrBoost={2.35}
         mode="RISE"
         seedOffset={71}
       />
@@ -2579,28 +2683,28 @@ export function MirageHellMist3D({
   const startedPerfRef = useRef<number>(performance.now());
   const prevIdRef = useRef<number>(mist.id);
   const groupRef = useRef<THREE.Group>(null);
-  const coreShellRef = useRef<THREE.Mesh>(null);
-  const outerShellRef = useRef<THREE.Mesh>(null);
   const runeRingARef = useRef<THREE.Mesh>(null);
   const runeRingBRef = useRef<THREE.Mesh>(null);
   const puffsGroupRef = useRef<THREE.Group>(null);
   const lightRef = useRef<THREE.PointLight>(null);
 
   const mistHeight = Math.max(12, towerTopY + 4.5);
+  const cloudMaps = useMemo(() => getSmokeCloudMaps(), []);
 
   const puffs = useMemo(
     () =>
-      Array.from({ length: 30 }, (_, i) => {
-        const angle = (i / 30) * Math.PI * 2 * 3;
-        const heightFrac = (i + 0.5) / 30;
+      Array.from({ length: 40 }, (_, i) => {
+        const angle = (i / 40) * Math.PI * 2 * 3;
+        const heightFrac = (i + 0.5) / 40;
         const radius = 2.6 + (i % 4) * 0.95;
         return {
           angle,
           heightFrac,
           radius,
-          size: 2.35 + (i % 4) * 0.65,
-          spin: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 3) * 0.22),
-          color: i % 3 === 0 ? '#581c87' : i % 3 === 1 ? '#7e22ce' : '#4c1d95',
+          size: 4.8 + (i % 4) * 1.15,
+          spin: (i % 2 === 0 ? 1 : -1) * (0.42 + (i % 3) * 0.2),
+          rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.35 + (i % 3) * 0.14),
+          color: i % 3 === 0 ? '#7e22ce' : i % 3 === 1 ? '#9333ea' : '#581c87',
         };
       }),
     []
@@ -2627,20 +2731,6 @@ export function MirageHellMist3D({
       u < 0.18 ? u / 0.18 : u > 0.82 ? Math.max(0, (1 - u) / 0.18) : 1;
     const t = clock.elapsedTime;
 
-    if (coreShellRef.current) {
-      coreShellRef.current.rotation.y = t * 0.7;
-      (coreShellRef.current.material as THREE.MeshStandardMaterial).opacity = Math.min(
-        1,
-        0.99 * opacityEnv
-      );
-    }
-    if (outerShellRef.current) {
-      outerShellRef.current.rotation.y = -t * 0.45;
-      (outerShellRef.current.material as THREE.MeshStandardMaterial).opacity = Math.min(
-        1,
-        0.92 * opacityEnv
-      );
-    }
     if (runeRingARef.current) {
       runeRingARef.current.rotation.z = t * 1.4;
       runeRingARef.current.position.y = mistHeight * 0.35 + Math.sin(t * 2.2) * 0.8;
@@ -2661,9 +2751,11 @@ export function MirageHellMist3D({
           0.6 + p.heightFrac * mistHeight + Math.sin(t * 2.5 + idx) * 0.4,
           Math.sin(a) * r
         );
-        const s = p.size * (0.7 + 0.35 * opacityEnv);
-        child.scale.set(s, s * 0.78, s);
-        ((child as THREE.Mesh).material as THREE.MeshStandardMaterial).opacity = 0.94 * opacityEnv;
+        const s = p.size * (0.72 + 0.35 * opacityEnv);
+        child.scale.set(s * 1.15, s * 0.92, 1);
+        const mat = (child as THREE.Sprite).material as THREE.SpriteMaterial;
+        mat.opacity = 0.85 * opacityEnv;
+        mat.rotation = idx * 0.7 + t * p.rotSpeed;
       });
     }
     if (lightRef.current) {
@@ -2680,41 +2772,28 @@ export function MirageHellMist3D({
         intensity={38}
         distance={26}
       />
-      {/* Completely opaque inner purple cylinder shroud hiding the entire tower */}
-      <mesh ref={coreShellRef} position={[0, mistHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[4.4, 4.7, mistHeight + 1.2, 24]} />
-        <meshStandardMaterial
-          color="#3b0764"
-          emissive="#7e22ce"
-          emissiveIntensity={0.42}
-          roughness={1}
-          transparent
-          opacity={0.99}
-          side={THREE.DoubleSide}
-        />
-      </mesh>
-      {/* Swirling outer mystic purple veil */}
-      <mesh ref={outerShellRef} position={[0, mistHeight / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[5.5, 5.8, mistHeight + 1.8, 24]} />
-        <meshStandardMaterial
-          color="#6b21a8"
-          emissive="#a855f7"
-          emissiveIntensity={0.35}
-          roughness={1}
-          transparent
-          opacity={0.92}
-          side={THREE.DoubleSide}
-        />
-      </mesh>
-      {/* Counter-rotating HDR arcane fuchsia vortex rings + volumetric mist column */}
+      {/* Volumetric Swirling Mystic Shroud hiding the tower cleanly without hard cylinder edges */}
+      <VolumetricFogShroud
+        topRadius={4.5}
+        bottomRadius={4.9}
+        height={mistHeight + 1.6}
+        position={[0, mistHeight / 2, 0]}
+        colorDeep="#2e064f"
+        colorLit="#7e22ce"
+        colorRim="#f0abfc"
+        opacity={0.98}
+        speed={0.85}
+        emissiveBoost={0.32}
+      />
+      {/* Counter-rotating HDR arcane fuchsia vortex rings + volumetric light column */}
       <VolumetricAbilityShaft
         topRadius={5.8}
         bottomRadius={6.2}
         height={mistHeight + 2.0}
         position={[0, mistHeight / 2, 0]}
         color="#a855f7"
-        intensity={0.38}
-        hdrBoost={1.85}
+        intensity={0.42}
+        hdrBoost={1.95}
         streakCount={12}
         speed={1.2}
       />
@@ -2736,21 +2815,19 @@ export function MirageHellMist3D({
         <torusGeometry args={[5.9, 0.12, 14, 56]} />
         <meshBasicMaterial color={[1.9, 0.85, 2.7]} transparent opacity={0.8} depthWrite={false} toneMapped={false} />
       </mesh>
-      {/* Dense billowing purple fog puffs with organic feathered alpha map */}
+      {/* Dense Swirling Alpha-Mapped Billowing Purple Cloud Sprites */}
       <group ref={puffsGroupRef}>
         {puffs.map((p, idx) => (
-          <mesh key={idx} raycast={() => null}>
-            <dodecahedronGeometry args={[1, 1]} />
-            <meshStandardMaterial
+          <sprite key={idx} raycast={() => null}>
+            <spriteMaterial
+              map={cloudMaps.map}
+              alphaMap={cloudMaps.alphaMap}
               color={p.color}
-              emissive="#9333ea"
-              emissiveIntensity={0.42}
-              alphaMap={getOrganicSplatAlphaMap()}
-              roughness={0.95}
               transparent
-              opacity={0.94}
+              opacity={0.85}
+              depthWrite={false}
             />
-          </mesh>
+          </sprite>
         ))}
       </group>
       <GpuAbilityParticles

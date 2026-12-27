@@ -1933,14 +1933,14 @@ export function GameHUD({
               </>
             )}
 
-            <div className="mt-5 grid grid-cols-2 gap-2 text-left">
+            <div className="mt-5 grid grid-cols-2 gap-2.5 text-left">
               {roomState.players.map((p) => (
                 <div
                   key={p.id}
-                  className={`rounded-xl border px-3 py-2 ${
+                  className={`rounded-2xl px-3.5 py-2.5 ${
                     p.id === winner?.id
-                      ? 'border-emerald-500/50 bg-emerald-950/40'
-                      : 'border-stone-800 bg-stone-950/60'
+                      ? 'neu-btn-active border-emerald-400/45'
+                      : 'neu-inset'
                   }`}
                 >
                   <div className="text-xs font-semibold text-stone-200">{p.name}</div>
@@ -1954,13 +1954,13 @@ export function GameHUD({
             <div className="mt-6 flex gap-3">
               <button
                 onClick={onExitToLobby}
-                className="flex-1 rounded-xl border border-stone-700 bg-stone-800 px-4 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-700"
+                className="neu-btn flex-1 rounded-2xl px-4 py-2.5 text-sm font-semibold text-stone-200 cursor-pointer"
               >
                 Lobby
               </button>
               <button
                 onClick={onRematch}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2.5 text-sm font-bold text-stone-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"
+                className="neu-btn-primary flex flex-1 items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-bold cursor-pointer"
               >
                 <RotateCcw className="h-4 w-4" />
                 Rematch

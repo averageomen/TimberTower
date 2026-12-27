@@ -27,7 +27,7 @@ import {
   getMetalBlockMaps,
   getOrganicSplatAlphaMap,
 } from '../utils/woodTexture';
-import { GpuAbilityParticles } from './GraphicsEffects3D';
+import { GpuAbilityParticles, InfernoFlames3D, LiquidDripPhysics3D } from './GraphicsEffects3D';
 
 interface JengaBlockProps {
   block: BlockState;
@@ -148,8 +148,8 @@ export function JengaBlock({
   }, [isTungsten, isHeavy, isIceBlock, isInferno, isBurnBlock, isBouncy, woodMaps]);
 
   const splatAlphaMap = useMemo(
-    () => (isPooped || isBabyOiled ? getOrganicSplatAlphaMap() : null),
-    [isPooped, isBabyOiled]
+    () => (isPooped || isBabyOiled || isGlued ? getOrganicSplatAlphaMap() : null),
+    [isPooped, isBabyOiled, isGlued]
   );
   const hologramAlphaMap = useMemo(
     () => (isLawAndOrderAligning ? getHologramGridAlphaMap() : null),
@@ -453,7 +453,7 @@ export function JengaBlock({
       <RoundedBox
         args={[BLOCK_WIDTH, BLOCK_HEIGHT, BLOCK_LENGTH]}
         radius={0.04}
-        smoothness={3}
+        smoothness={2}
         castShadow
         receiveShadow
         onPointerOver={(e) => {
@@ -591,47 +591,27 @@ export function JengaBlock({
 
       {isInferno && (
         <>
-          {/* Blazing HDR cursed royal-purple & hellfire flames with alpha-mapped wispy edges */}
-          {[-1.55, -0.5, 0.55, 1.55].map((zOff, fIdx) => (
-            <group key={`inf-flame-${fIdx}`} position={[0, BLOCK_HEIGHT / 2 + 0.16, zOff]}>
-              <mesh raycast={() => null}>
-                <coneGeometry args={[0.3, 0.62, 8]} />
-                <meshBasicMaterial
-                  color={fIdx % 2 === 0 ? [2.2, 0.55, 2.6] : [1.85, 0.45, 2.5]}
-                  alphaMap={flameAlphaMap}
-                  transparent
-                  opacity={0.86}
-                  depthWrite={false}
-                  toneMapped={false}
-                />
-              </mesh>
-              <mesh position={[0, -0.05, 0]} raycast={() => null}>
-                <coneGeometry args={[0.15, 0.38, 6]} />
-                <meshBasicMaterial
-                  color={[2.8, 1.35, 0.35]}
-                  alphaMap={flameAlphaMap}
-                  transparent
-                  opacity={0.92}
-                  depthWrite={false}
-                  toneMapped={false}
-                />
-              </mesh>
-            </group>
-          ))}
+          {/* Realistic Animated Alpha-Mapped Inferno Flames with Dynamic Firelight & Shadows */}
+          <InfernoFlames3D
+            blockId={block.id}
+            heightOffset={BLOCK_HEIGHT / 2 + 0.02}
+            castFireShadow={block.id % 3 === 0}
+            alphaMap={flameAlphaMap}
+          />
           <GpuAbilityParticles
             count={46}
-            bounds={[2.1, 1.5, 5.1]}
-            position={[0, 0.42, 0]}
-            colorA="#f0abfc"
-            colorB="#fb923c"
-            speed={1.6}
+            bounds={[2.1, 1.65, 5.1]}
+            position={[0, 0.55, 0]}
+            colorA="#fde047"
+            colorB="#f0abfc"
+            speed={1.65}
             size={24}
-            hdrBoost={2.35}
+            hdrBoost={2.4}
             mode="RISE"
             seedOffset={block.id + 37}
           />
           {!isBeingDragged && (
-            <Html position={[0, 0.52, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
+            <Html position={[0, 0.62, 0]} center distanceFactor={14} zIndexRange={[11, 0]}>
               <div className="pointer-events-none whitespace-nowrap rounded-full border border-fuchsia-300/95 bg-gradient-to-r from-purple-950/95 via-fuchsia-950/95 to-orange-950/95 px-2 py-0.5 text-[10px] font-black text-fuchsia-100 shadow-lg shadow-fuchsia-500/55">
                 ★ 🔥 {infernoTurns}T
               </div>
@@ -711,13 +691,46 @@ export function JengaBlock({
       )}
 
       {isGlued && (
-        <Sparkles
-          count={10}
-          scale={[1.7, 0.5, 4.6]}
-          size={2.0}
-          speed={0.2}
-          color="#bef264"
-        />
+        <>
+          {/* Glossy translucent Superglue seam beads hugging the top & side edges */}
+          <mesh position={[0, BLOCK_HEIGHT / 2 + 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+            <planeGeometry args={[BLOCK_WIDTH * 0.96, BLOCK_LENGTH * 0.94]} />
+            <meshPhysicalMaterial
+              color="#d9f99d"
+              emissive="#65a30d"
+              emissiveIntensity={0.28}
+              alphaMap={splatAlphaMap}
+              roughness={0.04}
+              clearcoat={1.0}
+              clearcoatRoughness={0.02}
+              ior={1.52}
+              envMapIntensity={1.8}
+              transparent
+              opacity={0.72}
+              depthWrite={false}
+            />
+          </mesh>
+          <LiquidDripPhysics3D
+            kind="SUPERGLUE"
+            blockId={block.id}
+            width={BLOCK_WIDTH}
+            height={BLOCK_HEIGHT}
+            length={BLOCK_LENGTH}
+            dropCount={6}
+            fallDistance={1.55}
+          />
+          <GpuAbilityParticles
+            count={16}
+            bounds={[1.8, 0.7, 4.7]}
+            colorA="#d9f99d"
+            colorB="#84cc16"
+            speed={0.35}
+            size={16}
+            hdrBoost={1.35}
+            mode="RISE"
+            seedOffset={block.id + 61}
+          />
+        </>
       )}
 
       {isPooped && (
@@ -793,6 +806,19 @@ export function JengaBlock({
             </Html>
           )}
         </group>
+      )}
+
+      {/* Liquid dripping physics for Baby Oil & Diddy Party coated blocks (gated on Diddy Party so 54 blocks stay 60fps!) */}
+      {isBabyOiled && (!isDiddyPartyOiled || block.id % 3 === 0) && (
+        <LiquidDripPhysics3D
+          kind={isDiddyPartyOiled ? 'DIDDY_PARTY' : 'BABY_OIL'}
+          blockId={block.id}
+          width={BLOCK_WIDTH}
+          height={BLOCK_HEIGHT}
+          length={BLOCK_LENGTH}
+          dropCount={isDiddyPartyOiled ? 4 : 6}
+          fallDistance={1.85}
+        />
       )}
 
       {babyOilPatches.map((patch, idx) => {

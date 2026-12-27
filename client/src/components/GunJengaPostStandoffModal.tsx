@@ -212,8 +212,8 @@ export function GunJengaPostStandoffModal({
     const baseMeta = currentBasePowerUp ? POWER_UP_META[currentBasePowerUp] : null;
 
     return (
-      <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-stone-950/82 p-4 backdrop-blur-md">
-        <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-3xl border border-amber-400/60 bg-gradient-to-b from-stone-900 via-stone-950 to-stone-950 p-5 shadow-2xl shadow-black/90">
+      <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#0d0907]/82 p-4 backdrop-blur-md">
+        <div className="neu-surface flex max-h-[90vh] w-full max-w-3xl flex-col rounded-[28px] p-5">
           {/* Header */}
           <div className="text-center">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-0.5 text-[10px] font-black uppercase tracking-[0.22em] text-amber-300">
@@ -378,8 +378,8 @@ export function GunJengaPostStandoffModal({
     reward.loserName ?? focusLoserPlayer?.name ?? 'The Loser';
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-stone-950/78 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-3xl border border-rose-400/55 bg-gradient-to-b from-stone-900/95 via-stone-950/95 to-stone-950 p-5 text-center shadow-2xl shadow-black/85">
+    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#0d0907]/80 p-4 backdrop-blur-md">
+      <div className="neu-surface w-full max-w-md rounded-[28px] p-5 text-center">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-950/60 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-rose-300">
           {isDuelPunishment
             ? '🔫 Standoff Duel • Punishment Wheel'

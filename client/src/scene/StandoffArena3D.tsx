@@ -37,6 +37,7 @@ import {
   Vec3,
 } from '../types';
 import type { ReplayStandoffSnap } from '../replay/replayTypes';
+import { GpuAbilityParticles } from './GraphicsEffects3D';
 
 const SOLDIER_SCALE = 0.58;
 const STAND_EYE_HEIGHT = 0.52;
@@ -568,7 +569,12 @@ function resolveHorizontalAllBlockCollision(
 }
 
 /**
- * Fortnite-style Dimensional Spatial Rift Portal (jagged electric cyan-white crack + swirling halos + sparks).
+ * Next-Gen Spacetime Tear Rift Portal:
+ *  - Really RIPS open (razor hairline fracture zips open -> physically pries apart to reveal a deep
+ *    swirling purple cosmic galaxy with parallax stars) and ZIPS shut when closing!
+ *  - Concentric GLSL reality-ripple distortion waves with chromatic shimmer + jagged fracture cracks.
+ *  - Dynamic cosmic violet pointLight illuminating the tower, blocks & soldiers in real time.
+ *  - Swirling HDR GPU cosmic sparks.
  */
 function FortniteRift3D({
   position,
@@ -583,92 +589,337 @@ function FortniteRift3D({
 }) {
   const { camera } = useThree();
   const rootRef = useRef<THREE.Group>(null);
-  const ringARef = useRef<THREE.Mesh>(null);
-  const ringBRef = useRef<THREE.Mesh>(null);
+  const tearMatRef = useRef<THREE.ShaderMaterial>(null);
+  const rippleMatRef = useRef<THREE.ShaderMaterial>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
   const shardsRef = useRef<THREE.Group>(null);
-  const curScaleRef = useRef<number>(0.001);
+  // 0 = completely sealed, 0..0.38 = hairline fracture slicing open, 0.38..1.0 = galaxy tear ripped wide open
+  const openProgressRef = useRef<number>(0);
+  const ripplePulseRef = useRef<number>(0);
+  const prevActiveRef = useRef<boolean>(false);
+
+  const tearUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uOpen: { value: 0 },
+    }),
+    []
+  );
+
+  const rippleUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uOpen: { value: 0 },
+      uPulse: { value: 0 },
+    }),
+    []
+  );
 
   useFrame(({ clock }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
-    const targetScale = active ? scale : 0.001;
-    curScaleRef.current = THREE.MathUtils.lerp(
-      curScaleRef.current,
-      targetScale,
-      Math.min(1, dt * (active ? 10 : 12))
-    );
+    const t = clock.elapsedTime;
+
+    // Trigger a reality-shockwave ripple surge whenever the rift starts ripping open OR ripping closed
+    if (active !== prevActiveRef.current) {
+      prevActiveRef.current = active;
+      ripplePulseRef.current = 1.0;
+    }
+    ripplePulseRef.current = Math.max(0, ripplePulseRef.current - dt * 1.45);
+
+    // Smooth non-instant rip-open and rip-close timeline
+    const openSpeed = active ? 2.15 : 2.35;
+    if (active) {
+      openProgressRef.current = Math.min(1, openProgressRef.current + dt * openSpeed);
+    } else {
+      openProgressRef.current = Math.max(0, openProgressRef.current - dt * openSpeed);
+    }
+    const p = openProgressRef.current;
+
+    if (tearMatRef.current) {
+      tearMatRef.current.uniforms.uTime.value = t;
+      tearMatRef.current.uniforms.uOpen.value = p;
+    }
+    if (rippleMatRef.current) {
+      rippleMatRef.current.uniforms.uTime.value = t;
+      rippleMatRef.current.uniforms.uOpen.value = p;
+      rippleMatRef.current.uniforms.uPulse.value = ripplePulseRef.current;
+    }
+
     if (rootRef.current) {
-      rootRef.current.visible = curScaleRef.current > 0.015;
-      rootRef.current.scale.setScalar(curScaleRef.current);
+      rootRef.current.visible = p > 0.004 || ripplePulseRef.current > 0.02;
+      rootRef.current.scale.setScalar(scale);
       if (faceCamera) {
         rootRef.current.lookAt(camera.position);
       } else {
-        rootRef.current.rotation.y = clock.elapsedTime * 1.4;
+        // Billboard gently toward the camera so the galaxy window & reality tear always read cinematically
+        rootRef.current.lookAt(camera.position);
       }
     }
-    const t = clock.elapsedTime;
-    if (ringARef.current) {
-      ringARef.current.rotation.z = t * 3.8;
-    }
-    if (ringBRef.current) {
-      ringBRef.current.rotation.z = -t * 5.2;
-      ringBRef.current.rotation.x = Math.sin(t * 3) * 0.35;
-    }
+
+    // Jagged lightning-glass stress cracks flex out during the rip and pinch back when closing
     if (shardsRef.current) {
-      const jitter = 1 + Math.sin(t * 28) * 0.06;
-      shardsRef.current.scale.set(jitter, jitter, 1);
+      const crackSlice = THREE.MathUtils.smoothstep(p, 0.02, 0.42);
+      const tearSpread = THREE.MathUtils.smoothstep(p, 0.34, 1.0);
+      const jitter = 1 + Math.sin(t * 32) * 0.04;
+      shardsRef.current.scale.set(
+        Math.max(0.001, (0.28 + tearSpread * 0.92) * jitter),
+        Math.max(0.001, crackSlice * 1.05 * jitter),
+        1
+      );
+      shardsRef.current.visible = p > 0.02;
+    }
+
+    // Dynamic cosmic violet-magenta rift light (permanently mounted so zero shader recompiles!)
+    if (lightRef.current) {
+      const surge = 1.0 + ripplePulseRef.current * 0.85 + Math.sin(t * 24) * 0.14;
+      lightRef.current.intensity = p > 0.005 ? 26 * Math.pow(p, 0.7) * surge : 0;
     }
   });
 
   return (
     <group ref={rootRef} position={position} visible={false}>
-      {/* Soft Additive Cyan Aura (zero dynamic pointLights so Three.js never recompiles shaders!) */}
-      <mesh raycast={() => null}>
-        <sphereGeometry args={[1.18, 16, 12]} />
-        <meshBasicMaterial
-          color="#38bdf8"
+      {/* Dynamic Cosmic Purple Rift Lighting */}
+      <pointLight
+        ref={lightRef}
+        position={[0, 0, 0.35]}
+        color="#c084fc"
+        intensity={0}
+        distance={14}
+        decay={1.7}
+      />
+
+      {/* Outer Reality-Ripple Spacetime Distortion Field (concentric lensing rings & chromatic shimmer) */}
+      <mesh position={[0, 0, -0.04]} raycast={() => null}>
+        <planeGeometry args={[4.4, 4.4]} />
+        <shaderMaterial
+          ref={rippleMatRef}
+          uniforms={rippleUniforms}
           transparent
-          opacity={0.18}
           depthWrite={false}
+          side={THREE.DoubleSide}
           blending={THREE.AdditiveBlending}
+          toneMapped={false}
+          vertexShader={`
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `}
+          fragmentShader={`
+            uniform float uTime;
+            uniform float uOpen;
+            uniform float uPulse;
+            varying vec2 vUv;
+
+            void main() {
+              vec2 p = (vUv - 0.5) * 2.0;
+              float r = length(p);
+              if (r > 1.0) discard;
+              float ang = atan(p.y, p.x);
+
+              // Warped spacetime radius (subtle angular gravitational lensing wobble)
+              float warpedR = r + sin(ang * 5.0 - uTime * 3.0) * 0.025 + cos(ang * 8.0 + uTime * 2.2) * 0.015;
+
+              // Expanding concentric ripples in reality
+              float wave1 = sin(warpedR * 26.0 - uTime * 7.5);
+              float wave2 = sin(warpedR * 15.0 - uTime * 4.6 + 1.4);
+              float ring = pow(max(0.0, wave1), 5.0) * 0.65 + pow(max(0.0, wave2), 4.0) * 0.45;
+
+              // Extra tear-open / tear-close shockwave ring
+              float shockR = 1.0 - uPulse;
+              float shockRing = exp(-pow((warpedR - shockR) * 14.0, 2.0)) * uPulse * 1.4;
+
+              // Chromatic aberration shift across the ripple bands (cyan / electric violet / magenta)
+              float radialEnv = smoothstep(1.0, 0.18, r) * smoothstep(0.05, 0.24, r);
+              vec3 colA = vec3(0.45, 1.55, 2.55); // electric cyan-blue
+              vec3 colB = vec3(1.95, 0.65, 2.85); // cosmic violet-magenta
+              vec3 rippleCol = mix(colB, colA, 0.5 + 0.5 * sin(warpedR * 18.0 - uTime * 6.0));
+              vec3 finalCol = rippleCol * ring + vec3(2.4, 1.6, 3.2) * shockRing;
+
+              float visibility = max(smoothstep(0.0, 0.3, uOpen), uPulse * 0.85);
+              float alpha = clamp((ring * 0.52 + shockRing * 0.7) * radialEnv * visibility, 0.0, 0.92);
+              if (alpha < 0.01) discard;
+              gl_FragColor = vec4(finalCol, alpha);
+            }
+          `}
         />
       </mesh>
-      {/* Blinding White-Cyan Spatial Core */}
-      <mesh raycast={() => null}>
-        <octahedronGeometry args={[0.38, 1]} />
-        <meshBasicMaterial color="#ffffff" transparent opacity={0.95} />
+
+      {/* Main Jagged Spacetime Tear Portal — Rips Open to Reveal a Swirling Purple Cosmic Galaxy! */}
+      <mesh position={[0, 0, 0]} raycast={() => null}>
+        <planeGeometry args={[2.9, 3.2]} />
+        <shaderMaterial
+          ref={tearMatRef}
+          uniforms={tearUniforms}
+          transparent
+          depthWrite={false}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+          vertexShader={`
+            varying vec2 vUv;
+            varying vec3 vViewDir;
+            void main() {
+              vUv = uv;
+              vec4 worldPos = modelMatrix * vec4(position, 1.0);
+              vViewDir = normalize(cameraPosition - worldPos.xyz);
+              gl_Position = projectionMatrix * viewMatrix * worldPos;
+            }
+          `}
+          fragmentShader={`
+            uniform float uTime;
+            uniform float uOpen;
+            varying vec2 vUv;
+            varying vec3 vViewDir;
+
+            float hash(vec2 p) {
+              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+            }
+            float noise(vec2 p) {
+              vec2 i = floor(p);
+              vec2 f = fract(p);
+              vec2 u = f * f * (3.0 - 2.0 * f);
+              return mix(
+                mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+                mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+                u.y
+              );
+            }
+            float fbm(vec2 p) {
+              float v = 0.0;
+              float a = 0.5;
+              for (int i = 0; i < 4; i++) {
+                v += a * noise(p);
+                p = p * 2.05 + vec2(1.7, 9.2);
+                a *= 0.5;
+              }
+              return v;
+            }
+
+            void main() {
+              if (uOpen <= 0.002) discard;
+
+              // Normalized portal coords (-1..1) with subtle diagonal cosmic slash tilt
+              vec2 p = (vUv - 0.5) * 2.0;
+              float c = cos(0.18);
+              float s = sin(0.18);
+              vec2 q = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+
+              // Stage 1 (0..0.38): Jagged fracture slices vertically from center -> tips
+              // Stage 2 (0.32..1.0): Tear physically pries wide open horizontally!
+              float sliceLen = smoothstep(0.0, 0.38, uOpen) * 0.88;
+              float tearWidth = smoothstep(0.26, 1.0, uOpen);
+              if (sliceLen <= 0.005) discard;
+
+              float yNorm = abs(q.y) / max(0.001, sliceLen);
+              if (yNorm > 1.08) discard;
+
+              // Jagged lightning-bolt centerline of the rip in space
+              float jag =
+                sin(q.y * 11.0 + 0.7) * 0.075 +
+                sin(q.y * 25.0 - uTime * 4.5) * 0.022 +
+                (noise(vec2(q.y * 6.5, uTime * 0.6)) - 0.5) * 0.11;
+
+              // Diamond-almond tear profile (wide in middle, razor-sharp jagged points at top/bottom)
+              float envY = pow(max(0.0, 1.0 - yNorm * yNorm), 0.72);
+              float halfWidth = (0.012 + tearWidth * 0.56) * envY;
+
+              // Extra jagged fractal edge serrations along the torn fabric of space
+              float edgeJagged = (noise(vec2(q.y * 14.0, sign(q.x - jag) * 3.0 + uTime * 1.4)) - 0.5) * 0.09 * envY;
+              float distToEdge = abs(q.x - jag) - (halfWidth + edgeJagged);
+
+              // Inside the torn rip: Deep Swirling Purple Cosmic Galaxy with View Parallax!
+              vec2 parallax = vViewDir.xy * 0.28;
+              vec2 gUv = q * 1.35 + parallax;
+              float gr = length(gUv);
+              float ga = atan(gUv.y, gUv.x);
+
+              // Spiral galaxy swirl distortion
+              float swirlAngle = ga + 2.8 / (gr + 0.32) - uTime * 0.65;
+              vec2 spiralCoord = vec2(cos(swirlAngle), sin(swirlAngle)) * gr * 2.4;
+
+              float neb1 = fbm(spiralCoord + vec2(uTime * 0.12, -uTime * 0.09));
+              float neb2 = fbm(spiralCoord * 1.8 - vec2(uTime * 0.18, uTime * 0.14));
+              float spiralArm = pow(0.5 + 0.5 * sin(swirlAngle * 2.0 + neb1 * 3.6), 2.0);
+              float coreGlow = exp(-gr * 2.6);
+
+              vec3 deepSpace = vec3(0.025, 0.008, 0.075);
+              vec3 violetNebula = vec3(0.55, 0.12, 0.95);
+              vec3 magentaArm = vec3(1.15, 0.25, 1.45);
+              vec3 cyanDust = vec3(0.28, 0.85, 1.65);
+              vec3 galacticCore = vec3(2.2, 1.5, 2.8);
+
+              vec3 galaxy = deepSpace;
+              galaxy += violetNebula * neb1 * 1.15;
+              galaxy += magentaArm * spiralArm * neb2 * 1.25;
+              galaxy += cyanDust * pow(neb2, 2.6) * 0.85;
+              galaxy += galacticCore * coreGlow * 0.95;
+
+              // Multi-depth twinkling starfield inside the purple galaxy
+              vec2 starGrid1 = floor((gUv + parallax * 0.6) * 28.0);
+              float star1 = step(0.968, hash(starGrid1)) * (0.55 + 0.45 * sin(uTime * 5.0 + hash(starGrid1) * 40.0));
+              vec2 starGrid2 = floor((gUv * 1.4 - parallax * 0.4) * 44.0);
+              float star2 = step(0.978, hash(starGrid2)) * (0.5 + 0.5 * cos(uTime * 7.5 + hash(starGrid2) * 30.0));
+              galaxy += vec3(2.2, 1.9, 2.6) * star1 + vec3(1.4, 2.1, 2.8) * star2;
+
+              // Blinding HDR plasma seam burning along the torn rim of reality
+              float innerMask = smoothstep(0.015, -0.028, distToEdge);
+              float rimGlow = exp(-abs(distToEdge) * 24.0) * envY;
+              float outerHalo = exp(-max(0.0, distToEdge) * 9.0) * envY * 0.55;
+              // Razor white-hot fracture flash when first slicing open or zipping shut
+              float crackFlash = (1.0 - tearWidth * 0.55) * exp(-abs(q.x - jag) * 32.0) * envY;
+
+              vec3 rimCol = mix(vec3(1.6, 0.45, 3.0), vec3(0.65, 2.2, 3.2), 0.35 + 0.35 * sin(q.y * 12.0 - uTime * 8.0));
+              vec3 whiteHot = vec3(3.2, 2.7, 3.6);
+
+              vec3 col = galaxy * innerMask;
+              col += rimCol * (rimGlow * 1.45 + outerHalo);
+              col += whiteHot * (pow(rimGlow, 2.2) * 0.9 + crackFlash * 1.25);
+
+              float alpha = clamp(innerMask * 0.98 + rimGlow * 0.92 + outerHalo * 0.65 + crackFlash * 0.85, 0.0, 1.0);
+              alpha *= smoothstep(0.0, 0.08, uOpen);
+              if (alpha < 0.01) discard;
+
+              gl_FragColor = vec4(col, alpha);
+            }
+          `}
+        />
       </mesh>
-      {/* Jagged Fortnite Rift Fracture Shards (iconic butterfly/crack burst) */}
-      <group ref={shardsRef}>
-        <mesh position={[0, 0, 0]} rotation={[0, 0, 0.15]} raycast={() => null}>
-          <boxGeometry args={[0.14, 1.85, 0.06]} />
-          <meshBasicMaterial color="#e0f2fe" />
+
+      {/* Jagged Cracked Reality Fracture Shards branching off the tear */}
+      <group ref={shardsRef} position={[0, 0, 0.02]}>
+        <mesh position={[0.42, 0.45, 0]} rotation={[0, 0, -0.68]} raycast={() => null}>
+          <boxGeometry args={[0.045, 0.78, 0.02]} />
+          <meshBasicMaterial color={[2.5, 1.1, 3.4]} transparent opacity={0.88} toneMapped={false} />
         </mesh>
-        <mesh position={[0.22, 0.25, 0]} rotation={[0, 0, -0.58]} raycast={() => null}>
-          <boxGeometry args={[0.11, 1.35, 0.05]} />
-          <meshBasicMaterial color="#38bdf8" transparent opacity={0.92} />
+        <mesh position={[-0.44, -0.38, 0]} rotation={[0, 0, -0.58]} raycast={() => null}>
+          <boxGeometry args={[0.04, 0.72, 0.02]} />
+          <meshBasicMaterial color={[1.1, 2.2, 3.4]} transparent opacity={0.85} toneMapped={false} />
         </mesh>
-        <mesh position={[-0.24, -0.22, 0]} rotation={[0, 0, -0.52]} raycast={() => null}>
-          <boxGeometry args={[0.1, 1.25, 0.05]} />
-          <meshBasicMaterial color="#38bdf8" transparent opacity={0.92} />
+        <mesh position={[-0.4, 0.48, 0]} rotation={[0, 0, 0.72]} raycast={() => null}>
+          <boxGeometry args={[0.038, 0.66, 0.02]} />
+          <meshBasicMaterial color={[2.2, 0.85, 3.2]} transparent opacity={0.85} toneMapped={false} />
         </mesh>
-        <mesh position={[-0.25, 0.28, 0]} rotation={[0, 0, 0.66]} raycast={() => null}>
-          <boxGeometry args={[0.09, 1.15, 0.05]} />
-          <meshBasicMaterial color="#7dd3fc" transparent opacity={0.9} />
-        </mesh>
-        <mesh position={[0.25, -0.28, 0]} rotation={[0, 0, 0.62]} raycast={() => null}>
-          <boxGeometry args={[0.09, 1.15, 0.05]} />
-          <meshBasicMaterial color="#818cf8" transparent opacity={0.85} />
+        <mesh position={[0.4, -0.46, 0]} rotation={[0, 0, 0.64]} raycast={() => null}>
+          <boxGeometry args={[0.038, 0.68, 0.02]} />
+          <meshBasicMaterial color={[2.6, 1.4, 3.4]} transparent opacity={0.85} toneMapped={false} />
         </mesh>
       </group>
-      {/* Swirling Cyan Energy Rings */}
-      <mesh ref={ringARef} raycast={() => null}>
-        <torusGeometry args={[0.78, 0.055, 10, 32]} />
-        <meshBasicMaterial color="#38bdf8" transparent opacity={0.85} depthWrite={false} />
-      </mesh>
-      <mesh ref={ringBRef} raycast={() => null}>
-        <torusGeometry args={[1.05, 0.032, 8, 32]} />
-        <meshBasicMaterial color="#a5f3fc" transparent opacity={0.68} depthWrite={false} />
-      </mesh>
+
+      {/* Swirling HDR GPU Cosmic Rift Sparks */}
+      {active && (
+        <GpuAbilityParticles
+          count={38}
+          bounds={[2.2, 2.6, 1.2]}
+          colorA="#f0abfc"
+          colorB="#38bdf8"
+          speed={1.35}
+          size={18}
+          hdrBoost={2.3}
+          mode="SWIRL"
+          seedOffset={Math.round(Math.abs(position[0] * 17 + position[2] * 31)) + 9}
+        />
+      )}
     </group>
   );
 }

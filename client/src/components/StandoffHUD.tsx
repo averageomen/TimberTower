@@ -296,14 +296,14 @@ export function StandoffHUD({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-40 select-none">
-      {/* Electric Cyan-White Fortnite Rift Warp Flash when diving into the camera rift */}
+      {/* Cosmic Purple Galaxy Spacetime Rift Warp Flash when diving through the camera rift */}
       {snapshot.riftFlashOpacity > 0.01 && (
         <div
           className="fixed inset-0"
           style={{
             opacity: snapshot.riftFlashOpacity,
             background:
-              'radial-gradient(circle at 50% 50%, #ffffff 0%, #a5f3fc 42%, #0284c7 100%)',
+              'radial-gradient(circle at 50% 50%, #ffffff 0%, #f0abfc 34%, #7e22ce 68%, #1e1038 100%)',
           }}
         />
       )}

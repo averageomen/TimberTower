@@ -59,7 +59,8 @@ import {
   Vec3,
   ZoneCallTarget,
 } from '../types';
-import { getBlockTintColor, getBlockWoodMaps } from '../utils/woodTexture';
+import { getBlockTintColor, getBlockWoodMaps, getSmokeCloudMaps } from '../utils/woodTexture';
+import { GpuAbilityParticles, VolumetricFogShroud } from './GraphicsEffects3D';
 import {
   BabyOilEffect3D,
   DivineAscension3D,
@@ -485,7 +486,8 @@ function resolveNonOverlappingPlacement(
 
 function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
   const puffsGroupRef = useRef<THREE.Group>(null);
-  const cloudHeight = Math.max(5.2, towerTopY * 0.56);
+  const cloudHeight = Math.max(5.4, towerTopY * 0.58);
+  const cloudMaps = useMemo(() => getSmokeCloudMaps(), []);
 
   const puffs = useMemo(() => {
     const items: Array<{
@@ -494,19 +496,20 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       yNorm: number;
       scale: number;
       speed: number;
+      rotSpeed: number;
       color: string;
     }> = [];
-    const palette = ['#263036', '#313d44', '#3d4b53', '#2b363d', '#47565f'];
-    for (let i = 0; i < 72; i++) {
-      const ring = i % 4;
-      const radius =
-        ring === 0 ? 1.35 : ring === 1 ? 2.35 : ring === 2 ? 3.25 : 4.05;
+    const palette = ['#475569', '#526270', '#64748b', '#3b4854', '#718494'];
+    for (let i = 0; i < 46; i++) {
+      const ring = i % 3;
+      const radius = ring === 0 ? 1.85 : ring === 1 ? 2.95 : 4.05;
       items.push({
         angle: (i * 2.39996) % (Math.PI * 2),
-        radius: radius + ((i * 17) % 10) * 0.05,
-        yNorm: (i + 0.5) / 72,
-        scale: ring === 0 ? 2.1 : ring === 1 ? 2.25 : ring === 2 ? 2.05 : 1.75,
-        speed: (i % 2 === 0 ? 1 : -1) * (0.18 + (i % 5) * 0.04),
+        radius: radius + ((i * 17) % 10) * 0.06,
+        yNorm: (i + 0.5) / 46,
+        scale: ring === 0 ? 4.8 : ring === 1 ? 5.2 : 4.6,
+        speed: (i % 2 === 0 ? 1 : -1) * (0.14 + (i % 5) * 0.03),
+        rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.18 + (i % 4) * 0.07),
         color: palette[i % palette.length],
       });
     }
@@ -522,43 +525,63 @@ function SmokeScreenCloud({ towerTopY }: { towerTopY: number }) {
       const a = p.angle + t * p.speed;
       child.position.set(
         Math.cos(a) * p.radius,
-        0.45 + p.yNorm * cloudHeight + Math.sin(t * 1.0 + idx) * 0.18,
+        0.55 + p.yNorm * cloudHeight + Math.sin(t * 0.9 + idx) * 0.24,
         Math.sin(a) * p.radius
       );
-      const breathe = p.scale * (0.95 + Math.sin(t * 1.2 + idx * 0.7) * 0.08);
-      child.scale.set(breathe * 1.2, breathe * 0.92, breathe * 1.2);
+      const breathe = p.scale * (0.94 + Math.sin(t * 1.1 + idx * 0.7) * 0.09);
+      child.scale.set(breathe * 1.15, breathe * 0.92, 1);
+      const sp = child as THREE.Sprite;
+      if (sp.material) {
+        (sp.material as THREE.SpriteMaterial).rotation = idx * 0.9 + t * p.rotSpeed;
+      }
     });
   });
 
   return (
     <group>
-      {/* Dense inner smoke core concealing the bottom half of the tower with zero peek-through gaps */}
-      <mesh position={[0, cloudHeight * 0.5 + 0.15, 0]} raycast={() => null}>
-        <cylinderGeometry args={[3.15, 3.65, cloudHeight + 0.5, 28]} />
-        <meshStandardMaterial
-          color="#2c373e"
-          roughness={1}
-          metalness={0}
-          transparent
-          opacity={0.965}
-          depthWrite={true}
-        />
-      </mesh>
+      {/* Dense Volumetric GLSL Smoke Core (soft Fresnel edges + swirling fBM fog, zero clay-ball silhouette!) */}
+      <VolumetricFogShroud
+        topRadius={3.35}
+        bottomRadius={3.95}
+        height={cloudHeight + 0.7}
+        position={[0, cloudHeight * 0.5 + 0.2, 0]}
+        colorDeep="#1e293b"
+        colorLit="#64748b"
+        colorRim="#cbd5e1"
+        opacity={0.96}
+        speed={0.42}
+        emissiveBoost={0.06}
+      />
+
+      {/* Soft Alpha-Mapped Billowing Smoke Cloud Billboards */}
       <group ref={puffsGroupRef}>
         {puffs.map((p, idx) => (
-          <mesh key={idx} raycast={() => null}>
-            <sphereGeometry args={[1, 14, 12]} />
-            <meshStandardMaterial
+          <sprite key={idx} raycast={() => null}>
+            <spriteMaterial
+              map={cloudMaps.map}
+              alphaMap={cloudMaps.alphaMap}
               color={p.color}
-              roughness={1}
-              metalness={0}
               transparent
-              opacity={0.97}
-              depthWrite={true}
+              opacity={0.78}
+              depthWrite={false}
             />
-          </mesh>
+          </sprite>
         ))}
       </group>
+
+      {/* Subtle Rising GPU Smoke Wisps */}
+      <GpuAbilityParticles
+        count={64}
+        bounds={[8.4, cloudHeight + 2.2, 8.4]}
+        position={[0, cloudHeight * 0.58 + 0.4, 0]}
+        colorA="#cbd5e1"
+        colorB="#64748b"
+        speed={0.52}
+        size={34}
+        hdrBoost={0.9}
+        mode="RISE"
+        seedOffset={404}
+      />
     </group>
   );
 }

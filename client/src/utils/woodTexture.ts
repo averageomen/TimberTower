@@ -13,6 +13,7 @@ let radialAlphaMapCache: THREE.CanvasTexture | null = null;
 let organicSplatAlphaCache: THREE.CanvasTexture | null = null;
 let hologramGridAlphaCache: THREE.CanvasTexture | null = null;
 let flameAlphaCache: THREE.CanvasTexture | null = null;
+let smokeCloudTexCache: { map: THREE.CanvasTexture; alphaMap: THREE.CanvasTexture } | null = null;
 let iceMapsCache: WoodMaterialMaps | null = null;
 let leadMapsCache: WoodMaterialMaps | null = null;
 let tungstenMapsCache: WoodMaterialMaps | null = null;
@@ -665,10 +666,10 @@ export function getHologramGridAlphaMap(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Vertical wispy flame tongue alpha map for Inferno & Burning Hand fire plumes. */
+/** Vertical wispy multi-tongue flame alpha map for Inferno & Burning Hand fire plumes. */
 export function getFlameAlphaMap(): THREE.CanvasTexture {
   if (flameAlphaCache) return flameAlphaCache;
-  const size = 128;
+  const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -677,23 +678,116 @@ export function getFlameAlphaMap(): THREE.CanvasTexture {
   ctx.fillStyle = 'rgb(0,0,0)';
   ctx.fillRect(0, 0, size, size);
 
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.72,
-    size * 0.05,
-    size * 0.5,
-    size * 0.5,
-    size * 0.48
-  );
-  grad.addColorStop(0, 'rgb(255,255,255)');
-  grad.addColorStop(0.55, 'rgb(200,200,200)');
-  grad.addColorStop(0.85, 'rgb(70,70,70)');
-  grad.addColorStop(1, 'rgb(0,0,0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Sculpted teardrop flame core + 3 wispy rising tongues
+  const tongues = [
+    { cx: 0.5, cy: 0.68, rx: 0.28, ry: 0.34, a: 1.0 },
+    { cx: 0.5, cy: 0.44, rx: 0.18, ry: 0.36, a: 0.88 },
+    { cx: 0.36, cy: 0.62, rx: 0.14, ry: 0.26, a: 0.72 },
+    { cx: 0.64, cy: 0.60, rx: 0.14, ry: 0.28, a: 0.72 },
+    { cx: 0.48, cy: 0.22, rx: 0.08, ry: 0.2, a: 0.6 },
+  ];
+  for (const t of tongues) {
+    ctx.save();
+    ctx.translate(t.cx * size, t.cy * size);
+    ctx.scale(1, t.ry / t.rx);
+    const g = ctx.createRadialGradient(0, 0, size * 0.01, 0, 0, t.rx * size);
+    g.addColorStop(0, `rgba(255,255,255,${t.a})`);
+    g.addColorStop(0.52, `rgba(210,210,210,${t.a * 0.75})`);
+    g.addColorStop(0.85, `rgba(60,60,60,${t.a * 0.35})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, t.rx * size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   flameAlphaCache = tex;
   return tex;
+}
+
+/** Soft billowing volumetric smoke puff texture + feathered alpha map for Smoke Screen & Mirage Hell. */
+export function getSmokeCloudMaps(): { map: THREE.CanvasTexture; alphaMap: THREE.CanvasTexture } {
+  if (smokeCloudTexCache) return smokeCloudTexCache;
+  const size = 256;
+  const rng = createSeededRng(50509);
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d')!;
+
+  const alphaCanvas = document.createElement('canvas');
+  alphaCanvas.width = size;
+  alphaCanvas.height = size;
+  const aCtx = alphaCanvas.getContext('2d')!;
+
+  // Top-lit soft volume shading on the diffuse map
+  const shadeGrad = cCtx.createLinearGradient(0, 0, 0, size);
+  shadeGrad.addColorStop(0, '#e2e8f0');
+  shadeGrad.addColorStop(0.48, '#94a3b8');
+  shadeGrad.addColorStop(1, '#334155');
+  cCtx.fillStyle = shadeGrad;
+  cCtx.fillRect(0, 0, size, size);
+
+  aCtx.fillStyle = 'rgb(0,0,0)';
+  aCtx.fillRect(0, 0, size, size);
+
+  // Layer 22 overlapping soft billowing cloud puffs for a fluffy organic cumulus silhouette
+  for (let i = 0; i < 22; i++) {
+    const angle = (i / 22) * Math.PI * 2 + rng() * 0.5;
+    const dist = i < 4 ? rng() * size * 0.1 : size * (0.12 + rng() * 0.21);
+    const cx = size * 0.5 + Math.cos(angle) * dist;
+    const cy = size * 0.5 + Math.sin(angle) * dist;
+    const r = size * (0.14 + rng() * 0.18);
+
+    const aGrad = aCtx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+    aGrad.addColorStop(0, 'rgba(255,255,255,0.82)');
+    aGrad.addColorStop(0.5, 'rgba(220,220,220,0.48)');
+    aGrad.addColorStop(0.82, 'rgba(90,90,90,0.16)');
+    aGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    aCtx.fillStyle = aGrad;
+    aCtx.beginPath();
+    aCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    aCtx.fill();
+
+    // Subtle internal highlight/shadow mottling on diffuse
+    const lit = cy < size * 0.52;
+    const cGrad = cCtx.createRadialGradient(cx, cy - r * 0.18, r * 0.05, cx, cy, r);
+    cGrad.addColorStop(0, lit ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)');
+    cGrad.addColorStop(1, 'rgba(128,128,128,0)');
+    cCtx.fillStyle = cGrad;
+    cCtx.beginPath();
+    cCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    cCtx.fill();
+  }
+
+  // Ensure smooth circular outer boundary fade so quads NEVER show hard edges
+  aCtx.globalCompositeOperation = 'destination-in';
+  const maskGrad = aCtx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * 0.18,
+    size * 0.5,
+    size * 0.5,
+    size * 0.49
+  );
+  maskGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  maskGrad.addColorStop(0.72, 'rgba(255,255,255,0.92)');
+  maskGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  aCtx.fillStyle = maskGrad;
+  aCtx.fillRect(0, 0, size, size);
+  aCtx.globalCompositeOperation = 'source-over';
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.needsUpdate = true;
+
+  const alphaMap = new THREE.CanvasTexture(alphaCanvas);
+  alphaMap.needsUpdate = true;
+
+  smokeCloudTexCache = { map, alphaMap };
+  return smokeCloudTexCache;
 }

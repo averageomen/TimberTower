@@ -302,8 +302,55 @@ body,
       inset -3px -3px 8px rgba(254, 243, 199, 0.28);
   }
 
-  /* Recessed neumorphic text input */
-  .neu-input {
+  /* Primary emerald-cyan CTA (Bot Match / Update / Go Live) */
+  .neu-btn-emerald {
+    background: linear-gradient(145deg, #34d399, #06b6d4);
+    border: 1px solid rgba(209, 250, 229, 0.45);
+    color: #0b1614;
+    box-shadow:
+      6px 6px 16px rgba(6, 3, 1, 0.78),
+      -4px -4px 12px rgba(52, 211, 153, 0.16),
+      inset 1px 1px 1px rgba(236, 253, 245, 0.48);
+    transition: box-shadow 140ms ease, transform 120ms ease, filter 140ms ease;
+  }
+
+  .neu-btn-emerald:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .neu-btn-emerald:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow:
+      inset 4px 4px 10px rgba(6, 78, 59, 0.55),
+      inset -3px -3px 8px rgba(209, 250, 229, 0.25);
+  }
+
+  /* Primary cosmic purple CTA (AI Patch / 6-AI Evolution) */
+  .neu-btn-purple {
+    background: linear-gradient(145deg, #c084fc, #7e22ce);
+    border: 1px solid rgba(245, 208, 254, 0.42);
+    color: #ffffff;
+    box-shadow:
+      6px 6px 16px rgba(6, 3, 1, 0.78),
+      -4px -4px 12px rgba(192, 132, 252, 0.18),
+      inset 1px 1px 1px rgba(250, 232, 255, 0.35);
+    transition: box-shadow 140ms ease, transform 120ms ease, filter 140ms ease;
+  }
+
+  .neu-btn-purple:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+
+  .neu-btn-purple:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow:
+      inset 4px 4px 10px rgba(59, 7, 100, 0.65),
+      inset -3px -3px 8px rgba(245, 208, 254, 0.2);
+  }
+
+  /* Recessed neumorphic text input & select */
+  .neu-input,
+  .neu-select {
     background: #16110e;
     border: 1px solid rgba(255, 218, 175, 0.08);
     box-shadow:
@@ -312,7 +359,8 @@ body,
     transition: border-color 150ms ease, box-shadow 150ms ease;
   }
 
-  .neu-input:focus {
+  .neu-input:focus,
+  .neu-select:focus {
     outline: none;
     border-color: rgba(251, 191, 36, 0.5);
     box-shadow:

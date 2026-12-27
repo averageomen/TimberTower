@@ -168,8 +168,8 @@ export function DebuffWheelModal({
   const landedStyle = WEDGE_STYLES[myDebuff];
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-stone-950/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-3xl border border-amber-400/45 bg-gradient-to-b from-stone-900/95 via-stone-950/95 to-stone-950 p-5 text-center shadow-2xl shadow-black/80">
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#0d0907]/78 p-4 backdrop-blur-md">
+      <div className="neu-surface w-full max-w-md rounded-[28px] p-5 text-center">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-3 py-0.5 text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">
           🤝 Group Effort • Round {groupEffort.roundNumber}
         </div>

@@ -291,7 +291,7 @@ export function PostProcessingPipeline({
         type: THREE.HalfFloatType,
         stencilBuffer: true,
         depthBuffer: true,
-        samples: 2,
+        samples: 0,
       }
     );
 
@@ -304,7 +304,13 @@ export function PostProcessingPipeline({
 
     let bloomPass: UnrealBloomPass | null = null;
     if (hdrBloom) {
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.36, 0.52, 0.92);
+      // Half-res bloom target gives identical soft HDR glow at 4x lower fill cost on Windows ANGLE
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
+        0.36,
+        0.52,
+        0.92
+      );
       composer.addPass(bloomPass);
     }
 
@@ -327,7 +333,10 @@ export function PostProcessingPipeline({
     composerBundle.composer.setPixelRatio(gl.getPixelRatio());
     composerBundle.composer.setSize(width, height);
     if (composerBundle.bloomPass) {
-      composerBundle.bloomPass.resolution.set(width, height);
+      composerBundle.bloomPass.resolution.set(
+        Math.max(1, Math.floor(width * 0.5)),
+        Math.max(1, Math.floor(height * 0.5))
+      );
     }
   }, [composerBundle, size.width, size.height, gl]);
 
@@ -629,5 +638,534 @@ export function VolumetricAbilityShaft({
         `}
       />
     </mesh>
+  );
+}
+
+/**
+ * Dense Volumetric Fog Shroud with animated swirling fBM-style noise & soft Fresnel edges.
+ * Conceals the tower completely in the core while fading softly at silhouette & top/bottom edges
+ * (no hard cylinder or clay-sphere look!). Used by Smoke Screen & Mirage Hell.
+ */
+export function VolumetricFogShroud({
+  topRadius = 3.6,
+  bottomRadius = 4.2,
+  height = 8,
+  position = [0, 4, 0] as [number, number, number],
+  colorDeep = '#1f2930',
+  colorLit = '#64748b',
+  colorRim = '#94a3b8',
+  opacity = 0.96,
+  speed = 0.45,
+  emissiveBoost = 0.15,
+}: {
+  topRadius?: number;
+  bottomRadius?: number;
+  height?: number;
+  position?: [number, number, number];
+  colorDeep?: string;
+  colorLit?: string;
+  colorRim?: string;
+  opacity?: number;
+  speed?: number;
+  emissiveBoost?: number;
+}) {
+  const matRef = useRef<THREE.ShaderMaterial | null>(null);
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uColorDeep: { value: new THREE.Color(colorDeep) },
+      uColorLit: { value: new THREE.Color(colorLit) },
+      uColorRim: { value: new THREE.Color(colorRim) },
+      uOpacity: { value: opacity },
+      uSpeed: { value: speed },
+      uEmissiveBoost: { value: emissiveBoost },
+    }),
+    [colorDeep, colorLit, colorRim, opacity, speed, emissiveBoost]
+  );
+
+  useFrame(({ clock }) => {
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.elapsedTime;
+      matRef.current.uniforms.uOpacity.value = opacity;
+    }
+  });
+
+  return (
+    <mesh position={position} raycast={() => null}>
+      <cylinderGeometry args={[topRadius, bottomRadius, height, 36, 12, false]} />
+      <shaderMaterial
+        ref={matRef}
+        uniforms={uniforms}
+        transparent
+        depthWrite={false}
+        side={THREE.DoubleSide}
+        vertexShader={`
+          uniform float uTime;
+          uniform float uSpeed;
+          varying vec2 vUv;
+          varying vec3 vNormalWorld;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec3 pos = position;
+            // Gentle billowing surface displacement so silhouette undulates like real clouds
+            float billow =
+              sin(pos.y * 1.45 - uTime * uSpeed * 1.6 + pos.x * 0.9) * 0.24 +
+              cos(pos.z * 1.15 + uTime * uSpeed * 1.2 - pos.y * 0.8) * 0.18;
+            pos.xz += normalize(pos.xz + vec2(0.0001)) * billow;
+            vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+            vNormalWorld = normalize(mat3(modelMatrix) * normal);
+            vViewDir = normalize(cameraPosition - worldPos.xyz);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `}
+        fragmentShader={`
+          uniform float uTime;
+          uniform vec3 uColorDeep;
+          uniform vec3 uColorLit;
+          uniform vec3 uColorRim;
+          uniform float uOpacity;
+          uniform float uSpeed;
+          uniform float uEmissiveBoost;
+          varying vec2 vUv;
+          varying vec3 vNormalWorld;
+          varying vec3 vViewDir;
+
+          float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+          float noise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+              mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float a = 0.5;
+            for (int i = 0; i < 4; i++) {
+              v += a * noise(p);
+              p *= 2.04;
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            vec2 uv1 = vec2(vUv.x * 5.0 + uTime * uSpeed * 0.22, vUv.y * 3.0 - uTime * uSpeed * 0.35);
+            vec2 uv2 = vec2(vUv.x * 7.0 - uTime * uSpeed * 0.16, vUv.y * 4.0 - uTime * uSpeed * 0.22);
+            float n = fbm(uv1) * 0.65 + fbm(uv2) * 0.35;
+
+            // Soft top & silhouette Fresnel fade so smoke has wispy edges while staying dense in core
+            float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
+            float edgeSoft = smoothstep(0.04, 0.42, ndotv);
+            float topSoft = smoothstep(1.0, 0.72, vUv.y + (n - 0.5) * 0.22);
+            float bottomSoft = smoothstep(0.0, 0.12, vUv.y);
+
+            // Overhead directional lighting + warm rim scattering
+            float topLit = clamp(vNormalWorld.y * 0.5 + 0.55, 0.0, 1.0);
+            vec3 col = mix(uColorDeep, uColorLit, clamp(n * 0.85 + topLit * 0.38, 0.0, 1.0));
+            float rim = pow(1.0 - ndotv, 2.2);
+            col = mix(col, uColorRim, rim * 0.45);
+            col += uColorRim * uEmissiveBoost * n;
+
+            float alpha = clamp((0.72 + n * 0.45) * edgeSoft * topSoft * bottomSoft * uOpacity, 0.0, 0.98);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `}
+      />
+    </mesh>
+  );
+}
+
+/**
+ * Realistic Animated Inferno Flames with:
+ * - Alpha-mapped sculpted billowing GLSL fire plumes (inner white-gold core + hellfire orange/magenta outer flame)
+ * - Real dynamic flickering pointLight (with shadow mapping on hero blocks!) casting firelight & shadows onto the tower
+ * - Rising HDR GPU embers
+ */
+export function InfernoFlames3D({
+  blockId,
+  heightOffset,
+  castFireShadow = false,
+  alphaMap,
+}: {
+  blockId: number;
+  heightOffset: number;
+  castFireShadow?: boolean;
+  alphaMap: THREE.CanvasTexture | null;
+}) {
+  const lightRef = useRef<THREE.PointLight | null>(null);
+  const flameMatRef = useRef<THREE.ShaderMaterial | null>(null);
+
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uSeed: { value: blockId * 1.37 },
+      uAlphaMap: { value: alphaMap },
+    }),
+    [blockId, alphaMap]
+  );
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    if (flameMatRef.current) {
+      flameMatRef.current.uniforms.uTime.value = t;
+    }
+    if (lightRef.current) {
+      const flicker =
+        1.0 +
+        Math.sin(t * 17.3 + blockId * 2.1) * 0.22 +
+        Math.cos(t * 29.7 + blockId * 1.3) * 0.14;
+      lightRef.current.intensity = (castFireShadow ? 11.5 : 5.5) * flicker;
+    }
+  });
+
+  const plumeOffsets = useMemo(
+    () => [
+      { z: -1.65, x: 0.08, s: 0.95, rot: 0.2 },
+      { z: -0.62, x: -0.1, s: 1.15, rot: 0.8 },
+      { z: 0.55, x: 0.09, s: 1.12, rot: -0.4 },
+      { z: 1.62, x: -0.06, s: 0.92, rot: 0.5 },
+    ],
+    []
+  );
+
+  return (
+    <group position={[0, heightOffset, 0]}>
+      {/* Dynamic Flickering Fire Light (casts real-time shadows onto nearby blocks & table!) */}
+      <pointLight
+        ref={lightRef}
+        position={[0, 0.72, 0]}
+        color="#ff7a29"
+        intensity={castFireShadow ? 11.5 : 5.5}
+        distance={9.5}
+        decay={1.85}
+        castShadow={castFireShadow}
+        shadow-mapSize={[512, 512]}
+        shadow-bias={-0.0025}
+      />
+
+      {/* Crossed Animated GLSL Alpha-Mapped Fire Plumes */}
+      {plumeOffsets.map((p, idx) => (
+        <group
+          key={idx}
+          position={[p.x, 0.42 * p.s, p.z]}
+          rotation={[0, p.rot, 0]}
+          scale={[0.82 * p.s, 1.05 * p.s, 0.82 * p.s]}
+        >
+          {[0, Math.PI / 3, (2 * Math.PI) / 3].map((angle, cardIdx) => (
+            <mesh
+              key={cardIdx}
+              rotation={[0, angle, 0]}
+              castShadow={castFireShadow && cardIdx === 0 && idx % 2 === 0}
+              raycast={() => null}
+            >
+              <planeGeometry args={[1.05, 1.25, 4, 8]} />
+              <shaderMaterial
+                ref={idx === 0 && cardIdx === 0 ? flameMatRef : undefined}
+                uniforms={uniforms}
+                transparent
+                depthWrite={false}
+                side={THREE.DoubleSide}
+                blending={THREE.AdditiveBlending}
+                toneMapped={false}
+                vertexShader={`
+                  uniform float uTime;
+                  uniform float uSeed;
+                  varying vec2 vUv;
+                  void main() {
+                    vUv = uv;
+                    vec3 pos = position;
+                    // Animated licking fire sway stronger near the flame tip
+                    float tip = smoothstep(0.0, 1.0, uv.y);
+                    pos.x += sin(uTime * 11.5 + uv.y * 5.2 + uSeed) * 0.14 * tip;
+                    pos.z += cos(uTime * 9.8 + uv.y * 4.5 + uSeed * 1.4) * 0.11 * tip;
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+                  }
+                `}
+                fragmentShader={`
+                  uniform float uTime;
+                  uniform float uSeed;
+                  uniform sampler2D uAlphaMap;
+                  varying vec2 vUv;
+                  void main() {
+                    // Distort UVs with rising flame turbulence
+                    vec2 uv = vUv;
+                    float wave = sin(uv.y * 10.0 - uTime * 13.0 + uSeed) * 0.06 * uv.y;
+                    uv.x = clamp(uv.x + wave, 0.01, 0.99);
+
+                    float mask = texture2D(uAlphaMap, uv).r;
+                    float flicker = 0.78 + 0.22 * sin(uTime * 18.0 - uv.y * 9.0 + uSeed);
+                    float alpha = smoothstep(0.12, 0.85, mask * flicker) * smoothstep(1.0, 0.72, vUv.y);
+                    if (alpha < 0.02) discard;
+
+                    // White-yellow hot core -> blazing orange -> cursed Inferno royal fuchsia tips
+                    vec3 coreCol = vec3(3.2, 2.5, 1.1);
+                    vec3 midCol = vec3(2.8, 0.95, 0.25);
+                    vec3 tipCol = vec3(2.1, 0.35, 2.5);
+                    vec3 col = mix(coreCol, midCol, smoothstep(0.15, 0.55, vUv.y));
+                    col = mix(col, tipCol, smoothstep(0.48, 0.92, vUv.y));
+
+                    gl_FragColor = vec4(col, alpha * 0.92);
+                  }
+                `}
+              />
+            </mesh>
+          ))}
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Real 3-Phase Liquid Dripping Physics for Superglue (viscous sticky strands) & Baby Oil / Diddy Party (glossy fast drips):
+ *  - Phase 1: Surface-tension bead swells on the block edge & stretches a clinging liquid neck downward.
+ *  - Phase 2: Teardrop detaches and accelerates under real gravity (y = -0.5 * g * t^2) with velocity stretch.
+ *  - Phase 3: Splashes into an expanding glossy puddle ripple & micro-beads on impact below.
+ */
+export function LiquidDripPhysics3D({
+  kind,
+  blockId,
+  width,
+  height,
+  length,
+  dropCount = 6,
+  fallDistance = 1.65,
+}: {
+  kind: 'SUPERGLUE' | 'BABY_OIL' | 'DIDDY_PARTY';
+  blockId: number;
+  width: number;
+  height: number;
+  length: number;
+  dropCount?: number;
+  fallDistance?: number;
+}) {
+  const dropsGroupRef = useRef<THREE.Group | null>(null);
+  const necksGroupRef = useRef<THREE.Group | null>(null);
+  const splashesGroupRef = useRef<THREE.Group | null>(null);
+
+  const isGlue = kind === 'SUPERGLUE';
+  const isDiddy = kind === 'DIDDY_PARTY';
+
+  // Physical material parameters per liquid viscosity
+  const liquidProps = useMemo(() => {
+    if (isGlue) {
+      return {
+        color: '#bef264',
+        emissive: '#65a30d',
+        emissiveIntensity: 0.34,
+        ior: 1.52,
+        opacity: 0.88,
+        gravity: 5.4,
+        cycleMin: 2.8,
+        cycleSpan: 1.8,
+        hangFrac: 0.56, // High viscosity: long sticky hang & stretch before snapping
+        neckMaxLen: 0.52,
+        baseRadius: 0.068,
+      };
+    }
+    if (isDiddy) {
+      return {
+        color: '#f0abfc',
+        emissive: '#a855f7',
+        emissiveIntensity: 0.72,
+        ior: 1.47,
+        opacity: 0.86,
+        gravity: 9.8,
+        cycleMin: 1.45,
+        cycleSpan: 1.15,
+        hangFrac: 0.34, // Low viscosity: slick fast-forming oil drops
+        neckMaxLen: 0.24,
+        baseRadius: 0.062,
+      };
+    }
+    return {
+      color: '#fbcfe8',
+      emissive: '#f472b6',
+      emissiveIntensity: 0.42,
+      ior: 1.47,
+      opacity: 0.84,
+      gravity: 9.6,
+      cycleMin: 1.6,
+      cycleSpan: 1.2,
+      hangFrac: 0.36,
+      neckMaxLen: 0.24,
+      baseRadius: 0.058,
+    };
+  }, [isGlue, isDiddy]);
+
+  const seeds = useMemo(() => {
+    let s = (blockId * 2654435761 + (isGlue ? 101 : isDiddy ? 303 : 202)) >>> 0;
+    const rng = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const halfW = width * 0.5;
+    const halfL = length * 0.5;
+    return Array.from({ length: dropCount }, (_, i) => {
+      const side = i % 2 === 0 ? 1 : -1;
+      const alongEnd = i % 5 === 0;
+      const x = alongEnd ? (rng() - 0.5) * width * 0.75 : side * (halfW - 0.02);
+      const z = alongEnd ? side * (halfL - 0.03) : (rng() - 0.5) * length * 0.86;
+      const cycleDur = liquidProps.cycleMin + rng() * liquidProps.cycleSpan;
+      const phase = rng() * cycleDur;
+      const sizeMul = 0.78 + rng() * 0.48;
+      const dropDist = fallDistance * (0.72 + rng() * 0.55);
+      return { x, z, cycleDur, phase, sizeMul, dropDist };
+    });
+  }, [blockId, width, length, dropCount, fallDistance, isGlue, isDiddy, liquidProps]);
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const edgeY = -height * 0.46;
+    const { hangFrac, gravity, neckMaxLen, baseRadius } = liquidProps;
+    const splashFracStart = 0.84;
+
+    if (!dropsGroupRef.current || !necksGroupRef.current || !splashesGroupRef.current) return;
+
+    for (let i = 0; i < seeds.length; i++) {
+      const seed = seeds[i];
+      const dropMesh = dropsGroupRef.current.children[i];
+      const neckMesh = necksGroupRef.current.children[i];
+      const splashMesh = splashesGroupRef.current.children[i];
+      if (!dropMesh || !neckMesh || !splashMesh) continue;
+
+      const u = ((t + seed.phase) % seed.cycleDur) / seed.cycleDur;
+      const r = baseRadius * seed.sizeMul;
+
+      if (u < hangFrac) {
+        // Phase 1: Surface-tension bead swells & viscous liquid neck stretches downward
+        const hu = u / hangFrac;
+        const swell = Math.pow(Math.min(1, hu * 1.35), 0.75);
+        const sag = Math.pow(hu, 2.2) * neckMaxLen;
+
+        dropMesh.visible = swell > 0.05;
+        dropMesh.position.set(seed.x, edgeY - sag - r * 0.5, seed.z);
+        // Teardrop elongates vertically right before snapping
+        const stretchY = 1.0 + Math.pow(hu, 2.4) * (isGlue ? 1.45 : 0.85);
+        const pinchXZ = 1.0 / Math.sqrt(stretchY);
+        dropMesh.scale.set(r * swell * pinchXZ, r * swell * stretchY, r * swell * pinchXZ);
+
+        // Viscous clinging liquid strand connecting block edge to swelling drop
+        const showNeck = hu > 0.22;
+        neckMesh.visible = showNeck;
+        if (showNeck) {
+          const neckLen = Math.max(0.02, sag + r * 0.4);
+          const neckThick = r * (isGlue ? 0.46 : 0.28) * (1.15 - hu * 0.65);
+          neckMesh.position.set(seed.x, edgeY - neckLen * 0.5, seed.z);
+          neckMesh.scale.set(neckThick, neckLen, neckThick);
+        }
+
+        splashMesh.visible = false;
+      } else if (u < splashFracStart) {
+        // Phase 2: Detached droplet falls under real gravity acceleration (y = y0 - 0.5 * g * dt^2)
+        const fallWindow = splashFracStart - hangFrac;
+        const fu = (u - hangFrac) / fallWindow;
+        // Scale time so drop covers seed.dropDist cleanly with genuine quadratic gravity curve
+        const fallSecTotal = Math.sqrt((2 * seed.dropDist) / gravity);
+        const fallSec = fu * fallSecTotal;
+        const distFallen = 0.5 * gravity * fallSec * fallSec;
+        const vel = gravity * fallSec;
+
+        dropMesh.visible = true;
+        dropMesh.position.set(seed.x, edgeY - neckMaxLen - distFallen, seed.z);
+        const velStretch = 1.15 + Math.min(1.65, vel * (isGlue ? 0.16 : 0.22));
+        const narrow = 1.0 / Math.sqrt(velStretch);
+        dropMesh.scale.set(r * narrow, r * velStretch, r * narrow);
+
+        // Snap-back elastic recoil of the liquid strand right after detachment
+        const snapU = fu * 5.0;
+        if (snapU < 1.0) {
+          neckMesh.visible = true;
+          const recoilLen = neckMaxLen * (1.0 - snapU) * 0.65;
+          const recoilThick = r * (isGlue ? 0.34 : 0.18) * (1.0 - snapU);
+          neckMesh.position.set(seed.x, edgeY - recoilLen * 0.5, seed.z);
+          neckMesh.scale.set(recoilThick, Math.max(0.01, recoilLen), recoilThick);
+        } else {
+          neckMesh.visible = false;
+        }
+
+        splashMesh.visible = false;
+      } else {
+        // Phase 3: Impact splash ripple on the surface below
+        const su = (u - splashFracStart) / (1.0 - splashFracStart);
+        dropMesh.visible = false;
+        neckMesh.visible = false;
+        splashMesh.visible = true;
+        splashMesh.position.set(seed.x, edgeY - neckMaxLen - seed.dropDist + 0.02, seed.z);
+        const ringScale = r * (1.2 + su * (isGlue ? 2.6 : 4.2));
+        splashMesh.scale.set(ringScale, ringScale, 1);
+        const smat = (splashMesh as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        smat.opacity = (1.0 - su) * 0.72;
+      }
+    }
+  });
+
+  return (
+    <group>
+      {/* Falling & hanging clearcoat liquid droplets */}
+      <group ref={dropsGroupRef}>
+        {seeds.map((_, idx) => (
+          <mesh key={`drop-${idx}`} raycast={() => null}>
+            <sphereGeometry args={[1, 10, 10]} />
+            <meshPhysicalMaterial
+              color={liquidProps.color}
+              emissive={liquidProps.emissive}
+              emissiveIntensity={liquidProps.emissiveIntensity}
+              roughness={0.03}
+              metalness={isDiddy ? 0.3 : 0.08}
+              clearcoat={1.0}
+              clearcoatRoughness={0.02}
+              ior={liquidProps.ior}
+              reflectivity={1.0}
+              envMapIntensity={1.85}
+              transparent
+              opacity={liquidProps.opacity}
+            />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Viscous liquid strands stretching before snap */}
+      <group ref={necksGroupRef}>
+        {seeds.map((_, idx) => (
+          <mesh key={`neck-${idx}`} visible={false} raycast={() => null}>
+            <cylinderGeometry args={[0.85, 0.45, 1, 8]} />
+            <meshPhysicalMaterial
+              color={liquidProps.color}
+              emissive={liquidProps.emissive}
+              emissiveIntensity={liquidProps.emissiveIntensity * 0.85}
+              roughness={0.04}
+              clearcoat={1.0}
+              ior={liquidProps.ior}
+              transparent
+              opacity={liquidProps.opacity * 0.82}
+            />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Impact splash ripples */}
+      <group ref={splashesGroupRef}>
+        {seeds.map((_, idx) => (
+          <mesh key={`splash-${idx}`} rotation={[-Math.PI / 2, 0, 0]} visible={false} raycast={() => null}>
+            <ringGeometry args={[0.55, 1.0, 18]} />
+            <meshBasicMaterial
+              color={liquidProps.color}
+              transparent
+              opacity={0.7}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
+      </group>
+    </group>
   );
 }

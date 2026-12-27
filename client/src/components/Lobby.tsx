@@ -440,7 +440,7 @@ function GameModePanel({
   );
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-stone-800 bg-stone-950/60 p-3">
+    <div className="neu-inset space-y-3 rounded-2xl p-3.5">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-400">
           <Sliders className="h-3.5 w-3.5 text-amber-400" />
@@ -451,7 +451,7 @@ function GameModePanel({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         {GAME_MODE_CARDS.map((card) => {
           const active = activeTopMode === card.id;
           return (
@@ -460,13 +460,13 @@ function GameModePanel({
               type="button"
               disabled={!editable}
               onClick={() => handleTopModeClick(card.id)}
-              className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
+              className={`rounded-2xl px-3 py-2.5 text-left text-xs transition ${
                 card.fullWidth ? 'col-span-2 ' : ''
               }${
                 active
-                  ? card.accent
-                  : 'border-stone-800 bg-stone-900/70 text-stone-400 hover:text-stone-200'
-              } ${!editable ? 'cursor-default' : ''}`}
+                  ? `neu-btn-active ${card.accent}`
+                  : 'neu-btn text-stone-300/85 hover:text-amber-100'
+              } ${!editable ? 'cursor-default' : 'cursor-pointer'}`}
             >
               <div className="font-bold">{card.title}</div>
               <div className="text-[10px] opacity-80">
@@ -480,7 +480,7 @@ function GameModePanel({
       </div>
 
       {isElimination && (
-        <div className="space-y-2 rounded-xl border border-orange-500/35 bg-orange-950/25 p-2.5">
+        <div className="neu-inset space-y-2 rounded-2xl border border-orange-500/25 p-3">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-[11px] font-bold text-orange-200">
               <Flame className="h-3.5 w-3.5 text-orange-400" />
@@ -490,7 +490,7 @@ function GameModePanel({
               Collapse eliminates 1 &amp; restores tower
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
             {ELIMINATION_SUBMODES.map((sub) => {
               const active = eliminationSubmode === sub.id;
               return (
@@ -499,11 +499,11 @@ function GameModePanel({
                   type="button"
                   disabled={!editable}
                   onClick={() => onSelectGameMode('ELIMINATION', sub.id)}
-                  className={`rounded-lg border px-2 py-1.5 text-left text-[11px] transition ${
+                  className={`rounded-xl px-2.5 py-2 text-left text-[11px] transition ${
                     active
-                      ? sub.accent
-                      : 'border-stone-800 bg-stone-900/75 text-stone-400 hover:text-stone-200'
-                  } ${!editable ? 'cursor-default' : ''}`}
+                      ? `neu-btn-active ${sub.accent}`
+                      : 'neu-btn text-stone-300/80 hover:text-amber-100'
+                  } ${!editable ? 'cursor-default' : 'cursor-pointer'}`}
                 >
                   <div className="font-bold">{sub.title}</div>
                   <div className="text-[9.5px] opacity-80">{sub.subtitle}</div>
@@ -515,11 +515,11 @@ function GameModePanel({
       )}
 
       {presetMode === 'STANDARD' && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-500/35 bg-purple-950/30 px-3 py-2">
+        <div className="neu-btn flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
               <span>★ Super Power-Ups</span>
-              <span className="rounded bg-purple-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-purple-200">
+              <span className="neu-inset rounded-md px-1.5 py-0.5 text-[9.5px] font-bold text-purple-200">
                 1:3 Chance
               </span>
             </div>
@@ -531,16 +531,16 @@ function GameModePanel({
             type="button"
             disabled={!editable}
             onClick={() => onToggleSuperPowerUps(!superPowerUpsEnabled)}
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition ${
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
               superPowerUpsEnabled
-                ? 'border-purple-400/80 bg-purple-500/80'
-                : 'border-stone-700 bg-stone-800'
+                ? 'bg-purple-500/85 shadow-[inset_2px_2px_6px_rgba(0,0,0,0.45)]'
+                : 'neu-inset'
             } ${!editable ? 'cursor-default opacity-75' : 'cursor-pointer hover:brightness-110'}`}
             aria-pressed={superPowerUpsEnabled}
             title={superPowerUpsEnabled ? 'Disable Super Power-Ups' : 'Enable Super Power-Ups'}
           >
             <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+              className={`inline-block h-4 w-4 transform rounded-full bg-amber-50 shadow-md transition ${
                 superPowerUpsEnabled ? 'translate-x-5' : 'translate-x-1'
               }`}
             />
@@ -1045,6 +1045,8 @@ export function Lobby({
   const [offlineDismissedUpdate, setOfflineDismissedUpdate] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateAnimStage, setUpdateAnimStage] = useState<'IDLE' | 'THINNING' | 'DRAINING' | 'FILLING'>('IDLE');
+  const updateAnimTimersRef = useRef<number[]>([]);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [showPatchNotes, setShowPatchNotes] = useState(true);
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
@@ -1338,12 +1340,23 @@ export function Lobby({
     }
     setUpdatingNow(true);
     setUpdateProgress(0);
+    // 3-Stage Morph Animation: 1) Button thins into capsule -> 2) Colors drain right-to-left -> 3) Progress bar fills left-to-right!
+    for (const id of updateAnimTimersRef.current) window.clearTimeout(id);
+    updateAnimTimersRef.current = [];
+    setUpdateAnimStage('THINNING');
+    updateAnimTimersRef.current.push(
+      window.setTimeout(() => setUpdateAnimStage('DRAINING'), 320),
+      window.setTimeout(() => setUpdateAnimStage('FILLING'), 720)
+    );
     try {
       await startAppSelfUpdate(
         effectiveUpdateInfo.downloadUrl,
         effectiveUpdateInfo.releasePageUrl
       );
     } catch (err) {
+      for (const id of updateAnimTimersRef.current) window.clearTimeout(id);
+      updateAnimTimersRef.current = [];
+      setUpdateAnimStage('IDLE');
       setUpdatingNow(false);
       setUpdateError(err instanceof Error ? err.message : 'Update failed.');
     }
@@ -1622,8 +1635,8 @@ export function Lobby({
           {hasUpdateAvailable && effectiveUpdateInfo && !offlineDismissedUpdate ? (
             isCustomServerMismatch && !isCustomReleaseOnGithub ? (
               <div className="space-y-4">
-                <div className="rounded-2xl border border-cyan-400/45 bg-gradient-to-br from-cyan-950/60 to-stone-950/90 p-5 text-center">
-                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/45">
+                <div className="neu-inset rounded-3xl p-5 text-center">
+                  <div className="neu-btn mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl text-cyan-300">
                     <Server className="h-6 w-6" />
                   </div>
                   <h2 className="text-lg font-bold text-cyan-50">
@@ -1669,7 +1682,7 @@ export function Lobby({
                       type="button"
                       disabled={recheckingUpdate}
                       onClick={() => void handleRecheckForUpdate()}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:opacity-65"
+                      className="neu-btn-emerald flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-bold disabled:opacity-65 cursor-pointer"
                     >
                       <RefreshCw
                         className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
@@ -1679,7 +1692,7 @@ export function Lobby({
                     <button
                       type="button"
                       onClick={handlePlayOffline}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                      className="neu-btn flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-semibold text-stone-200 cursor-pointer"
                     >
                       <Gamepad2 className="h-4 w-4 text-amber-400" />
                       Play Offline
@@ -1689,8 +1702,8 @@ export function Lobby({
               </div>
             ) : isServerOfflinePendingUpdate ? (
               <div className="space-y-4">
-                <div className="rounded-2xl border border-orange-400/45 bg-gradient-to-br from-orange-950/60 to-stone-950/90 p-5 text-center">
-                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-orange-500/20 text-orange-300 ring-1 ring-orange-400/45">
+                <div className="neu-inset rounded-3xl p-5 text-center">
+                  <div className="neu-btn mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl text-orange-300">
                     <Server className="h-6 w-6" />
                   </div>
                   <h2 className="text-lg font-bold text-orange-50">
@@ -1730,7 +1743,7 @@ export function Lobby({
                       type="button"
                       disabled={recheckingUpdate}
                       onClick={() => void handleRecheckForUpdate()}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-orange-500/20 transition hover:brightness-110 disabled:opacity-65"
+                      className="neu-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-bold disabled:opacity-65 cursor-pointer"
                     >
                       <RefreshCw
                         className={`h-4 w-4 ${recheckingUpdate ? 'animate-spin' : ''}`}
@@ -1740,7 +1753,7 @@ export function Lobby({
                     <button
                       type="button"
                       onClick={handlePlayOffline}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                      className="neu-btn flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-semibold text-stone-200 cursor-pointer"
                     >
                       <Gamepad2 className="h-4 w-4 text-amber-400" />
                       Play Offline
@@ -1750,8 +1763,8 @@ export function Lobby({
               </div>
             ) : (
             <div className="space-y-4">
-              <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-950/60 to-stone-950/90 p-5 text-center">
-                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40">
+              <div className="neu-inset rounded-3xl p-5 text-center">
+                <div className="neu-btn mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl text-amber-300">
                   <ArrowUpCircle className="h-6 w-6" />
                 </div>
                 <h2 className="text-lg font-bold text-amber-50">
@@ -1776,8 +1789,8 @@ export function Lobby({
                 </p>
 
                 {/* Patch Notes Viewer */}
-                <div className="mt-4 overflow-hidden rounded-xl border border-stone-700/80 bg-stone-950/85 text-left">
-                  <div className="flex items-center justify-between border-b border-stone-800/90 px-3.5 py-2.5">
+                <div className="neu-surface mt-4 overflow-hidden rounded-2xl text-left">
+                  <div className="flex items-center justify-between border-b border-amber-200/[0.06] px-3.5 py-2.5">
                     <button
                       type="button"
                       onClick={() => setShowPatchNotes((prev) => !prev)}
@@ -1786,7 +1799,7 @@ export function Lobby({
                       <FileText className="h-3.5 w-3.5 text-amber-400" />
                       <span>Patch Notes</span>
                       {resolvedPatchNotes.length > 1 && (
-                        <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                        <span className="neu-inset rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
                           {resolvedPatchNotes.length} releases
                         </span>
                       )}
@@ -1801,7 +1814,7 @@ export function Lobby({
                       target="_blank"
                       rel="noopener noreferrer"
                       title="Open release notes on GitHub"
-                      className="ml-2.5 inline-flex items-center gap-1 rounded-md border border-stone-700/80 bg-stone-900 px-2 py-0.5 text-[10px] font-semibold text-stone-300 transition hover:border-amber-400/50 hover:text-amber-200"
+                      className="neu-btn ml-2.5 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold text-stone-200"
                     >
                       GitHub
                       <ExternalLink className="h-2.5 w-2.5" />
@@ -1815,7 +1828,7 @@ export function Lobby({
                         return (
                           <div
                             key={`${entry.version}-${idx}`}
-                            className={idx > 0 ? 'border-t border-stone-800/80 pt-3' : ''}
+                            className={idx > 0 ? 'border-t border-amber-200/[0.06] pt-3' : ''}
                           >
                             <div className="mb-1.5 flex items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-emerald-300">
@@ -1839,35 +1852,70 @@ export function Lobby({
                 </div>
 
                 {updateError && (
-                  <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/70 px-3 py-2 text-xs text-red-200">
+                  <div className="mt-3 rounded-2xl border border-red-500/40 bg-red-950/70 px-3 py-2 text-xs text-red-200">
                     {updateError}
                   </div>
                 )}
 
-                {updatingNow ? (
-                  <div className="mt-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-semibold text-amber-200">
-                      <span className="flex items-center gap-1.5">
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                        {updateProgress >= 100
-                          ? 'Installing & restarting...'
-                          : 'Downloading update...'}
-                      </span>
-                      <span className="font-mono">{updateProgress}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-stone-800">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-150"
-                        style={{ width: `${updateProgress}%` }}
-                      />
-                    </div>
+                {/* Morphing Neumorphic Update CTA -> Thinning Bar -> Right-to-Left Color Drain -> Left-to-Right Download Fill */}
+                <div className="mt-5 space-y-2.5">
+                  <div
+                    className={`flex items-center justify-between text-xs font-semibold text-amber-200 transition-all duration-300 ${
+                      updatingNow && updateAnimStage === 'FILLING'
+                        ? 'max-h-6 opacity-100 translate-y-0'
+                        : 'max-h-0 overflow-hidden opacity-0 -translate-y-1 pointer-events-none'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-300" />
+                      {updateProgress >= 100
+                        ? 'Installing & restarting...'
+                        : 'Downloading update...'}
+                    </span>
+                    <span className="neu-inset rounded-md px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                      {updateProgress}%
+                    </span>
                   </div>
-                ) : (
-                  <div className="mt-5 space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleStartUpdate()}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-amber-400 px-5 py-3 text-sm font-bold text-stone-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110"
+
+                  <button
+                    type="button"
+                    disabled={updatingNow}
+                    onClick={() => void handleStartUpdate()}
+                    className={`relative w-full overflow-hidden transition-all duration-300 ease-out ${
+                      !updatingNow
+                        ? 'neu-btn-emerald h-12 rounded-2xl cursor-pointer'
+                        : 'neu-inset h-4 rounded-full cursor-default'
+                    }`}
+                  >
+                    {/* Original button gradient layer that drains smoothly from RIGHT to LEFT */}
+                    <span
+                      className="pointer-events-none absolute inset-0 origin-left rounded-full bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-400 transition-transform duration-[380ms] ease-in-out"
+                      style={{
+                        transform:
+                          updateAnimStage === 'DRAINING' || updateAnimStage === 'FILLING'
+                            ? 'scaleX(0)'
+                            : 'scaleX(1)',
+                        opacity: updateAnimStage === 'FILLING' ? 0 : 1,
+                      }}
+                    />
+
+                    {/* Real download progress bar that fills smoothly from LEFT to RIGHT once drained */}
+                    <span
+                      className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-amber-400 via-emerald-400 to-cyan-300 shadow-[0_0_12px_rgba(52,211,153,0.55)] transition-all duration-200 ease-out"
+                      style={{
+                        width:
+                          updateAnimStage === 'FILLING'
+                            ? `${Math.max(4, Math.min(100, updateProgress))}%`
+                            : '0%',
+                        opacity: updateAnimStage === 'FILLING' ? 1 : 0,
+                      }}
+                    />
+
+                    {/* Button text label (fades smoothly as the button thins out) */}
+                    <span
+                      className={`relative z-10 flex h-full w-full items-center justify-center gap-2 text-sm font-bold text-stone-950 transition-all duration-200 ${
+                        updatingNow ? 'scale-90 opacity-0' : 'scale-100 opacity-100'
+                      }`}
                     >
                       <Download className="h-4 w-4" />
                       {isCustomServerMismatch
@@ -1875,17 +1923,20 @@ export function Lobby({
                           ? `Downgrade to v${effectiveUpdateInfo.latestVersion}`
                           : `Upgrade to v${effectiveUpdateInfo.latestVersion}`
                         : `Download Update (v${effectiveUpdateInfo.latestVersion})`}
-                    </button>
+                    </span>
+                  </button>
+
+                  {!updatingNow && (
                     <button
                       type="button"
                       onClick={handlePlayOffline}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-900/90 px-5 py-2.5 text-sm font-semibold text-stone-200 transition hover:bg-stone-800"
+                      className="neu-btn flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-semibold text-stone-200 cursor-pointer"
                     >
                       <Gamepad2 className="h-4 w-4 text-amber-400" />
                       Play Offline
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
             )
@@ -1916,7 +1967,7 @@ export function Lobby({
           {/* Waiting Room View once inside an online room */}
           {roomState && roomState.status === 'WAITING' ? (
             <div className="space-y-5">
-              <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-950/30 p-4">
+              <div className="neu-inset space-y-3 rounded-2xl p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/80">
@@ -1929,7 +1980,7 @@ export function Lobby({
                   <button
                     type="button"
                     onClick={handleCopyInvite}
-                    className="flex items-center gap-2 rounded-xl bg-amber-500/20 px-3.5 py-2.5 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+                    className="neu-btn-active flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-amber-100 cursor-pointer"
                   >
                     {copiedInvite ? (
                       <>
@@ -1938,7 +1989,7 @@ export function Lobby({
                       </>
                     ) : (
                       <>
-                        <Link2 className="h-4 w-4" />
+                        <Link2 className="h-4 w-4 text-amber-300" />
                         Copy Invite Link
                       </>
                     )}
@@ -1953,7 +2004,7 @@ export function Lobby({
                     value={inviteUrl}
                     onFocus={(e) => e.currentTarget.select()}
                     aria-label="Room invite link"
-                    className="w-full rounded-lg border border-amber-500/20 bg-stone-950/80 px-3 py-1.5 font-mono text-xs text-amber-100/90 outline-none focus:border-amber-400"
+                    className="neu-input w-full rounded-xl px-3 py-1.5 font-mono text-xs text-amber-100/90"
                   />
                   {!isWebHttp && (
                     <div className="text-[11px] text-amber-200/75">
@@ -1990,7 +2041,7 @@ export function Lobby({
                       <select
                         value={onlineBotDifficulty}
                         onChange={(e) => setOnlineBotDifficulty(e.target.value as BotDifficulty)}
-                        className="rounded-lg border border-emerald-500/40 bg-stone-950 px-2 py-1 text-[11px] font-bold text-emerald-200 outline-none focus:border-emerald-400"
+                        className="neu-select rounded-xl px-2.5 py-1 text-[11px] font-bold text-emerald-200"
                         title="AI Bot Difficulty"
                       >
                         <option value="EASY">Easy AI</option>
@@ -2001,7 +2052,7 @@ export function Lobby({
                       <button
                         type="button"
                         onClick={() => onAddOnlineBot(onlineBotDifficulty)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                        className="neu-btn inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-bold text-emerald-200 cursor-pointer"
                       >
                         <Plus className="h-3 w-3" />
                         Add AI Bot
@@ -2013,11 +2064,7 @@ export function Lobby({
                   {roomState.players.map((player) => (
                     <div
                       key={player.id}
-                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${
-                        player.isBot
-                          ? 'border-emerald-500/35 bg-emerald-950/25'
-                          : 'border-stone-800 bg-stone-950/60'
-                      }`}
+                      className="neu-inset flex items-center justify-between rounded-2xl px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5">
                         <div
@@ -2483,7 +2530,7 @@ export function Lobby({
                           type="button"
                           onClick={handleAddLocalPlayer}
                           disabled={localPlayers.length >= 6}
-                          className="flex items-center gap-1 rounded-lg bg-stone-800 px-2.5 py-1 text-xs font-medium text-amber-300 transition hover:bg-stone-700 disabled:opacity-40"
+                          className="neu-btn flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium text-amber-300 disabled:opacity-40 cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           Add Player
@@ -2502,13 +2549,13 @@ export function Lobby({
                                 updated[idx] = e.target.value;
                                 setLocalPlayers(updated);
                               }}
-                              className="flex-1 rounded-xl border border-stone-700 bg-stone-950/80 px-3.5 py-2 text-sm text-stone-100 outline-none focus:border-amber-400"
+                              className="neu-input flex-1 rounded-2xl px-3.5 py-2 text-sm text-stone-100"
                             />
                             {localPlayers.length > 1 && (
                               <button
                                 type="button"
                                 onClick={() => handleRemoveLocalPlayer(idx)}
-                                className="rounded-xl border border-stone-800 bg-stone-950 p-2 text-stone-400 hover:text-red-300"
+                                className="neu-btn rounded-xl p-2 text-stone-400 hover:text-rose-300 cursor-pointer"
                                 title="Remove player"
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -2534,10 +2581,10 @@ export function Lobby({
                         localPlayStyle === 'BOT' ? localBotOpponents : null
                       )
                     }
-                    className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-stone-950 shadow-lg transition hover:brightness-110 ${
+                    className={`flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold cursor-pointer ${
                       localPlayStyle === 'BOT'
-                        ? 'bg-gradient-to-r from-emerald-400 to-cyan-400 shadow-emerald-500/20'
-                        : 'bg-gradient-to-r from-amber-500 to-orange-500 shadow-amber-500/20'
+                        ? 'neu-btn-emerald'
+                        : 'neu-btn-primary'
                     }`}
                   >
                     <Play className="h-4 w-4 fill-current" />
@@ -2600,21 +2647,21 @@ export function Lobby({
                 <button
                   type="button"
                   onClick={() => setTrainingLabOpen(false)}
-                  className="rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 text-xs font-bold text-stone-300 hover:bg-stone-800"
+                  className="neu-btn rounded-xl px-3 py-1.5 text-xs font-bold text-stone-200 cursor-pointer"
                 >
                   ✕
                 </button>
               </div>
 
               {/* AI Lab Mode Tabs */}
-              <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-stone-800 bg-stone-950/90 p-1">
+              <div className="neu-inset mt-3.5 grid grid-cols-2 gap-2 rounded-2xl p-1.5">
                 <button
                   type="button"
                   onClick={() => setAiLabTab('SELF_PLAY')}
-                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                  className={`rounded-xl py-2 text-xs font-bold transition cursor-pointer ${
                     aiLabTab === 'SELF_PLAY'
-                      ? 'bg-gradient-to-r from-cyan-400 to-emerald-400 text-stone-950 shadow'
-                      : 'text-stone-400 hover:text-stone-200'
+                      ? 'neu-btn-emerald'
+                      : 'text-stone-400 hover:text-amber-100'
                   }`}
                 >
                   🧬 Self-Play Trainer
@@ -2625,10 +2672,10 @@ export function Lobby({
                     setAiLabTab('MODELS');
                     void refreshAiModelsRegistry();
                   }}
-                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                  className={`rounded-xl py-2 text-xs font-bold transition cursor-pointer ${
                     aiLabTab === 'MODELS'
-                      ? 'bg-gradient-to-r from-purple-400 via-cyan-400 to-emerald-400 text-stone-950 shadow'
-                      : 'text-stone-400 hover:text-stone-200'
+                      ? 'neu-btn-purple'
+                      : 'text-stone-400 hover:text-amber-100'
                   }`}
                 >
                   🧠 Model Manager &amp; Live Rollout
@@ -2636,7 +2683,7 @@ export function Lobby({
               </div>
 
               {/* Live Neural Telemetry & Weights Snapshot */}
-              <div className="mt-3 space-y-2 rounded-xl border border-cyan-500/25 bg-stone-900/75 p-3">
+              <div className="neu-inset mt-3.5 space-y-2.5 rounded-2xl p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-cyan-200">
                     🧠 Active Local: Gen #{aiSummary.generation} (v{aiSummary.trainedForVersion})
@@ -2648,21 +2695,21 @@ export function Lobby({
                     <strong className="text-purple-300">{aiSummary.totalStandoffsLearned}</strong> duels
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px] text-stone-300">
-                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">3-Row Center</div>
+                <div className="grid grid-cols-4 gap-2 font-mono text-[10px] text-stone-300">
+                  <div className="neu-btn rounded-xl px-2.5 py-2">
+                    <div className="text-[9px] text-stone-400">3-Row Center</div>
                     <div className="font-bold text-emerald-300">{pw.fullThreeCenter}</div>
                   </div>
-                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">? Block Hunt</div>
+                  <div className="neu-btn rounded-xl px-2.5 py-2">
+                    <div className="text-[9px] text-stone-400">? Block Hunt</div>
                     <div className="font-bold text-purple-300">{pw.mysteryWantedBonus}</div>
                   </div>
-                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">Balance Pen.</div>
+                  <div className="neu-btn rounded-xl px-2.5 py-2">
+                    <div className="text-[9px] text-stone-400">Balance Pen.</div>
                     <div className="font-bold text-cyan-300">{plw.balanceErrorPenalty}</div>
                   </div>
-                  <div className="rounded-lg bg-stone-950/80 px-2 py-1.5">
-                    <div className="text-[9px] text-stone-500">Standoff Aim</div>
+                  <div className="neu-btn rounded-xl px-2.5 py-2">
+                    <div className="text-[9px] text-stone-400">Standoff Aim</div>
                     <div className="font-bold text-amber-300">
                       {activeModel.standoffWeights?.aimSpreadRad ?? 0.085}
                     </div>
@@ -2713,7 +2760,7 @@ export function Lobby({
                   )}
 
                   {/* 1. One-Click Patch & Upgrade Current AI */}
-                  <div className="space-y-2.5 rounded-xl border border-purple-400/35 bg-purple-950/20 p-3.5">
+                  <div className="neu-inset space-y-2.5 rounded-2xl p-4">
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-black uppercase tracking-wider text-purple-200">
@@ -2730,14 +2777,14 @@ export function Lobby({
                         value={patchLabelDraft}
                         onChange={(e) => setPatchLabelDraft(e.target.value)}
                         placeholder={`Label (e.g. Gen #${aiSummary.generation + 1} Patch)`}
-                        className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
+                        className="neu-input rounded-xl px-3 py-2 text-xs text-stone-100"
                       />
                       <input
                         type="text"
                         value={patchNotesDraft}
                         onChange={(e) => setPatchNotesDraft(e.target.value)}
                         placeholder="Optional patch notes..."
-                        className="rounded-lg border border-stone-700 bg-stone-950/85 px-2.5 py-1.5 text-xs text-stone-100 outline-none focus:border-purple-400"
+                        className="neu-input rounded-xl px-3 py-2 text-xs text-stone-100"
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -2748,7 +2795,7 @@ export function Lobby({
                         <select
                           value={patchDataScope}
                           onChange={(e) => setPatchDataScope(e.target.value as AiDataScope)}
-                          className="w-full rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] font-bold text-cyan-200 outline-none focus:border-cyan-400"
+                          className="neu-select w-full rounded-xl px-2.5 py-2 text-[11px] font-bold text-cyan-200"
                         >
                           <option value="LATEST_GEN">🎯 Latest Gen Only (Recommended)</option>
                           <option value="LAST_2_GENS">📊 Last 2 Generations</option>
@@ -2762,7 +2809,7 @@ export function Lobby({
                         <select
                           value={patchFocus}
                           onChange={(e) => setPatchFocus(e.target.value as AiTrainingFocus)}
-                          className="w-full rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-[11px] font-bold text-purple-200 outline-none focus:border-purple-400"
+                          className="neu-select w-full rounded-xl px-2.5 py-2 text-[11px] font-bold text-purple-200"
                         >
                           <option value="BALANCED">⚖️ Balanced All-Rounder</option>
                           <option value="SURVIVAL">🛡️ Survival &amp; Placement Stability</option>
@@ -2888,7 +2935,7 @@ export function Lobby({
                           setPatchingAi(false);
                         }
                       }}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-500 via-cyan-400 to-emerald-400 px-4 py-2.5 text-xs font-black text-stone-950 shadow-lg shadow-purple-500/20 transition hover:brightness-110 disabled:opacity-50"
+                      className="neu-btn-purple flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-black disabled:opacity-50 cursor-pointer"
                     >
                       {patchingAi ? (
                         <>
@@ -2902,7 +2949,7 @@ export function Lobby({
                   </div>
 
                   {/* 2. Global Live Model Distribution Dropdown (Upgrade / Rollback for Everyone) */}
-                  <div className="space-y-2.5 rounded-xl border border-emerald-400/35 bg-stone-900/80 p-3.5">
+                  <div className="neu-inset space-y-2.5 rounded-2xl p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-black uppercase tracking-wider text-emerald-300">
                         🌍 Live Model for Everyone (Upgrade / Rollback)
@@ -2911,13 +2958,13 @@ export function Lobby({
                         type="button"
                         disabled={loadingModelsList}
                         onClick={() => void refreshAiModelsRegistry(true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-800"
+                        className="neu-btn inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[10px] font-bold text-stone-200 cursor-pointer"
                       >
                         <RefreshCw className={`h-3 w-3 ${loadingModelsList ? 'animate-spin' : ''}`} />
                         Refresh
                       </button>
                     </div>
-                    <div className="rounded-lg border border-stone-800 bg-stone-950/80 px-2.5 py-1.5 text-[11px] text-stone-300">
+                    <div className="neu-btn rounded-xl px-3 py-2 text-[11px] text-stone-300">
                       Currently Live Globally:{' '}
                       {liveGlobalSnap ? (
                         <strong className="text-emerald-300">
@@ -2941,7 +2988,7 @@ export function Lobby({
                       <select
                         value={selectedModelId}
                         onChange={(e) => setSelectedModelId(e.target.value)}
-                        className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs font-semibold text-stone-100 outline-none focus:border-emerald-400"
+                        className="neu-select w-full rounded-xl px-3 py-2 text-xs font-semibold text-stone-100"
                       >
                         {savedModelsList.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -2978,7 +3025,7 @@ export function Lobby({
                             setBusyModelAction(false);
                           }
                         }}
-                        className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-black text-stone-950 shadow transition hover:brightness-110 disabled:opacity-45"
+                        className="neu-btn-emerald rounded-2xl px-3 py-2 text-xs font-black disabled:opacity-45 cursor-pointer"
                       >
                         🌍 Set Live for Everyone
                       </button>
@@ -2999,7 +3046,7 @@ export function Lobby({
                             setBusyModelAction(false);
                           }
                         }}
-                        className="rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-45"
+                        className="neu-btn rounded-2xl px-3 py-2 text-xs font-bold text-cyan-200 disabled:opacity-45 cursor-pointer"
                       >
                         ⚡ Load Locally Only
                       </button>
@@ -3007,7 +3054,7 @@ export function Lobby({
                   </div>
 
                   {/* 3. Saved Models Archive */}
-                  <div className="space-y-2 rounded-xl border border-stone-800 bg-stone-900/60 p-3">
+                  <div className="neu-inset space-y-2.5 rounded-2xl p-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-black uppercase tracking-wider text-stone-300">
                         💾 Saved Models Archive ({savedModelsList.length})
@@ -3035,7 +3082,7 @@ export function Lobby({
                             setBusyModelAction(false);
                           }
                         }}
-                        className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45"
+                        className="neu-btn rounded-xl px-2.5 py-1 text-[11px] font-bold text-amber-200 disabled:opacity-45 cursor-pointer"
                       >
                         + Save Current Model
                       </button>
@@ -3108,23 +3155,23 @@ export function Lobby({
                 </div>
               ) : (
               /* Self-Play Configuration */
-              <div className="mt-3.5 space-y-3">
+              <div className="mt-3.5 space-y-3.5">
                 {/* Bot Count & Matchup */}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                    <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                       Bots in Match
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="neu-inset grid grid-cols-3 gap-1.5 rounded-2xl p-1.5">
                       {([2, 3, 4] as const).map((cnt) => (
                         <button
                           key={cnt}
                           type="button"
                           onClick={() => setSelfPlayConfig((c) => ({ ...c, botCount: cnt }))}
-                          className={`rounded-lg border py-1.5 text-xs font-bold transition ${
+                          className={`rounded-xl py-1.5 text-xs font-bold transition cursor-pointer ${
                             selfPlayConfig.botCount === cnt
-                              ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100'
-                              : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                              ? 'neu-btn-active text-cyan-100'
+                              : 'text-stone-400 hover:text-stone-100'
                           }`}
                         >
                           {cnt} Bots
@@ -3133,19 +3180,19 @@ export function Lobby({
                     </div>
                   </div>
                   <div>
-                    <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                    <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                       Simulation Speed
                     </div>
-                    <div className="grid grid-cols-4 gap-1">
+                    <div className="neu-inset grid grid-cols-4 gap-1 rounded-2xl p-1.5">
                       {([1, 2, 3, 5] as const).map((sp) => (
                         <button
                           key={sp}
                           type="button"
                           onClick={() => setSelfPlayConfig((c) => ({ ...c, speedMultiplier: sp }))}
-                          className={`rounded-lg border py-1.5 font-mono text-xs font-bold transition ${
+                          className={`rounded-xl py-1.5 font-mono text-xs font-bold transition cursor-pointer ${
                             selfPlayConfig.speedMultiplier === sp
-                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
-                              : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                              ? 'neu-btn-active text-emerald-100'
+                              : 'text-stone-400 hover:text-stone-100'
                           }`}
                         >
                           {sp}×
@@ -3157,10 +3204,10 @@ export function Lobby({
 
                 {/* Difficulty Pairing */}
                 <div>
-                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                  <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                     Bot Intelligence Pairing
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {(
                       [
                         { id: 'HARD_VS_HARD', label: 'Hard vs Hard', sub: 'Grandmaster' },
@@ -3174,10 +3221,10 @@ export function Lobby({
                         onClick={() =>
                           setSelfPlayConfig((c) => ({ ...c, difficultyMode: opt.id }))
                         }
-                        className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                        className={`rounded-2xl px-2.5 py-2 text-center transition cursor-pointer ${
                           selfPlayConfig.difficultyMode === opt.id
-                            ? 'border-cyan-400/85 bg-cyan-500/20 text-cyan-100'
-                            : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:text-stone-200'
+                            ? 'neu-btn-active text-cyan-100'
+                            : 'neu-btn text-stone-400 hover:text-stone-100'
                         }`}
                       >
                         <div className="text-[11px] font-bold">{opt.label}</div>
@@ -3189,10 +3236,10 @@ export function Lobby({
 
                 {/* Training Game Mode */}
                 <div>
-                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                  <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                     Training Mode
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {(
                       [
                         { label: '✨ Standard', rules: 'CLASSIC', preset: 'STANDARD' },
@@ -3217,10 +3264,10 @@ export function Lobby({
                               presetMode: m.preset,
                             }))
                           }
-                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold transition ${
+                          className={`rounded-xl px-2 py-2 text-[11px] font-bold transition cursor-pointer ${
                             active
-                              ? 'border-amber-400/80 bg-amber-500/20 text-amber-100'
-                              : 'border-stone-800 bg-stone-900/80 text-stone-400 hover:text-stone-200'
+                              ? 'neu-btn-active text-amber-100'
+                              : 'neu-btn text-stone-400 hover:text-stone-100'
                           }`}
                         >
                           {m.label}
@@ -3232,10 +3279,10 @@ export function Lobby({
 
                 {/* Auto-Rematch Session Length */}
                 <div>
-                  <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
+                  <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-400">
                     Auto-Rematch Training Loop
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="neu-inset grid grid-cols-4 gap-1.5 rounded-2xl p-1.5">
                     {(
                       [
                         { val: 0, label: '∞ Continuous' },
@@ -3250,10 +3297,10 @@ export function Lobby({
                         onClick={() =>
                           setSelfPlayConfig((c) => ({ ...c, targetMatches: loop.val }))
                         }
-                        className={`rounded-lg border py-1.5 text-[11px] font-bold transition ${
+                        className={`rounded-xl py-1.5 text-[11px] font-bold transition cursor-pointer ${
                           selfPlayConfig.targetMatches === loop.val
-                            ? 'border-purple-400 bg-purple-500/25 text-purple-100'
-                            : 'border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200'
+                            ? 'neu-btn-active text-purple-100'
+                            : 'text-stone-400 hover:text-stone-100'
                         }`}
                       >
                         {loop.label}
@@ -3263,7 +3310,7 @@ export function Lobby({
                 </div>
 
                 {/* Training Automation Toggles */}
-                <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-stone-800 bg-stone-900/65 p-2.5 sm:grid-cols-3">
+                <div className="neu-inset grid grid-cols-1 gap-2 rounded-2xl p-3 sm:grid-cols-3">
                   <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-stone-200">
                     <input
                       type="checkbox"
@@ -3314,19 +3361,19 @@ export function Lobby({
                     setTrainingLabOpen(false);
                     onStartSelfPlayTraining?.({ ...selfPlayConfig, evolutionMode: false });
                   }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300 px-4 py-3 text-sm font-black text-stone-950 shadow-lg shadow-cyan-500/25 transition hover:brightness-110 cursor-pointer"
+                  className="neu-btn-emerald flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-black cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   Launch AI Self-Play Training ({selfPlayConfig.botCount} Bots • {selfPlayConfig.speedMultiplier}×)
                 </button>
 
                 {/* 6-AI Adaptive Evolutionary Tournament Mode */}
-                <div className="rounded-xl border border-fuchsia-500/40 bg-gradient-to-br from-fuchsia-950/50 via-purple-950/40 to-stone-950/80 p-3 space-y-2">
+                <div className="neu-inset space-y-2.5 rounded-2xl border border-fuchsia-500/25 p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-extrabold text-fuchsia-200 flex items-center gap-1.5">
                       <span>🧬 6-AI Adaptive Evolution Mode</span>
                     </div>
-                    <span className="rounded-full bg-fuchsia-500/20 border border-fuchsia-400/40 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                    <span className="neu-btn rounded-full px-2.5 py-0.5 text-[10px] font-bold text-fuchsia-200">
                       6 Adaptive AIs · Elimination
                     </span>
                   </div>
@@ -3346,7 +3393,7 @@ export function Lobby({
                         evolutionMode: true,
                       });
                     }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-500 via-purple-500 to-cyan-400 px-4 py-2.5 text-xs font-black text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 cursor-pointer"
+                    className="neu-btn-purple flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-black cursor-pointer"
                   >
                     <Sparkles className="h-4 w-4" />
                     Launch 6-AI Adaptive Evolution ({selfPlayConfig.speedMultiplier}×)

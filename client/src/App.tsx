@@ -5554,11 +5554,12 @@ export default function App() {
     <div className="relative h-screen w-screen overflow-hidden bg-stone-950">
       {!activeReplay && (
         <Canvas
-          shadows="percentage"
-          dpr={[1, 2]}
+          shadows="soft"
+          dpr={[1, 1.5]}
           gl={{
             stencil: true,
             antialias: true,
+            powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.06,
           }}

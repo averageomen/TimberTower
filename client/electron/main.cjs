@@ -4,6 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
 
+// Maximize WebGL2/ANGLE hardware throughput on Windows Electron (dedicated GPU + zero-copy rasterization)
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('force_high_performance_gpu');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('enable-zero-copy');
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
+}
+
 const execFileAsync = promisify(execFile);
 
 const GITHUB_RELEASES_API =

@@ -637,16 +637,14 @@ export function EnvironmentScene({
         {/* Real-Time Planar Reflections on the Lacquered Walnut Tabletop */}
         {gfx.planarReflections && (
           <mesh position={[0, 0.003, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-            <circleGeometry args={[14.65, 72]} />
+            <circleGeometry args={[14.65, 64]} />
             <MeshReflectorMaterial
               mirror={0.38}
-              blur={[240, 90]}
+              blur={gfx.quality === 'ULTRA' ? [128, 64] : [0, 0]}
               resolution={gfx.reflectionResolution}
-              mixBlur={0.9}
+              mixBlur={gfx.quality === 'ULTRA' ? 0.75 : 0.0}
               mixStrength={0.55}
-              depthScale={0.45}
-              minDepthThreshold={0.4}
-              maxDepthThreshold={1.4}
+              depthScale={0}
               color="#7a4c2d"
               map={tableMaps.map}
               normalMap={tableMaps.normalMap}

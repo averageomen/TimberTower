@@ -73,7 +73,7 @@ export function getGraphicsFlags(q: GraphicsQuality = currentQuality): GraphicsP
       gpuParticleCount: 320,
       hdrBloom: true,
       motionBlur: false,
-      shadowMapSize: 2048,
+      shadowMapSize: 1024,
       clearcoatEnabled: true,
     };
   }
